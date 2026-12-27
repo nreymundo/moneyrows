@@ -1,13 +1,12 @@
 # SQLite runtime and deployment compatibility
 
-Research for [issue #7](https://github.com/nreymundo/moneyrows/issues/7), checked 2026-12-27. This compares constraints; it does not select a driver or journal mode. Persistence design owns that choice.
+Research for [SQLite runtime and deployment compatibility](https://github.com/nreymundo/moneyrows/issues/7), checked 2026-12-27. [Persistence design and data integrity](https://github.com/nreymundo/moneyrows/issues/12) owns the driver and journal mode choices.
 
 ## Context in this repository
 
 - [ADR 0001](../adr/0001-single-deployable-application.md) calls for a Go backend serving embedded frontend assets in one OCI image; Go's self-contained executable and small runtime footprint were preferred.
 - [ADR 0002](../adr/0002-sqlite-and-exact-money.md) selects SQLite with direct SQL and sqlc, a single active replica, persistent storage with reliable locking and durability, and embedded versioned startup migrations. Migration failures must fail safely; recovery may require a verified backup.
 - [Product operations requirements](../product.md#operating-and-maintaining-moneyrows) require non-root operation, persistent storage and daily independent backups with 24-hour RPO and tested restore. Deployment itself is outside this repository.
-- Issue #7 asks which driver/build constraints affect those requirements and explicitly leaves the choice to persistence design.
 
 ## Findings
 
@@ -27,7 +26,7 @@ SQLite serializes writers; WAL permits readers and a writer to proceed concurren
 
 The ADR's one active application replica aligns with SQLite's single-writer model, but does not by itself prove safe storage. The database, and its journal/WAL sidecars, must live on a filesystem mounted for local access by that one host/replica, with working SQLite-compatible locks and durable flush semantics. A Kubernetes PVC is not a guarantee of those properties: its access mode, CSI driver, backing filesystem, node placement, failover behavior, fsync semantics and lock implementation must be confirmed for the actual cluster. Avoid multi-host/network-backed shared storage for WAL unless its exact behavior is explicitly supported and verified; otherwise use a local reliable volume or revisit the database architecture.
 
-Do not trade away SQLite's default durability settings casually. The durability contract depends on the operating system and storage honoring flush/sync requests; SQLite documents that broken sync implementations can undermine crash safety. WAL also introduces `-wal` and `-shm` files, checkpointing, and backup implications. A crash or abrupt pod termination must leave SQLite able to recover using its sidecar files; do not copy, delete or move them independently while active.
+Check the effective [synchronous setting](https://www.sqlite.org/pragma.html#pragma_synchronous) on each writer connection. In WAL mode, `NORMAL` can lose acknowledged commits after power loss; `FULL` syncs the WAL on each commit. In rollback journal `DELETE` mode, `EXTRA` also syncs the directory after journal deletion. These guarantees depend on the storage honoring flush requests. Preserve journal and WAL files through crashes and restarts. Never move or delete them independently while active.
 
 ### Migrations and backups
 
