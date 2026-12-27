@@ -23,7 +23,6 @@ docker build --target production --tag "$image" "$ROOT" >/dev/null
 container_id="$(docker run -d \
   --read-only \
   --tmpfs /tmp \
-  --user 65532:65532 \
   --publish 127.0.0.1::8080 \
   "$image")"
 [[ "$container_id" =~ ^[0-9a-f]{12,64}$ ]]

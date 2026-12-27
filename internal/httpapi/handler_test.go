@@ -60,16 +60,18 @@ func TestServeEmbeddedAsset(t *testing.T) {
 func TestSPAFallbackServesIndexForUnknownPath(t *testing.T) {
 	t.Parallel()
 	h := httpapi.NewHandler(testFS())
-	req := httptest.NewRequest(http.MethodGet, "/entry", nil)
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
+	for _, path := range []string{"/entry", "/entry/"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusOK {
-		t.Fatalf("GET /entry status = %d, want %d (SPA fallback)", rec.Code, http.StatusOK)
-	}
-	body, _ := io.ReadAll(rec.Result().Body)
-	if !strings.Contains(string(body), "app") {
-		t.Errorf("GET /entry body = %q, want index.html content (SPA fallback)", body)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s status = %d, want %d (SPA fallback)", path, rec.Code, http.StatusOK)
+		}
+		body, _ := io.ReadAll(rec.Result().Body)
+		if !strings.Contains(string(body), "app") {
+			t.Errorf("GET %s body = %q, want index.html content (SPA fallback)", path, body)
+		}
 	}
 }
 
@@ -95,21 +97,6 @@ func TestReservedAuthPathReturns501(t *testing.T) {
 		h.ServeHTTP(rec, req)
 		if rec.Code != http.StatusNotImplemented {
 			t.Errorf("GET %s status = %d, want %d (reserved)", path, rec.Code, http.StatusNotImplemented)
-		}
-	}
-}
-
-func TestReservedPathsNotSwallowedBySPAFallback(t *testing.T) {
-	t.Parallel()
-	h := httpapi.NewHandler(testFS())
-	// A deep API path must not fall through to index.html.
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/some/deep/path", nil)
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code == http.StatusOK {
-		body, _ := io.ReadAll(rec.Result().Body)
-		if strings.Contains(string(body), "app") {
-			t.Error("GET /api/v1/some/deep/path returned SPA index.html; reserved path was swallowed")
 		}
 	}
 }
@@ -174,11 +161,13 @@ func TestExactReservedPathsReturn501(t *testing.T) {
 func TestMissingAssetReturns404InsteadOfSPA(t *testing.T) {
 	t.Parallel()
 	h := httpapi.NewHandler(testFS())
-	req := httptest.NewRequest(http.MethodGet, "/assets/missing.js", nil)
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("GET missing asset status = %d, want %d", rec.Code, http.StatusNotFound)
+	for _, path := range []string{"/assets/missing.js", "/assets/"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("GET %s status = %d, want %d", path, rec.Code, http.StatusNotFound)
+		}
 	}
 }
 

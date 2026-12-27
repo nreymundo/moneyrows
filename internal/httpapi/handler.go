@@ -53,15 +53,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // broken frontend build cannot be mistaken for a valid SPA response.
 func (h *Handler) serveStatic(w http.ResponseWriter, r *http.Request, path string) {
 	name := strings.TrimPrefix(path, "/")
-	if name == "" {
-		name = "index.html"
+	// SPA routes may carry a trailing slash; normalize a single trailing slash
+	// for file lookup while keeping the original path for asset-prefix decisions.
+	lookup := strings.TrimSuffix(name, "/")
+	if lookup == "" {
+		lookup = "index.html"
 	}
-	if !fs.ValidPath("dist/" + name) {
+	if !fs.ValidPath("dist/" + lookup) {
 		http.Error(w, "invalid path", http.StatusBadRequest)
 		return
 	}
 
-	if h.tryServe(w, r, name) {
+	if h.tryServe(w, r, lookup) {
 		return
 	}
 	if strings.HasPrefix(path, "/assets/") {

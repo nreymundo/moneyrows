@@ -75,6 +75,7 @@ _wt_env_owned() {
 _wt_write_env() {
   local tmp file="$WORKTREE_ROOT/.env"
   _wt_validate_identity
+  [[ ! -L "$WORKTREE_ROOT/.run" ]] || _wt_error "refusing symlinked .run directory"
   if [[ -e "$file" || -L "$file" ]]; then
     _wt_env_owned || _wt_error "refusing to overwrite non-owned $file"
   fi
@@ -103,6 +104,7 @@ _wt_port_for() {
 _wt_assign() {
   local tmp
   _wt_validate_identity
+  [[ ! -L "$WORKTREE_ROOT/.run" ]] || _wt_error "refusing symlinked .run directory"
   APP_PORT="$(_wt_port_for dev 5173)"
   GO_PORT="$(_wt_port_for dev 8080)"
   OIDC_PORT="$(_wt_port_for mock-oidc 9099)"
@@ -159,6 +161,7 @@ _wt_make() {
 _wt_write_make() {
   local tmp
   _wt_validate_identity
+  [[ ! -L "$WORKTREE_ROOT/.run" ]] || _wt_error "refusing symlinked .run directory"
   mkdir -p "$WORKTREE_ROOT/.run"
   tmp="$(mktemp "$WORKTREE_ROOT/.run/identity.mk.tmp.XXXXXX")"
   trap 'rm -f -- "$tmp"' RETURN

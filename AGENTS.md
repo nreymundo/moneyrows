@@ -62,7 +62,7 @@ The canonical checkout path determines the Compose project and the two `.localho
 
 ### Daily flow
 
-- `make setup` — generate per-checkout TLS material, create the shared external pnpm download store when absent, initialize isolated Go/node/data volumes, and install frozen Go and pnpm dependencies. It is safe to repeat with the generated `.env`, but refuses to replace a non-generated one. Direct inner `make setup` installs dependencies using the injected identity and already initialized Compose volumes; host TLS and volume lifecycle remain on the host.
+- `make setup` — generate per-checkout TLS material, preflight existing private volumes by exact name and ownership labels before any mutation (refusing foreign volumes even with expected names), create the shared external pnpm download store when absent, initialize verified empty isolated Go/node/data volumes, and install frozen Go and pnpm dependencies. Storage markers are verified before any write and ownership is set without recursive chown. It is safe to repeat with the generated `.env`, but refuses to replace a non-generated one. Direct inner `make setup` installs dependencies using the injected identity and already initialized Compose volumes; host TLS and volume lifecycle remain on the host.
 - `make dev` — build the ignored Vite output, start Air, Vite HMR and the mock OIDC provider, then wait for verified app HTTPS, the Vite client, the Go backend, matching OIDC discovery and API/auth proxy responses. The Vite app is the same-origin application entry point; the Go backend is also exposed on loopback for diagnostics.
 - `make urls` — print the app (Vite), mock OIDC, backend and CA addresses from the actual Docker assignments.
 - `make status` / `make logs` — inspect service state and logs.
@@ -73,31 +73,31 @@ The canonical checkout path determines the Compose project and the two `.localho
 - `make fmt` — explicitly apply Go and Prettier formatting inside the development image.
 - `make test` — run Go tests and strict frontend type checks. `make test-go`, `make test-web` and `make test-race` are available separately. Go tests and race tests build `web/dist` first.
 - `make check` — verify formatting without writing sources, run applicable tests, vet and the production executable build, and run the isolated destroy and lifecycle regressions. It does not invoke `make fmt` or hide formatting failures. Direct inner `make check` runs the inner quality checks; host-only safety regressions remain in the host target.
-- `make test-destroy-guard` — exercise refusal and valid cleanup in a disposable fake-Docker checkout; it never runs destroy in the real checkout.
-- `make test-lifecycle` — exercise the inner Make boundary, foreign `.env` preservation, ephemeral TLS signing and certificate hostname checks in disposable fixtures.
-- `make test-image-smoke` — build and smoke-test the production image on a loopback-only dynamic port with a read-only root filesystem, real JS/CSS requests and graceful shutdown.
+- `make test-destroy-guard` — exercise refusal and valid cleanup in a disposable fake-Docker checkout; it never runs destroy in the real checkout. Host-only: requires Bash and a fake Docker binary, not the development image.
+- `make test-lifecycle` — exercise the inner Make boundary, foreign `.env` preservation, ephemeral TLS signing and certificate hostname checks in disposable fixtures. Host-only: requires Bash and OpenSSL on the host.
+- `make test-image-smoke` — build and smoke-test the production image on a loopback-only dynamic port with a read-only root filesystem, real JS/CSS requests and graceful shutdown. Host-only: requires Docker on the host.
 
-Frontend interaction tests, OpenAPI/sqlc generation and drift checks, SQL validation, and browser E2E journeys are not implemented in this shell slice; add them with their owning contract/feature slices rather than treating the current type check as those suites.
+Frontend interaction tests, OpenAPI/sqlc generation and drift checks, SQL validation, and browser E2E journeys are not implemented in this shell slice; add them with their owning contract/feature slices rather than treating the current type check as those suites. golangci-lint integration is deferred to #28.
 
 ### Build and cleanup
 
 - `make build` — build the Vite assets and then compile `bin/moneyrows` with `CGO_ENABLED=0` inside Compose.
 - `make image` — build `moneyrows:local-<worktree-id>` from the multi-stage Dockerfile. The production stage is static, non-root (`65532:65532`), and contains only the executable, CA certificates and timezone data.
-- `make clean` — remove ignored `bin`, `tmp` and `web/dist` outputs while preserving development data and installed dependencies. Later Go builds recreate `web/dist` first.
-- `make destroy` — preflight and remove only containers, private volumes and networks with exact project, worktree ID and canonical path ownership, including the expected `/app` bind mount. It refuses overrides, foreign resources, orphaned foreign volumes, non-generated `.env` files and unexpected `.run` contents before mutation; cleanup names generated files instead of recursively deleting `.run`. Legacy `.run/tls/private` content must be migrated by `make setup` before destroy. It never uses orphan deletion and preserves the shared external pnpm store.
+- `make clean` — remove ignored `bin`, `tmp` and `web/dist` outputs while preserving development data and installed dependencies. The cleanup script derives its root from its own location, rejects environment overrides, and refuses symlinked ancestor paths before any removal. Later Go builds recreate `web/dist` first.
+- `make destroy` — preflight and remove only containers, private volumes and networks with exact project, worktree ID and canonical path ownership, including the expected `/app` bind mount. It refuses overrides, foreign resources, orphaned foreign volumes, non-generated `.env` files and unexpected `.run` contents before mutation; cleanup names generated files instead of recursively deleting `.run`. It never uses orphan deletion and preserves the shared external pnpm store.
 
 ### Trust setup
 
-`make setup` automatically creates a private per-checkout CA and separate app/OIDC leaf certificates under `.run/tls/`; only `certs/` is mounted into containers. The CA signing key is generated in a host temporary directory outside the checkout, used only while signing, and discarded; no CA signing key is retained in `.run` or exposed through the `/app` bind mount. Each leaf SAN contains only its intended worktree hostname, and setup uses `openssl verify -verify_hostname` (including expiry and chain checks) before reusing certificates. Leaves expire after 825 days and the CA after 3650 days; run `make setup` before expiry to rotate them. Setup does not run `mkcert -install`, import a CA, or otherwise change host trust. For a trusted CLI request, use the generated CA and the assigned address, for example:
+`make setup` automatically creates a private per-checkout CA and separate app/OIDC leaf certificates under `.run/tls/`; only `certs/` is mounted into containers. The CA signing key is generated in a host temporary directory outside the checkout, used only while signing, and discarded; no CA signing key is retained in `.run` or exposed through the `/app` bind mount. Each leaf SAN contains only its intended worktree hostname, and setup uses `openssl verify -verify_hostname` (including expiry and chain checks) before reusing certificates. Leaves expire after 825 days and the CA after 3650 days. Setup reuses valid certificates and does not rotate them; after expiry, `make setup` regenerates both. To rotate before expiry: run `make stop`, remove only the generated `.run/tls/certs/*.pem` files, run `make setup`, re-import the new `.run/tls/certs/ca.pem` into any browser or OS trust store that trusted the previous CA, then `make dev`. Setup does not run `mkcert -install`, import a CA, or otherwise change host trust. For a trusted CLI request, use the generated CA and the assigned address in a subshell so identity variables do not leak into the current shell:
 
 ```bash
-source scripts/worktree-env.sh
-curl --cacert .run/tls/certs/ca.pem \
-  --resolve "$APP_HOST:$APP_PORT:127.0.0.1" \
-  "https://$APP_HOST:$APP_PORT/"
+(source scripts/worktree-env.sh; \
+  curl --cacert .run/tls/certs/ca.pem \
+    --resolve "$APP_HOST:$APP_PORT:127.0.0.1" \
+    "https://$APP_HOST:$APP_PORT/")
 ```
 
-For a browser, manually import `.run/tls/certs/ca.pem` into that browser profile or OS trust store if desired. No CA private key remains under `.run/tls/private/`; only the leaf private keys needed by the development services are present under `certs/`. Hostnames are worktree-specific because cookies span ports; ports are dynamic and must be taken from `make urls` or `.run/ports.env`.
+For a browser, manually import `.run/tls/certs/ca.pem` into that browser profile or OS trust store if desired. No CA private key remains under `.run/tls/private/`; only the leaf private keys needed by the development services are present under `certs/`. Hostnames are worktree-specific because cookies span ports; ports are dynamic and must be taken from `make urls` or `.run/ports.env`. Services bind to loopback only; use SSH or editor port forwarding for remote access.
 
 ### Reserved slices
 

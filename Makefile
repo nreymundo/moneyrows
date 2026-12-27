@@ -6,7 +6,7 @@ SHELL := /bin/bash
 
 # Identity is derived from the canonical checkout path on the host, never from
 # the environment. Command-line attempts to replace it fail before any recipe.
-_IDENTITY_VARS := WORKTREE_ROOT WORKTREE_ID COMPOSE_PROJECT_NAME APP_HOST OIDC_HOST DEV_UID DEV_GID PNPM_STORE_VOLUME APP_PORT VITE_PORT OIDC_PORT GO_PORT _COMPOSE _WT_MAKEFILE_DIR _WT_IDENTITY_FILE
+_IDENTITY_VARS := WORKTREE_ROOT WORKTREE_ID COMPOSE_PROJECT_NAME APP_HOST OIDC_HOST DEV_UID DEV_GID PNPM_STORE_VOLUME APP_PORT VITE_PORT OIDC_PORT GO_PORT _COMPOSE _WT_MAKEFILE_DIR _WT_IDENTITY_FILE INNER_ROOT
 _IDENTITY_OVERRIDES := $(foreach v,$(_IDENTITY_VARS),$(if $(filter command line,$(origin $(v))),$(v)))
 ifneq ($(strip $(_IDENTITY_OVERRIDES)),)
 $(error Refusing to override derived worktree identity: $(strip $(_IDENTITY_OVERRIDES)))
@@ -20,8 +20,16 @@ ifeq ($(MONEYROWS_IN_CONTAINER),1)
 include $(_WT_MAKEFILE_DIR)/scripts/inner.mk
 else
 
+# Refuse a symlinked .run before any identity write can follow it.
+ifeq ($(shell test -L "$(_WT_MAKEFILE_DIR)/.run" && echo yes),yes)
+$(error Refusing symlinked .run directory; remove the symlink and rerun)
+endif
+
 override _WT_IDENTITY_FILE := $(_WT_MAKEFILE_DIR)/.run/identity.mk
 $(shell bash "$(_WT_MAKEFILE_DIR)/scripts/worktree-env.sh" --write-make)
+ifneq ($(.SHELLSTATUS),0)
+$(error Could not generate worktree identity; fix the error above and rerun)
+endif
 include $(_WT_IDENTITY_FILE)
 ifeq ($(WORKTREE_ID),)
 $(error Could not derive worktree identity; run make from a valid checkout)
@@ -47,16 +55,8 @@ help: ## Show this help.
 setup: ## Install frozen dependencies and initialize isolated development storage.
 	@bash "$(WORKTREE_ROOT)/scripts/worktree-env.sh" --write-env
 	@bash "$(WORKTREE_ROOT)/scripts/tls-cert.sh" "$(APP_HOST)" "$(OIDC_HOST)" "$(WORKTREE_ROOT)/.run/tls"
-	@docker volume inspect "$(PNPM_STORE_VOLUME)" >/dev/null 2>&1 || \
-		docker volume create --label moneyrows.shared=pnpm-store "$(PNPM_STORE_VOLUME)" >/dev/null
-	@shared_label="$$(docker volume inspect --format '{{index .Labels "moneyrows.shared"}}' "$(PNPM_STORE_VOLUME)")"; \
-		[ "$$shared_label" = "pnpm-store" ] || { echo "error: $(PNPM_STORE_VOLUME) is not the Moneyrows shared pnpm store" >&2; exit 1; }
 	@$(_COMPOSE) build dev
-	@$(_COMPOSE) run --rm --no-deps --user 0 dev bash -c ' \
-		mkdir -p /go /data /app/web/node_modules /app/bin /app/tmp "/pnpm/store/$$DEV_UID" /tmp/home /tmp/pnpm; \
-		printf "%s\n" "$$WORKTREE_ID" > /data/.moneyrows-worktree; \
-		printf "%s\n" "$$WORKTREE_ROOT" > /data/.moneyrows-path; \
-		chown -R "$$DEV_UID:$$DEV_GID" /go /data /app/web/node_modules /app/bin /app/tmp "/pnpm/store/$$DEV_UID" /tmp/home /tmp/pnpm'
+	@bash "$(WORKTREE_ROOT)/scripts/setup-storage.sh"
 	@$(_RUN_DEV) setup
 	@echo "Setup complete for $(COMPOSE_PROJECT_NAME). Run 'make dev' to start services."
 
@@ -154,11 +154,7 @@ image: ## Build the production OCI image from the host.
 
 .PHONY: clean
 clean: ## Remove ignored build outputs while preserving data and dependencies.
-	@for path in bin tmp web/dist; do \
-		[ ! -L "$(WORKTREE_ROOT)/$$path" ] || { echo "error: refusing symlink $(WORKTREE_ROOT)/$$path" >&2; exit 1; }; \
-	done
-	@rm -rf -- "$(WORKTREE_ROOT)/bin" "$(WORKTREE_ROOT)/tmp" "$(WORKTREE_ROOT)/web/dist"
-	@echo "Build outputs removed; development data preserved."
+	@bash "$(WORKTREE_ROOT)/scripts/clean.sh"
 
 .PHONY: destroy
 destroy: ## Remove only positively identified resources for this checkout.

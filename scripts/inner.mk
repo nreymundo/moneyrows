@@ -35,7 +35,7 @@ fmt: setup ## Apply Go and Prettier formatting inside the development image.
 
 .PHONY: _check-format
 _check-format: setup ## Verify formatting without changing tracked sources.
-	@cd "$(INNER_ROOT)" && unformatted="$$(gofmt -l cmd internal scripts tools.go web/embed.go)"; if [ -n "$$unformatted" ]; then printf "Unformatted Go files:\n%s\n" "$$unformatted" >&2; exit 1; fi
+	@cd "$(INNER_ROOT)" && unformatted="$$(gofmt -l cmd internal scripts tools.go web/*.go)"; if [ -n "$$unformatted" ]; then printf "Unformatted Go files:\n%s\n" "$$unformatted" >&2; exit 1; fi
 	@cd "$(INNER_ROOT)/web" && pnpm exec prettier --check "src/**/*.{ts,tsx,css}" "*.{json,ts,html}"
 
 .PHONY: test
@@ -73,11 +73,7 @@ build: web-build ## Build the production executable with embedded frontend asset
 
 .PHONY: clean
 clean: ## Remove ignored build outputs while preserving data and dependencies.
-	@for path in bin tmp web/dist; do \
-		[ ! -L "$(INNER_ROOT)/$$path" ] || { echo "error: refusing symlink $(INNER_ROOT)/$$path" >&2; exit 1; }; \
-	done
-	@rm -rf -- "$(INNER_ROOT)/bin" "$(INNER_ROOT)/tmp" "$(INNER_ROOT)/web/dist"
-	@echo "Build outputs removed; development data preserved."
+	@env -u WORKTREE_ROOT -u INNER_ROOT bash "$(INNER_ROOT)/scripts/clean.sh"
 
 # Docker and host trust lifecycle operations are deliberately unavailable in
 # the inner image. Fail explicitly rather than looking for a Docker socket.

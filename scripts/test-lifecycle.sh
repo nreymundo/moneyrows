@@ -136,6 +136,248 @@ else
   fi
 fi
 
+# clean.sh must refuse symlinked ancestor paths and environment overrides,
+# and must remove only known outputs from a verified checkout root.
+mkdir -p "$fixture/clean/scripts" "$fixture/clean/bin" "$fixture/clean/tmp" "$fixture/clean/web/dist"
+cp "$REPO_ROOT/scripts/clean.sh" "$fixture/clean/scripts/"
+cp "$REPO_ROOT/Makefile" "$REPO_ROOT/compose.yaml" "$fixture/clean/"
+printf 'binary\n' > "$fixture/clean/bin/moneyrows"
+printf 'air output\n' > "$fixture/clean/tmp/main"
+printf 'vite output\n' > "$fixture/clean/web/dist/index.html"
+
+# Valid cleanup removes only the known outputs. Unset identity variables that
+# the parent Make process may have exported.
+set +e
+(cd "$fixture/clean" && env -u WORKTREE_ROOT -u INNER_ROOT bash scripts/clean.sh) >"$fixture/clean/output" 2>&1
+status=$?
+set -e
+if [[ "$status" -eq 0 && ! -e "$fixture/clean/bin" && ! -e "$fixture/clean/tmp" && ! -e "$fixture/clean/web/dist" ]]; then
+  pass 'clean removes known outputs from verified root'
+else
+  fail 'clean did not remove known outputs correctly'
+  cat "$fixture/clean/output" >&2
+fi
+
+# A symlinked web ancestor must be refused even though web/dist is not itself
+# a symlink; the foreign target must be preserved.
+mkdir -p "$fixture/clean2/scripts" "$fixture/foreign-dist"
+cp "$REPO_ROOT/scripts/clean.sh" "$fixture/clean2/scripts/"
+cp "$REPO_ROOT/Makefile" "$REPO_ROOT/compose.yaml" "$fixture/clean2/"
+printf 'foreign\n' > "$fixture/foreign-dist/important.txt"
+ln -s "$fixture/foreign-dist" "$fixture/clean2/web"
+set +e
+(cd "$fixture/clean2" && env -u WORKTREE_ROOT -u INNER_ROOT bash scripts/clean.sh) >"$fixture/clean2/output" 2>&1
+status=$?
+set -e
+if [[ "$status" -ne 0 && -f "$fixture/foreign-dist/important.txt" ]]; then
+  pass 'clean refuses symlinked ancestor and preserves foreign target'
+else
+  fail 'clean followed a symlinked ancestor or destroyed foreign content'
+  cat "$fixture/clean2/output" >&2
+fi
+
+# Environment overrides of the cleanup root must be refused.
+mkdir -p "$fixture/clean3/scripts"
+cp "$REPO_ROOT/scripts/clean.sh" "$fixture/clean3/scripts/"
+cp "$REPO_ROOT/Makefile" "$REPO_ROOT/compose.yaml" "$fixture/clean3/"
+set +e
+(cd "$fixture/clean3" && WORKTREE_ROOT=/tmp/foreign bash scripts/clean.sh) >"$fixture/clean3/output" 2>&1
+status=$?
+set -e
+if [[ "$status" -ne 0 ]] && grep -q 'REFUSING' "$fixture/clean3/output"; then
+  pass 'clean refuses WORKTREE_ROOT environment override'
+else
+  fail 'clean accepted a WORKTREE_ROOT override'
+  cat "$fixture/clean3/output" >&2
+fi
+
+# setup-storage.sh must refuse a foreign volume that has an expected name
+# but wrong ownership labels, before any mutation.
+mkdir -p "$fixture/storage/scripts" "$fixture/storage/bin"
+cp "$REPO_ROOT/scripts/worktree-env.sh" "$REPO_ROOT/scripts/setup-storage.sh" "$fixture/storage/scripts/"
+cat > "$fixture/storage/bin/docker" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >> "$FAKE_DOCKER_LOG"
+cmd="${1:-}"
+shift || true
+case "$cmd" in
+  volume)
+    subcommand="${1:-}"
+    shift || true
+    case "$subcommand" in
+      inspect)
+        # Last argument is the volume name.
+        name="${@: -1}"
+        if [[ "${FAKE_VOLUME_SCENARIO:-}" == "foreign" && "$name" == *"_dev-data" ]]; then
+          # Foreign volume with an expected name: wrong labels.
+          if [[ "$*" == *"--format"* ]]; then
+            printf 'foreign-project|foreign-id|/tmp/foreign\n'
+          fi
+          exit 0
+        fi
+        if [[ "${FAKE_VOLUME_SCENARIO:-}" == "foreign" && "$name" == "moneyrows-pnpm-store" ]]; then
+          if [[ "$*" == *"--format"* ]]; then
+            printf 'not-pnpm-store\n'
+          fi
+          exit 0
+        fi
+        exit 1 # volume does not exist
+        ;;
+      create)
+        exit 0
+        ;;
+      *)
+        exit 2
+        ;;
+    esac
+    ;;
+  run)
+    printf 'unexpected docker run in preflight-only scenario\n' >&2
+    exit 2
+    ;;
+  *)
+    exit 2
+    ;;
+esac
+EOF
+chmod +x "$fixture/storage/bin/docker"
+: > "$fixture/storage/docker.log"
+
+# Foreign private volume with expected name must be refused before any mutation.
+set +e
+(cd "$fixture/storage" && \
+  PATH="$fixture/storage/bin:$PATH" \
+  FAKE_DOCKER_LOG="$fixture/storage/docker.log" \
+  FAKE_VOLUME_SCENARIO=foreign \
+  DOCKER_BIN=docker \
+  bash scripts/setup-storage.sh) >"$fixture/storage/output" 2>&1
+status=$?
+set -e
+if [[ "$status" -ne 0 ]] && grep -q 'REFUSING' "$fixture/storage/output" && \
+   ! grep -qE '^(volume create|run )' "$fixture/storage/docker.log"; then
+  pass 'setup-storage refuses foreign volume with expected name before mutation'
+else
+  fail 'setup-storage did not refuse a foreign volume safely'
+  cat "$fixture/storage/output" >&2
+  cat "$fixture/storage/docker.log" >&2
+fi
+
+# init-storage.sh must refuse mismatched /data markers and preserve content.
+# STORAGE_PREFIX redirects the absolute container paths to a temp fixture.
+mkdir -p "$fixture/init/scripts"
+cp "$REPO_ROOT/scripts/init-storage.sh" "$fixture/init/scripts/"
+
+# Mismatched worktree ID marker: refuse and preserve existing content.
+mkdir -p "$fixture/init/root-mismatch/data" "$fixture/init/root-mismatch/go" \
+  "$fixture/init/root-mismatch/app/web/node_modules" "$fixture/init/root-mismatch/pnpm/store"
+printf 'foreign-worktree-id\n' > "$fixture/init/root-mismatch/data/.moneyrows-worktree"
+printf '/tmp/foreign-checkout\n' > "$fixture/init/root-mismatch/data/.moneyrows-path"
+printf 'precious\n' > "$fixture/init/root-mismatch/data/important.db"
+set +e
+(
+  STORAGE_PREFIX="$fixture/init/root-mismatch" \
+  WORKTREE_ID=abc123def456 \
+  WORKTREE_ROOT=/tmp/this-checkout \
+  DEV_UID=1000 DEV_GID=1000 \
+  bash "$fixture/init/scripts/init-storage.sh"
+) >"$fixture/init/mismatch-output" 2>&1
+status=$?
+set -e
+if [[ "$status" -ne 0 ]] && grep -q 'REFUSING' "$fixture/init/mismatch-output" && \
+   [[ "$(cat "$fixture/init/root-mismatch/data/.moneyrows-worktree")" == 'foreign-worktree-id' ]] && \
+   [[ -f "$fixture/init/root-mismatch/data/important.db" ]]; then
+  pass 'init-storage refuses mismatched worktree marker and preserves content'
+else
+  fail 'init-storage did not refuse mismatched markers safely'
+  cat "$fixture/init/mismatch-output" >&2
+fi
+
+# Symlinked marker must be refused.
+mkdir -p "$fixture/init/root-symlink/data" "$fixture/init/root-symlink/go" \
+  "$fixture/init/root-symlink/app/web/node_modules" "$fixture/init/root-symlink/pnpm/store"
+printf 'abc123def456\n' > "$fixture/init/symlink-target"
+ln -s "$fixture/init/symlink-target" "$fixture/init/root-symlink/data/.moneyrows-worktree"
+printf '/tmp/this-checkout\n' > "$fixture/init/root-symlink/data/.moneyrows-path"
+set +e
+(
+  STORAGE_PREFIX="$fixture/init/root-symlink" \
+  WORKTREE_ID=abc123def456 \
+  WORKTREE_ROOT=/tmp/this-checkout \
+  DEV_UID=1000 DEV_GID=1000 \
+  bash "$fixture/init/scripts/init-storage.sh"
+) >"$fixture/init/symlink-output" 2>&1
+status=$?
+set -e
+if [[ "$status" -ne 0 ]] && grep -q 'REFUSING' "$fixture/init/symlink-output"; then
+  pass 'init-storage refuses symlinked storage marker'
+else
+  fail 'init-storage accepted a symlinked marker'
+  cat "$fixture/init/symlink-output" >&2
+fi
+
+# Matching markers on repeat: succeed, create the pnpm UID store, and not
+# swallow chown errors. The fixture runs as the current user so chown to
+# DEV_UID=current UID succeeds.
+mkdir -p "$fixture/init/root-repeat/data" "$fixture/init/root-repeat/go" \
+  "$fixture/init/root-repeat/app/web/node_modules" "$fixture/init/root-repeat/pnpm/store"
+printf 'abc123def456\n' > "$fixture/init/root-repeat/data/.moneyrows-worktree"
+printf '/tmp/this-checkout\n' > "$fixture/init/root-repeat/data/.moneyrows-path"
+set +e
+(
+  STORAGE_PREFIX="$fixture/init/root-repeat" \
+  WORKTREE_ID=abc123def456 \
+  WORKTREE_ROOT=/tmp/this-checkout \
+  DEV_UID="$(id -u)" DEV_GID="$(id -g)" \
+  bash "$fixture/init/scripts/init-storage.sh"
+) >"$fixture/init/repeat-output" 2>&1
+status=$?
+set -e
+if [[ "$status" -eq 0 && -d "$fixture/init/root-repeat/pnpm/store/$(id -u)" ]]; then
+  pass 'init-storage repeat creates pnpm UID store and succeeds'
+else
+  fail 'init-storage repeat failed or did not create pnpm UID store'
+  cat "$fixture/init/repeat-output" >&2
+fi
+
+# Non-empty data directory without markers must be refused.
+mkdir -p "$fixture/init/root-nonempty/data" "$fixture/init/root-nonempty/go" \
+  "$fixture/init/root-nonempty/app/web/node_modules" "$fixture/init/root-nonempty/pnpm/store"
+printf 'foreign\n' > "$fixture/init/root-nonempty/data/foreign.db"
+set +e
+(
+  STORAGE_PREFIX="$fixture/init/root-nonempty" \
+  WORKTREE_ID=abc123def456 \
+  WORKTREE_ROOT=/tmp/this-checkout \
+  DEV_UID="$(id -u)" DEV_GID="$(id -g)" \
+  bash "$fixture/init/scripts/init-storage.sh"
+) >"$fixture/init/nonempty-output" 2>&1
+status=$?
+set -e
+if [[ "$status" -ne 0 ]] && grep -q 'REFUSING' "$fixture/init/nonempty-output" && \
+   [[ -f "$fixture/init/root-nonempty/data/foreign.db" ]] && \
+   [[ ! -e "$fixture/init/root-nonempty/data/.moneyrows-worktree" ]]; then
+  pass 'init-storage refuses non-empty data volume without markers'
+else
+  fail 'init-storage initialized a non-empty data volume'
+  cat "$fixture/init/nonempty-output" >&2
+fi
+
+# A symlinked .run directory must be refused by worktree-env.sh writes.
+mkdir -p "$fixture/symlink/scripts" "$fixture/external-run"
+cp "$REPO_ROOT/scripts/worktree-env.sh" "$fixture/symlink/scripts/"
+ln -s "$fixture/external-run" "$fixture/symlink/.run"
+set +e
+(cd "$fixture/symlink" && bash scripts/worktree-env.sh --write-make) >"$fixture/symlink/output" 2>&1
+status=$?
+set -e
+if [[ "$status" -ne 0 && ! -e "$fixture/external-run/identity.mk" ]]; then
+  pass 'worktree-env refuses symlinked .run before writing identity.mk'
+else
+  fail 'worktree-env wrote through a symlinked .run'
+  cat "$fixture/symlink/output" >&2
+fi
+
 if [[ "$failures" -ne 0 ]]; then
   printf '%s lifecycle regression(s) failed\n' "$failures" >&2
   exit 1

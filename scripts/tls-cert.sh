@@ -30,59 +30,17 @@ out_dir="$3"
 
 umask 077
 certs="$out_dir/certs"
-legacy_private="$out_dir/private"
 mkdir -p "$certs"
 [[ ! -L "$certs" ]] || {
   printf 'REFUSING: TLS certificate directory must not be a symlink\n' >&2
   exit 1
 }
 
-# The previous layout retained private/ca-key.pem inside the bind-mounted
-# checkout. Accept only the known legacy files, and remove its CA key only when
-# both the expected CA subject and public key prove that it is ours.
-if [[ -e "$legacy_private" || -L "$legacy_private" ]]; then
-  [[ -d "$legacy_private" && ! -L "$legacy_private" ]] || {
-    printf 'REFUSING: legacy TLS private path is not a real directory\n' >&2
-    exit 1
-  }
-  while IFS= read -r -d '' path; do
-    relative="${path#"$legacy_private"/}"
-    [[ ! -L "$path" ]] || {
-      printf 'REFUSING: legacy TLS private path contains a symlink: %s\n' "$relative" >&2
-      exit 1
-    }
-    case "$relative" in
-      ca-key.pem|ca.srl|app.csr|oidc.csr|app.ext|oidc.ext|app-key.pem|oidc-key.pem) ;;
-      *)
-        printf 'REFUSING: unexpected legacy TLS private content: %s\n' "$relative" >&2
-        exit 1
-        ;;
-    esac
-  done < <(find "$legacy_private" -mindepth 1 -print0)
-
-  if [[ -e "$legacy_private/ca-key.pem" ]]; then
-    key_owned=0
-    if [[ -f "$legacy_private/ca-key.pem" && -s "$certs/ca.pem" ]] && \
-       openssl x509 -in "$certs/ca.pem" -noout -subject 2>/dev/null | \
-         grep -F "Moneyrows development CA $WORKTREE_ID" >/dev/null 2>&1; then
-      cert_public="$(openssl x509 -in "$certs/ca.pem" -pubkey -noout 2>/dev/null | \
-        openssl pkey -pubin -outform DER 2>/dev/null | sha256sum | awk '{print $1}')" || true
-      key_public="$(openssl pkey -in "$legacy_private/ca-key.pem" -pubout -outform DER 2>/dev/null | \
-        sha256sum | awk '{print $1}')" || true
-      if [[ -n "$cert_public" && "$cert_public" == "$key_public" ]]; then
-        key_owned=1
-      fi
-    fi
-    [[ "$key_owned" -eq 1 ]] || {
-      printf 'REFUSING: legacy CA key cannot be verified as Moneyrows-owned; move it outside the checkout\n' >&2
-      exit 1
-    }
-  fi
-  rm -f -- "$legacy_private/ca-key.pem" "$legacy_private/ca.srl" \
-    "$legacy_private/app.csr" "$legacy_private/oidc.csr" \
-    "$legacy_private/app.ext" "$legacy_private/oidc.ext" \
-    "$legacy_private/app-key.pem" "$legacy_private/oidc-key.pem"
-  rmdir -- "$legacy_private" 2>/dev/null || true
+# No prior released version used a different layout. Refuse any unexpected
+# content under the TLS directory instead of migrating it.
+if [[ -e "$out_dir/private" || -L "$out_dir/private" ]]; then
+  printf 'REFUSING: unexpected %s; remove it manually if it is safe to delete\n' "$out_dir/private" >&2
+  exit 1
 fi
 
 leaf_san_exact() {
@@ -106,7 +64,8 @@ certs_valid() {
 
 if certs_valid; then
   printf 'Reusing valid development certificates in %s\n' "$certs"
-  printf 'Leaf certificates expire after 825 days; run make setup before expiry to rotate them.\n'
+  printf 'Leaves expire after 825 days; setup reuses valid certificates and does not rotate them.\n'
+  printf 'To rotate before expiry: make stop, remove %s/*.pem, run make setup, re-import the new CA, then make dev.\n' "$certs"
   exit 0
 fi
 
@@ -176,5 +135,5 @@ chmod 0644 "$certs/ca.pem"
 
 certs_valid
 printf 'Generated development CA and certificates in %s\n' "$certs"
-printf 'The CA signing key was discarded. Leaves expire after 825 days; run make setup before expiry to rotate them.\n'
+printf 'The CA signing key was discarded. Leaves expire after 825 days; after expiry, run make setup to regenerate and re-import the CA.\n'
 printf 'No host trust settings were changed. Use --cacert %s for curl or import the CA manually in a browser.\n' "$certs/ca.pem"

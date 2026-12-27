@@ -186,7 +186,12 @@ func (p *provider) handleToken(w http.ResponseWriter, r *http.Request) {
 	}
 
 	now := time.Now()
-	idToken := p.signIDToken(req.issuer, req.nonce, now)
+	idToken, err := p.signIDToken(req.issuer, req.nonce, now)
+	if err != nil {
+		slog.Error("failed to sign ID token", "error", err)
+		writeOAuthError(w, "server_error", "token signing failed")
+		return
+	}
 	accessToken := randomString(32)
 
 	writeJSON(w, map[string]any{
@@ -257,7 +262,7 @@ func requestIssuer(r *http.Request) string {
 }
 
 // signIDToken creates a signed RS256 JWT ID token.
-func (p *provider) signIDToken(issuer, nonce string, now time.Time) string {
+func (p *provider) signIDToken(issuer, nonce string, now time.Time) (string, error) {
 	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256","typ":"JWT","kid":"mock-key-1"}`))
 	claims := map[string]any{
 		"iss":   issuer,
@@ -271,17 +276,20 @@ func (p *provider) signIDToken(issuer, nonce string, now time.Time) string {
 	if nonce != "" {
 		claims["nonce"] = nonce
 	}
-	claimsJSON, _ := json.Marshal(claims)
+	claimsJSON, err := json.Marshal(claims)
+	if err != nil {
+		return "", fmt.Errorf("marshal claims: %w", err)
+	}
 	payload := base64.RawURLEncoding.EncodeToString(claimsJSON)
 	signingInput := header + "." + payload
 
 	digest := sha256.Sum256([]byte(signingInput))
 	sig, err := rsa.SignPKCS1v15(rand.Reader, p.key, crypto.SHA256, digest[:])
 	if err != nil {
-		return ""
+		return "", fmt.Errorf("sign token: %w", err)
 	}
 	signature := base64.RawURLEncoding.EncodeToString(sig)
-	return signingInput + "." + signature
+	return signingInput + "." + signature, nil
 }
 
 func verifyPKCE(challenge, method, verifier string) bool {

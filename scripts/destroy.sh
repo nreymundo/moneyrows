@@ -44,11 +44,8 @@ check_run_contents() {
     relative="${path#"$run"/}"
     [[ ! -L "$path" ]] || refuse ".run contains a symlink: $relative"
     case "$relative" in
-      tls/private/*)
-        refuse "legacy TLS private content must be migrated by make setup before destroy: $relative"
-        ;;
       identity.mk|ports.env|\
-      tls|tls/certs|tls/private|\
+      tls|tls/certs|\
       tls/certs/ca.pem|tls/certs/app-cert.pem|tls/certs/app-key.pem|\
       tls/certs/oidc-cert.pem|tls/certs/oidc-key.pem)
         ;;
@@ -204,7 +201,7 @@ if [[ -d "$WORKTREE_ROOT/.run" ]]; then
     "$WORKTREE_ROOT/.run/tls/certs/app-key.pem" \
     "$WORKTREE_ROOT/.run/tls/certs/oidc-cert.pem" \
     "$WORKTREE_ROOT/.run/tls/certs/oidc-key.pem"
-  rmdir -- "$WORKTREE_ROOT/.run/tls/certs" "$WORKTREE_ROOT/.run/tls/private" \
+  rmdir -- "$WORKTREE_ROOT/.run/tls/certs" \
     "$WORKTREE_ROOT/.run/tls" "$WORKTREE_ROOT/.run" 2>/dev/null || true
 fi
 if [[ -f "$WORKTREE_ROOT/.env" && ! -L "$WORKTREE_ROOT/.env" ]]; then
