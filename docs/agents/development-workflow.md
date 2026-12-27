@@ -4,7 +4,7 @@ Conventions for branching, committing, reviewing, CI and releases. For issue tra
 
 ## Branches
 
-Keep `main` releasable as the only permanent branch. Branch from it as `<type>/<issue-number>-<short-description>` (omit the number for issue-less work). Keep branches short-lived: rebase and merge only, then delete them. The owner disables squash merging.
+Keep `main` releasable as the only permanent branch. Branch from it as `<type>/<issue-number>-<short-description>` (omit the number for issue-less work). Keep branches short-lived. Use squash and merge only, then delete the branch.
 
 ## Agent authority
 
@@ -20,7 +20,7 @@ Types: `feat`, `fix`, `refactor`, `perf`, `test`, `docs`, `build`, `ci`, `chore`
 
 ## Pull requests
 
-Each PR covers one concern. Use a Conventional Commit title. Include visuals for meaningful UI changes. Use synthetic data only.
+Each PR covers one concern. GitHub uses the PR title as the squash commit subject, so use a Conventional Commit title that reflects the release impact. For breaking changes, include `!` in the title and preserve the `BREAKING CHANGE:` footer in the squash commit body. Include visuals for meaningful UI changes. Use synthetic data only.
 
 Implementers verify and inspect their diff before requesting review.
 
