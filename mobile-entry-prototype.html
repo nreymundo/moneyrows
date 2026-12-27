@@ -1,0 +1,1588 @@
+<!DOCTYPE html>
+<!--
+  Moneyrows mobile entry prototype — disposable design asset.
+  Three structurally distinct amount-first entry forms for a familiar purchase (<10s goal).
+  Variant A: native category select. Variant B: visible category button grid. Variant C: searchable category bottom sheet.
+  Switch via ?variant=A|B|C, floating arrows, or ← → keys (when not typing in a field).
+  Save outcomes are SIMULATED in-memory only. No network, no persistence, no real data.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Moneyrows Entry Prototype</title>
+<style>
+  :root {
+    --bg: #f6f7f9;
+    --surface: #ffffff;
+    --surface-2: #eef0f3;
+    --border: #d7dce3;
+    --text: #1a1d21;
+    --text-2: #5c6470;
+    --text-3: #8b93a1;
+    --accent: #2563eb;
+    --accent-soft: #dbe7ff;
+    --accent-text: #ffffff;
+    --danger: #dc2626;
+    --danger-soft: #fee2e2;
+    --danger-text: #b91c1c; /* AA contrast on --danger-soft */
+    --warn: #d97706;
+    --warn-soft: #fef3c7;
+    --warn-text: #92400e; /* AA contrast on --warn-soft */
+    --ok: #16a34a;
+    --ok-soft: #dcfce7;
+    --ok-text: #166534; /* AA contrast on --ok-soft */
+    --radius: 14px;
+    --radius-sm: 9px;
+    --shadow: 0 1px 3px rgba(16,24,40,.08), 0 1px 2px rgba(16,24,40,.04);
+    --shadow-lg: 0 8px 30px rgba(16,24,40,.14);
+    --sapb: env(safe-area-inset-bottom, 0px);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0e1116;
+      --surface: #171c23;
+      --surface-2: #1f2630;
+      --border: #2c3542;
+      --text: #e6e9ee;
+      --text-2: #9aa4b2;
+      --text-3: #6b7686;
+      --accent: #3b82f6;
+      --accent-soft: #1e3a5f;
+      --danger: #f87171;
+      --danger-soft: #3d1d1d;
+      --danger-text: #fca5a5;
+      --warn: #fbbf24;
+      --warn-soft: #3d2f0e;
+      --warn-text: #fcd34d;
+      --ok: #4ade80;
+      --ok-soft: #14301d;
+      --ok-text: #86efac;
+      --shadow: 0 1px 3px rgba(0,0,0,.3);
+      --shadow-lg: 0 8px 30px rgba(0,0,0,.5);
+    }
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 0 0 calc(72px + var(--sapb));
+  }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  button { cursor: pointer; border: none; background: none; -webkit-tap-highlight-color: transparent; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+
+  /* ---------- Layout ---------- */
+  #app {
+    width: 100%;
+    max-width: 480px;
+    padding: 16px 16px 0;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+  }
+  .prototype-badge {
+    align-self: center;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: .04em;
+    text-transform: uppercase;
+    color: var(--text-3);
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    padding: 3px 10px;
+    border-radius: 99px;
+    margin-bottom: 14px;
+  }
+  .elapsed {
+    align-self: flex-end;
+    font-size: 12px;
+    color: var(--text-3);
+    font-variant-numeric: tabular-nums;
+    margin-bottom: 8px;
+  }
+
+  /* ---------- Shared form primitives ---------- */
+  .field { margin-bottom: 14px; }
+  .field-label {
+    display: block;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-2);
+    margin-bottom: 6px;
+  }
+  .amount-wrap {
+    display: flex;
+    align-items: center;
+    background: var(--surface);
+    border: 2px solid var(--border);
+    border-radius: var(--radius);
+    padding: 4px 16px;
+    transition: border-color .15s;
+  }
+  .amount-wrap:focus-within { border-color: var(--accent); }
+  .amount-currency { font-size: 28px; font-weight: 700; color: var(--text-2); margin-right: 6px; }
+  .amount-input {
+    flex: 1;
+    border: none;
+    background: none;
+    font-size: 34px;
+    font-weight: 700;
+    padding: 10px 0;
+    min-width: 0;
+    letter-spacing: -0.01em;
+  }
+  .amount-input:focus { outline: none; }
+  .amount-input::placeholder { color: var(--text-3); font-weight: 500; }
+
+  .row-2 { display: flex; gap: 10px; }
+  .row-2 > .field { flex: 1; min-width: 0; }
+
+  .chip-input, .text-input, .select-input, .date-input {
+    width: 100%;
+    background: var(--surface);
+    border: 1.5px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 11px 12px;
+    font-size: 16px; /* prevent iOS zoom */
+    transition: border-color .15s;
+  }
+  .chip-input:focus, .text-input:focus, .select-input:focus, .date-input:focus {
+    outline: none;
+    border-color: var(--accent);
+  }
+  .select-input {
+    appearance: none;
+    background-image: linear-gradient(45deg, transparent 50%, var(--text-2) 50%), linear-gradient(135deg, var(--text-2) 50%, transparent 50%);
+    background-position: calc(100% - 18px) 50%, calc(100% - 13px) 50%;
+    background-size: 5px 5px;
+    background-repeat: no-repeat;
+    padding-right: 36px;
+  }
+
+  .type-toggle { display: flex; background: var(--surface-2); border-radius: var(--radius-sm); padding: 3px; gap: 3px; flex-wrap: wrap; }
+  .type-toggle button {
+    flex: 1 0 30%;
+    padding: 8px 4px;
+    border-radius: 7px;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-2);
+    transition: background .15s, color .15s;
+    white-space: nowrap;
+  }
+  .type-toggle button[aria-pressed="true"] { background: var(--surface); color: var(--text); box-shadow: var(--shadow); }
+
+  /* ---------- Recent merchant shortcuts ---------- */
+  .recent-label { font-size: 12px; font-weight: 600; color: var(--text-3); margin-bottom: 6px; }
+  .recent-row { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; margin-bottom: 8px; scrollbar-width: none; min-width: 0; max-width: 100%; }
+  .recent-row::-webkit-scrollbar { display: none; }
+  .recent-chip {
+    flex-shrink: 0;
+    background: var(--surface);
+    border: 1.5px solid var(--border);
+    border-radius: 99px;
+    padding: 7px 14px;
+    font-size: 14px;
+    font-weight: 500;
+    white-space: nowrap;
+    transition: border-color .15s, background .15s;
+  }
+  .recent-chip:hover { border-color: var(--accent); }
+  .recent-chip[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+
+  /* ---------- Variant B: button grid ---------- */
+  .cat-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 6px;
+    max-height: 216px;
+    overflow-y: auto;
+    padding: 2px;
+  }
+  .cat-grid-button {
+    background: var(--surface);
+    border: 1.5px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 10px 4px;
+    font-size: 13px;
+    font-weight: 500;
+    text-align: center;
+    line-height: 1.25;
+    transition: border-color .12s, background .12s;
+  }
+  .cat-grid-button:hover { border-color: var(--accent); }
+  .cat-grid-button[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 700; }
+
+  /* ---------- Variant C: bottom sheet ---------- */
+  .cat-trigger {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: var(--surface);
+    border: 1.5px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 12px 14px;
+    font-size: 16px;
+    text-align: left;
+    transition: border-color .15s;
+  }
+  .cat-trigger:hover { border-color: var(--accent); }
+  .cat-trigger .placeholder { color: var(--text-3); }
+  .cat-trigger .chevron { color: var(--text-3); font-size: 13px; }
+  .sheet-backdrop {
+    position: fixed; inset: 0;
+    background: rgba(0,0,0,.4);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity .22s;
+    z-index: 40;
+  }
+  .sheet-backdrop.open { opacity: 1; pointer-events: auto; }
+  .sheet {
+    position: fixed;
+    left: 0; right: 0; bottom: 0;
+    max-width: 480px;
+    margin: 0 auto;
+    background: var(--surface);
+    border-radius: 20px 20px 0 0;
+    box-shadow: var(--shadow-lg);
+    transform: translateY(100%);
+    visibility: hidden; /* keeps closed sheet out of tab order and a11y tree */
+    transition: transform .26s cubic-bezier(.32,.72,0,1), visibility 0s linear .26s;
+    z-index: 50;
+    display: flex;
+    flex-direction: column;
+    max-height: 72%; /* % of viewport: containing block for position: fixed */
+    padding-bottom: var(--sapb);
+  }
+  .sheet.open {
+    transform: translateY(0);
+    visibility: visible;
+    transition: transform .26s cubic-bezier(.32,.72,0,1), visibility 0s;
+  }
+  .sheet-handle { width: 36px; height: 4px; border-radius: 99px; background: var(--border); margin: 10px auto 4px; flex-shrink: 0; }
+  .sheet-header { padding: 8px 18px 10px; flex-shrink: 0; }
+  .sheet-title { font-size: 17px; font-weight: 700; margin-bottom: 10px; }
+  .sheet-search { width: 100%; }
+  .sheet-list { overflow-y: auto; padding: 4px 10px 16px; flex: 1; }
+  .sheet-item {
+    display: block;
+    width: 100%;
+    text-align: left;
+    padding: 13px 12px;
+    border-radius: var(--radius-sm);
+    font-size: 16px;
+    font-weight: 500;
+    transition: background .12s;
+  }
+  .sheet-item:hover { background: var(--surface-2); }
+  .sheet-item[aria-selected="true"] { background: var(--accent-soft); color: var(--accent); font-weight: 700; }
+  .sheet-empty { padding: 24px; text-align: center; color: var(--text-3); font-size: 14px; }
+
+  /* ---------- Notes ---------- */
+  .notes-toggle {
+    display: flex; align-items: center; gap: 6px;
+    font-size: 14px; font-weight: 600; color: var(--text-2);
+    padding: 6px 0;
+  }
+  .notes-toggle .caret { transition: transform .18s; font-size: 11px; }
+  .notes-toggle[aria-expanded="true"] .caret { transform: rotate(90deg); }
+  .notes-area { margin-top: 6px; }
+  .notes-area textarea { resize: vertical; min-height: 60px; }
+
+  /* ---------- Save button ---------- */
+  .save-btn {
+    width: 100%;
+    background: var(--accent);
+    color: var(--accent-text);
+    font-size: 17px;
+    font-weight: 700;
+    padding: 15px;
+    border-radius: var(--radius);
+    margin-top: 4px;
+    transition: opacity .15s, transform .1s;
+  }
+  .save-btn:active { transform: scale(.98); }
+  .save-btn:disabled { opacity: .45; cursor: not-allowed; }
+  .save-btn .spinner {
+    display: inline-block; width: 16px; height: 16px;
+    border: 2px solid rgba(255,255,255,.35); border-top-color: #fff;
+    border-radius: 50%;
+    animation: spin .7s linear infinite;
+    vertical-align: -3px; margin-right: 8px;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* ---------- Feedback banner ---------- */
+  .banner {
+    border-radius: var(--radius-sm);
+    padding: 12px 14px;
+    font-size: 14px;
+    font-weight: 500;
+    margin-bottom: 14px;
+    line-height: 1.4;
+  }
+  .banner-err { background: var(--danger-soft); color: var(--danger-text); }
+  .banner-warn { background: var(--warn-soft); color: var(--warn-text); }
+  .banner-ok { background: var(--ok-soft); color: var(--ok-text); }
+
+  /* ---------- Uncertain state banner (lost response) ---------- */
+  .uncertain-banner {
+    background: var(--warn-soft);
+    border: 1.5px solid var(--warn-text);
+    border-radius: var(--radius);
+    padding: 14px 16px;
+    margin-bottom: 14px;
+  }
+  .uncertain-banner-title { font-size: 15px; font-weight: 700; color: var(--warn-text); margin-bottom: 6px; }
+  .uncertain-banner-body { font-size: 13px; color: var(--text-2); line-height: 1.5; margin-bottom: 12px; }
+  .uncertain-banner-actions { display: flex; gap: 8px; }
+  .uncertain-banner-actions button {
+    flex: 1; padding: 10px; border-radius: var(--radius-sm);
+    font-size: 14px; font-weight: 700;
+    border: 1.5px solid var(--border);
+    background: var(--surface);
+    transition: border-color .15s;
+  }
+  .uncertain-banner-actions .retry:hover { border-color: var(--accent); color: var(--accent); }
+  .uncertain-banner-actions .abandon:hover { border-color: var(--danger); color: var(--danger); }
+  .uncertain-banner-actions button:disabled { opacity: .45; cursor: not-allowed; }
+
+  /* ---------- Inline confirm ---------- */
+  .inline-confirm {
+    background: var(--surface-2);
+    border-radius: var(--radius-sm);
+    padding: 12px 14px;
+    margin-top: 8px;
+  }
+  .inline-confirm-text { font-size: 13px; color: var(--text-2); line-height: 1.5; margin-bottom: 10px; }
+  .inline-confirm-actions { display: flex; gap: 8px; }
+  .inline-confirm-actions button {
+    flex: 1; padding: 8px; border-radius: var(--radius-sm);
+    font-size: 13px; font-weight: 700;
+    border: 1.5px solid var(--border);
+    background: var(--surface);
+  }
+  .inline-confirm-actions .confirm-yes:hover { border-color: var(--danger); color: var(--danger); }
+  .inline-confirm-actions .confirm-no:hover { border-color: var(--accent); color: var(--accent); }
+
+  /* ---------- Post-save card ---------- */
+  .saved-card {
+    background: var(--surface);
+    border: 1.5px solid var(--ok);
+    border-radius: var(--radius);
+    padding: 16px;
+    margin-bottom: 14px;
+  }
+  .saved-card-title { font-size: 15px; font-weight: 700; color: var(--ok-text); margin-bottom: 8px; }
+  .saved-card-detail { font-size: 14px; color: var(--text-2); line-height: 1.5; margin-bottom: 12px; }
+  .saved-card-detail strong { color: var(--text); }
+  .saved-card-actions { display: flex; gap: 8px; }
+  .saved-card-actions button {
+    flex: 1; padding: 10px; border-radius: var(--radius-sm);
+    font-size: 14px; font-weight: 700;
+    border: 1.5px solid var(--border);
+    background: var(--surface);
+    transition: border-color .15s;
+  }
+  .saved-card-actions button:hover { border-color: var(--accent); }
+  .saved-card-actions .delete:hover { border-color: var(--danger); color: var(--danger); }
+  .saved-card-actions button:disabled { opacity: .45; cursor: not-allowed; }
+
+  /* ---------- Last saved indicator (persists after reset) ---------- */
+  .last-saved-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: var(--ok-soft);
+    border-radius: var(--radius-sm);
+    padding: 8px 14px;
+    font-size: 13px;
+    color: var(--ok-text);
+    font-weight: 600;
+    margin-bottom: 14px;
+  }
+  .last-saved-bar .elapsed-last { font-variant-numeric: tabular-nums; opacity: .8; }
+
+  /* ---------- Editing indicator ---------- */
+  .editing-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: var(--accent-soft);
+    border-radius: var(--radius-sm);
+    padding: 8px 14px;
+    font-size: 13px;
+    color: var(--accent);
+    font-weight: 600;
+    margin-bottom: 14px;
+  }
+  .editing-bar button {
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--accent);
+    padding: 4px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--accent);
+  }
+
+  /* ---------- Locked form notice ---------- */
+  .locked-note {
+    background: var(--warn-soft); color: var(--warn-text);
+    border-radius: var(--radius-sm);
+    padding: 10px 14px; font-size: 13px; font-weight: 600;
+    margin-bottom: 14px; line-height: 1.4;
+  }
+  fieldset:disabled { opacity: .55; }
+  fieldset { border: none; min-inline-size: 0; }
+  fieldset .field { min-width: 0; }
+
+  /* ---------- Field error ---------- */
+  .field-error {
+    font-size: 12px;
+    color: var(--danger-text);
+    font-weight: 600;
+    margin-top: 4px;
+  }
+  .input-invalid { border-color: var(--danger) !important; }
+
+  /* ---------- Sim panel (dev control, clearly not part of design) ---------- */
+  #sim-panel {
+    width: 100%; max-width: 480px;
+    margin: 20px auto 0;
+    padding: 14px 16px;
+    background: repeating-linear-gradient(-45deg, var(--surface-2), var(--surface-2) 8px, transparent 8px, transparent 16px);
+    border: 1px dashed var(--border);
+    border-radius: var(--radius);
+  }
+  #sim-panel summary {
+    font-size: 12px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase;
+    color: var(--text-3); cursor: pointer; list-style: none;
+  }
+  #sim-panel summary::before { content: "▸ "; }
+  #sim-panel[open] summary::before { content: "▾ "; }
+  .sim-body { padding-top: 12px; display: flex; flex-direction: column; gap: 10px; }
+  .sim-row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+  .sim-label { font-size: 12px; font-weight: 600; color: var(--text-2); width: 100%; }
+  .sim-btn {
+    font-size: 13px; font-weight: 600;
+    padding: 7px 12px; border-radius: 7px;
+    border: 1.5px solid var(--border);
+    background: var(--surface);
+    transition: border-color .12s;
+  }
+  .sim-btn:hover { border-color: var(--accent); }
+  .sim-btn[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+  .sim-btn.danger { color: var(--danger); border-color: var(--danger); }
+  .sim-btn:disabled { opacity: .4; cursor: not-allowed; }
+  .sim-hint { font-size: 12px; color: var(--text-3); line-height: 1.5; }
+
+  /* ---------- Floating variant switcher (per UI.md) ---------- */
+  #switcher {
+    position: fixed;
+    bottom: calc(14px + var(--sapb));
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    background: #111827;
+    color: #f9fafb;
+    border-radius: 99px;
+    padding: 6px 8px;
+    box-shadow: 0 4px 20px rgba(0,0,0,.35);
+    z-index: 100;
+    border: 1px solid rgba(255,255,255,.12);
+  }
+  #switcher button {
+    color: #f9fafb;
+    width: 36px; height: 36px;
+    border-radius: 50%;
+    font-size: 18px;
+    display: flex; align-items: center; justify-content: center;
+    transition: background .12s;
+  }
+  #switcher button:hover { background: rgba(255,255,255,.14); }
+  #switcher .variant-label {
+    font-size: 13px;
+    font-weight: 700;
+    padding: 0 10px;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+  #switcher .variant-label .vname { font-weight: 400; opacity: .7; }
+
+  .sr-only {
+    position: absolute; width: 1px; height: 1px;
+    padding: 0; margin: -1px; overflow: hidden;
+    clip: rect(0,0,0,0); white-space: nowrap; border: 0;
+  }
+</style>
+</head>
+<body>
+
+<main id="app" aria-label="Transaction entry prototype"></main>
+
+<!-- Simulation control panel: clearly marked as dev-only, not part of the design under evaluation -->
+<details id="sim-panel">
+  <summary>Simulated save outcomes (dev only)</summary>
+  <div class="sim-body">
+    <span class="sim-label">Outcome on next Save:</span>
+    <div class="sim-row" role="group" aria-label="Simulated save outcome">
+      <button class="sim-btn" data-outcome="success" aria-pressed="true">Success</button>
+      <button class="sim-btn" data-outcome="failure" aria-pressed="false">Definite failure</button>
+      <button class="sim-btn" data-outcome="lost" aria-pressed="false">Lost response (after commit)</button>
+    </div>
+    <p class="sim-hint" id="sim-hint">Success resets the form and offers Edit/Delete. Failure keeps input editable. Lost response commits the transaction, then simulates a dropped connection — the form locks with visible Retry/Abandon. Retry confirms the same single transaction (idempotent by UUID).</p>
+  </div>
+</details>
+
+<!-- Floating variant switcher -->
+<nav id="switcher" aria-label="Prototype variant switcher">
+  <button id="prev-variant" aria-label="Previous variant">←</button>
+  <span class="variant-label" id="variant-label" aria-live="polite"></span>
+  <button id="next-variant" aria-label="Next variant">→</button>
+</nav>
+
+<div class="sr-only" aria-live="polite" id="live-region"></div>
+
+<script>
+'use strict';
+
+/* ============================================================
+   Synthetic reference data (privacy: no real financial data)
+   ============================================================ */
+
+var EXPENSE_CATEGORIES = [
+  'Groceries', 'Dining out', 'Coffee', 'Transport', 'Fuel',
+  'Housing', 'Utilities', 'Internet', 'Phone', 'Insurance',
+  'Health', 'Pharmacy', 'Clothing', 'Electronics', 'Home supplies',
+  'Furniture', 'Subscriptions', 'Entertainment', 'Hobbies', 'Sports',
+  'Gifts', 'Travel', 'Vacation', 'Business Trip', 'Education',
+  'Books', 'Childcare', 'Pet care', 'Personal care', 'Professional services',
+  'Unclassified'
+]; // 31 expense categories, matching the source sheet's realistic count
+
+var INCOME_CATEGORIES = [
+  'Salary', 'Equity compensation', 'Tax refund', 'Freelance',
+  'Interest', 'Dividends', 'Gifts received', 'Other income'
+]; // 8 income categories, matching the source sheet
+
+var INVESTMENT_CATEGORIES = [
+  'Index funds', 'Individual stocks', 'Bonds', 'Crypto',
+  'Real estate', 'Pension', 'Other investments'
+];
+
+var RECENT_MERCHANTS = [
+  'Willow Market',
+  'Corner Bakery',
+  'City Transit',
+  'Green Pharmacy',
+  'Bean There Coffee'
+];
+
+// Broader counterparty directory for autocomplete (synthetic)
+var KNOWN_COUNTERPARTIES = [
+  'Willow Market', 'Corner Bakery', 'City Transit', 'Green Pharmacy',
+  'Bean There Coffee', 'Acme Corp', 'Globex Employers', 'City Power & Light',
+  'Nova Internet', 'Telco Mobile', 'Safe Insurance Co', 'MediClinic',
+  'Pharmacy Direct', 'Fashion Outlet', 'Tech World', 'Home Depot',
+  'Furniture Barn', 'StreamFlix', 'MusicBox', 'GameStop',
+  'Sports Direct', 'Gift House', 'Travel Agency', 'AirLines Inc',
+  'Hotel Chain', 'Bookstore', 'Tuition Center', 'Kids Corner',
+  'Pet Shop', 'Salon & Spa', 'Legal Services', 'Bank of Moneyrows',
+  'Investment Firm', 'Brokerage House', 'Pension Fund', 'Crypto Exchange'
+];
+
+var VARIANTS = [
+  { key: 'A', name: 'Native select' },
+  { key: 'B', name: 'Button grid' },
+  { key: 'C', name: 'Bottom sheet' }
+];
+
+// Transaction type configuration: role label + compatible category group
+var TYPE_CONFIG = {
+  'Income':                  { role: 'Source',             group: 'Income' },
+  'Expense':                 { role: 'Merchant',           group: 'Expense' },
+  'Refund':                  { role: 'Refunded by',        group: 'Expense' },
+  'Investment contribution': { role: 'Investment provider', group: 'Investment' },
+  'Investment withdrawal':   { role: 'Investment provider', group: 'Investment' }
+};
+
+var ALL_TYPES = Object.keys(TYPE_CONFIG);
+
+function categoriesForType(type) {
+  var group = TYPE_CONFIG[type] ? TYPE_CONFIG[type].group : 'Expense';
+  if (group === 'Income') return INCOME_CATEGORIES;
+  if (group === 'Investment') return INVESTMENT_CATEGORIES;
+  return EXPENSE_CATEGORIES;
+}
+
+function roleForType(type) {
+  return TYPE_CONFIG[type] ? TYPE_CONFIG[type].role : 'Merchant';
+}
+
+/* ============================================================
+   In-memory simulated store (idempotency demo)
+   ============================================================ */
+
+var store = {
+  byId: new Map(),  // uuid -> transaction record
+  seq: 0
+};
+
+var sim = {
+  outcome: 'success'  // 'success' | 'failure' | 'lost'
+};
+
+/* ============================================================
+   Shared form state
+   ============================================================ */
+
+function defaultState() {
+  return {
+    amount: '',
+    type: 'Expense',
+    date: todayISO(),
+    counterparty: '',
+    category: '',
+    notes: '',
+    notesOpen: false
+  };
+}
+
+var state = defaultState();
+var formLocked = false;       // true when a submission is in uncertain state
+var saving = false;           // true while a save/retry request is in flight
+var lastSaveFailed = false;   // definite failure banner
+var editingId = null;         // UUID of transaction being edited, null for new entry
+var pendingSubmission = null; // { id, snapshot, elapsedMs } for lost-response state
+var lastSaved = null;         // most recent successful transaction (for Edit/Delete card)
+var lastElapsedMs = null;     // elapsed time of the last completed save
+var timerStarted = false;     // elapsed timer starts on first interaction
+var elapsedStart = 0;
+var fallbackVariant = null;   // in-memory variant when replaceState fails
+var dateError = '';           // date validation error message
+var confirmAbandon = false;   // inline confirm for abandon
+var confirmDelete = false;    // inline confirm for delete
+var confirmCancelEdit = false;// inline confirm for cancelling edit
+
+/* ============================================================
+   Utilities
+   ============================================================ */
+
+function todayISO() {
+  var d = new Date();
+  var m = String(d.getMonth() + 1).padStart(2, '0');
+  var day = String(d.getDate()).padStart(2, '0');
+  return d.getFullYear() + '-' + m + '-' + day;
+}
+
+function formatDateDisplay(iso) {
+  if (!iso) return '';
+  var parts = iso.split('-');
+  if (parts.length !== 3) return iso;
+  return parts[2] + '/' + parts[1] + '/' + parts[0];
+}
+
+function isValidDate(iso) {
+  if (!iso) return false;
+  var parts = iso.split('-');
+  if (parts.length !== 3) return false;
+  var y = parseInt(parts[0], 10);
+  var m = parseInt(parts[1], 10);
+  var d = parseInt(parts[2], 10);
+  if (isNaN(y) || isNaN(m) || isNaN(d)) return false;
+  if (m < 1 || m > 12 || d < 1 || d > 31) return false;
+  var dt = new Date(y, m - 1, d);
+  return dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d;
+}
+
+function announce(msg) {
+  var el = document.getElementById('live-region');
+  el.textContent = '';
+  requestAnimationFrame(function() { el.textContent = msg; });
+}
+
+function esc(s) {
+  return String(s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function generateUUID() {
+  if (typeof crypto !== 'undefined' && crypto.randomUUID) {
+    return crypto.randomUUID();
+  }
+  // Fallback for environments without crypto.randomUUID
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {
+    var r = Math.random() * 16 | 0;
+    var v = c === 'x' ? r : (r & 0x3 | 0x8);
+    return v.toString(16);
+  });
+}
+
+function startTimer() {
+  if (!timerStarted) {
+    timerStarted = true;
+    elapsedStart = Date.now();
+    // First draft interaction: remove the post-save card immediately so its
+    // stale Edit/Delete actions cannot clobber in-progress input. Direct DOM
+    // removal (no rerender) keeps focus in the field being typed in.
+    var card = document.querySelector('.saved-card');
+    if (card) card.remove();
+  }
+}
+
+function elapsedNow() {
+  if (!timerStarted) return 0;
+  return Date.now() - elapsedStart;
+}
+
+/* ============================================================
+   Amount parsing (integer minor units per ADR-0002)
+   ============================================================ */
+
+function parseAmount(str) {
+  if (!str) return null;
+  var normalized = str.replace(',', '.');
+  if (!/^\d+(\.\d{1,2})?$/.test(normalized)) return null;
+  var val = parseFloat(normalized);
+  if (isNaN(val) || val <= 0) return null;
+  return Math.round(val * 100);
+}
+
+function isValid() {
+  var amt = parseAmount(state.amount);
+  return amt !== null && amt > 0 &&
+    state.counterparty.trim() !== '' &&
+    state.category !== '' &&
+    isValidDate(state.date);
+}
+
+/* ============================================================
+   Variant detection and switching (with in-memory fallback)
+   ============================================================ */
+
+function getVariant() {
+  // In-memory fallback wins when replaceState failed (e.g. sandboxed iframe):
+  // the URL still carries the stale ?variant= from load time.
+  if (fallbackVariant) return fallbackVariant;
+  try {
+    var params = new URLSearchParams(window.location.search);
+    var v = params.get('variant');
+    if (v && VARIANTS.some(function(x) { return x.key === v; })) return v;
+  } catch (e) { /* sandboxed iframe may block */ }
+  return 'A';
+}
+
+function setVariant(key) {
+  var applied = false;
+  try {
+    var url = new URL(window.location.href);
+    url.searchParams.set('variant', key);
+    window.history.replaceState(null, '', url.toString());
+    applied = true;
+  } catch (e) {
+    // Sandboxed iframe without allow-same-origin: fall back to in-memory only
+  }
+  if (!applied) {
+    fallbackVariant = key;
+  } else {
+    fallbackVariant = null;
+  }
+  renderApp();
+}
+
+function cycleVariant(dir) {
+  var current = getVariant();
+  var idx = VARIANTS.findIndex(function(v) { return v.key === current; });
+  var next = (idx + dir + VARIANTS.length) % VARIANTS.length;
+  setVariant(VARIANTS[next].key);
+  announce('Variant ' + VARIANTS[next].key + ': ' + VARIANTS[next].name);
+}
+
+/* ============================================================
+   Category picker renderers (structurally distinct per variant)
+   ============================================================ */
+
+function renderCategoryPicker(variant) {
+  var cats = categoriesForType(state.type);
+  // Clear category if it's not compatible with the current type
+  if (state.category && cats.indexOf(state.category) === -1) {
+    state.category = '';
+  }
+
+  var html = '<div class="field">';
+  html += '  <span class="field-label" id="cat-label">Category</span>';
+
+  if (variant === 'A') {
+    html += '  <select class="select-input" id="category" aria-labelledby="cat-label">';
+    html += '    <option value=""' + (state.category ? '' : ' selected') + '>Select category…</option>';
+    cats.forEach(function(c) {
+      html += '    <option value="' + esc(c) + '"' + (state.category === c ? ' selected' : '') + '>' + esc(c) + '</option>';
+    });
+    html += '  </select>';
+  } else if (variant === 'B') {
+    html += '  <div class="cat-grid" role="group" aria-labelledby="cat-label">';
+    cats.forEach(function(c) {
+      html += '    <button type="button" class="cat-grid-button" data-cat="' + esc(c) + '"';
+      html += '      aria-pressed="' + (state.category === c) + '">' + esc(c) + '</button>';
+    });
+    html += '  </div>';
+  } else {
+    var label = state.category
+      ? '<span id="cat-value">' + esc(state.category) + '</span>'
+      : '<span class="placeholder" id="cat-value">Choose category…</span>';
+    html += '  <button type="button" class="cat-trigger" id="cat-trigger" aria-haspopup="dialog" aria-labelledby="cat-label cat-value">';
+    html += label + '<span class="chevron" aria-hidden="true">▲</span>';
+    html += '  </button>';
+  }
+
+  html += '</div>';
+  return html;
+}
+
+function renderBottomSheet() {
+  var cats = categoriesForType(state.type);
+  var html = '';
+  html += '<div class="sheet-backdrop" id="sheet-backdrop"></div>';
+  html += '<div class="sheet" id="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title">';
+  html += '  <div class="sheet-handle" aria-hidden="true"></div>';
+  html += '  <div class="sheet-header">';
+  html += '    <div class="sheet-title" id="sheet-title">Category</div>';
+  html += '    <input class="text-input sheet-search" id="sheet-search" type="text" placeholder="Search categories…" aria-label="Search categories" autocomplete="off">';
+  html += '  </div>';
+  html += '  <div class="sheet-list" id="sheet-list" role="listbox" aria-labelledby="sheet-title">';
+  cats.forEach(function(c) {
+    html += '    <button type="button" class="sheet-item" role="option" data-cat="' + esc(c) + '"';
+    html += '      aria-selected="' + (state.category === c) + '">' + esc(c) + '</button>';
+  });
+  html += '  </div>';
+  html += '</div>';
+  return html;
+}
+
+/* ============================================================
+   Main render
+   ============================================================ */
+
+function renderApp() {
+  var app = document.getElementById('app');
+  var variant = getVariant();
+  var vIndex = VARIANTS.findIndex(function(v) { return v.key === variant; });
+  if (vIndex === -1) vIndex = 0;
+
+  document.getElementById('variant-label').innerHTML =
+    VARIANTS[vIndex].key + ' <span class="vname">' + VARIANTS[vIndex].name + '</span>';
+
+  var elapsed = timerStarted ? (elapsedNow() / 1000).toFixed(1) : '0.0';
+
+  var html = '';
+  html += '<span class="prototype-badge">Prototype · simulated only</span>';
+  html += '<span class="elapsed" id="elapsed">' + elapsed + 's</span>';
+
+  // Last saved indicator (persists after form reset)
+  if (lastSaved && !editingId && !pendingSubmission) {
+    html += '<div class="last-saved-bar" role="status">';
+    html += '  <span>✓ Last saved: €' + (lastSaved.amount / 100).toFixed(2) + ' · ' + esc(lastSaved.counterparty) + '</span>';
+    if (lastElapsedMs !== null) {
+      html += '  <span class="elapsed-last">' + (lastElapsedMs / 1000).toFixed(1) + 's</span>';
+    }
+    html += '</div>';
+  }
+
+  // Editing indicator
+  if (editingId) {
+    html += '<div class="editing-bar">';
+    html += '  <span>Editing transaction</span>';
+    html += '  <button type="button" id="cancel-edit"' + (saving || formLocked ? ' disabled' : '') + '>Cancel</button>';
+    html += '</div>';
+    if (confirmCancelEdit) {
+      html += '<div class="inline-confirm">';
+      html += '  <div class="inline-confirm-text">Discard changes and stop editing? The original transaction is unchanged.</div>';
+      html += '  <div class="inline-confirm-actions">';
+      html += '    <button type="button" class="confirm-yes" id="confirm-cancel-edit-yes"' + (saving || formLocked ? ' disabled' : '') + '>Discard</button>';
+      html += '    <button type="button" class="confirm-no" id="confirm-cancel-edit-no"' + (saving || formLocked ? ' disabled' : '') + '>Keep editing</button>';
+      html += '  </div>';
+      html += '</div>';
+    }
+  }
+
+  // Definite failure banner (input preserved, editable)
+  if (lastSaveFailed && !formLocked && !saving) {
+    html += '<div class="banner banner-err" role="alert">';
+    html += '<strong>Save failed.</strong> The server rejected this entry. Your input is kept — adjust and retry.';
+    html += '</div>';
+  }
+
+  // Uncertain state banner (lost response after commit) — visible retry/abandon
+  if (pendingSubmission) {
+    html += '<div class="uncertain-banner" role="alert">';
+    html += '  <div class="uncertain-banner-title">⚠ Save status unknown</div>';
+    html += '  <div class="uncertain-banner-body">';
+    html += '    The connection was lost after submitting. The transaction may have been recorded. ';
+    html += '    Fields are locked to prevent duplicates.';
+    html += '  </div>';
+    if (!confirmAbandon) {
+      html += '  <div class="uncertain-banner-actions">';
+      html += '    <button type="button" class="retry" id="banner-retry"' + (saving ? ' disabled' : '') + '>Retry</button>';
+      html += '    <button type="button" class="abandon" id="banner-abandon"' + (saving ? ' disabled' : '') + '>Abandon…</button>';
+      html += '  </div>';
+    } else {
+      html += '  <div class="inline-confirm">';
+      html += '    <div class="inline-confirm-text">Abandon this entry? The transaction may already be saved — check history before re-entering.</div>';
+      html += '    <div class="inline-confirm-actions">';
+      html += '      <button type="button" class="confirm-yes" id="confirm-abandon-yes"' + (saving ? ' disabled' : '') + '>Yes, abandon</button>';
+      html += '      <button type="button" class="confirm-no" id="confirm-abandon-no"' + (saving ? ' disabled' : '') + '>Cancel</button>';
+      html += '    </div>';
+      html += '  </div>';
+    }
+    html += '</div>';
+  }
+
+  // Post-save card (success: offers Edit/Delete) — hidden once a new draft starts
+  // to prevent clobbering in-progress input. The last-saved-bar above persists.
+  if (lastSaved && !editingId && !pendingSubmission && !timerStarted) {
+    var tx = lastSaved;
+    html += '<div class="saved-card" role="status">';
+    html += '  <div class="saved-card-title">✓ Saved</div>';
+    html += '  <div class="saved-card-detail">';
+    html += '    <strong>€' + (tx.amount / 100).toFixed(2) + '</strong> · ' + esc(tx.type) + '<br>';
+    html += esc(tx.counterparty) + ' · ' + esc(tx.category) + '<br>';
+    html += formatDateDisplay(tx.date);
+    if (tx.notes) html += '<br><em>' + esc(tx.notes) + '</em>';
+    html += '  </div>';
+    if (!confirmDelete) {
+      html += '  <div class="saved-card-actions">';
+      html += '    <button type="button" id="edit-saved"' + (saving || formLocked ? ' disabled' : '') + '>Edit</button>';
+      html += '    <button type="button" class="delete" id="delete-saved"' + (saving || formLocked ? ' disabled' : '') + '>Delete</button>';
+      html += '  </div>';
+    } else {
+      html += '  <div class="inline-confirm">';
+      html += '    <div class="inline-confirm-text">Delete this transaction permanently?</div>';
+      html += '    <div class="inline-confirm-actions">';
+      html += '      <button type="button" class="confirm-yes" id="confirm-delete-yes">Delete</button>';
+      html += '      <button type="button" class="confirm-no" id="confirm-delete-no">Cancel</button>';
+      html += '    </div>';
+      html += '  </div>';
+    }
+    html += '</div>';
+  }
+
+  html += '<form id="entry-form" novalidate>';
+  html += '<fieldset id="form-fields"' + (formLocked || saving ? ' disabled' : '') + '>';
+
+  // --- Amount (always first) ---
+  html += '<div class="field">';
+  html += '  <label class="field-label" for="amount">Amount</label>';
+  html += '  <div class="amount-wrap">';
+  html += '    <span class="amount-currency">€</span>';
+  html += '    <input class="amount-input" id="amount" type="text" inputmode="decimal"';
+  html += '      placeholder="0.00" autocomplete="off" value="' + esc(state.amount) + '"';
+  html += '      aria-label="Amount in euros">';
+  html += '  </div>';
+  html += '</div>';
+
+  // --- Type (all 5 types) + Date row ---
+  html += '<div class="field">';
+  html += '  <span class="field-label" id="type-label">Type</span>';
+  html += '  <div class="type-toggle" role="group" aria-labelledby="type-label">';
+  ALL_TYPES.forEach(function(t) {
+    html += '    <button type="button" data-type="' + esc(t) + '" aria-pressed="' + (state.type === t) + '">' + esc(t) + '</button>';
+  });
+  html += '  </div>';
+  html += '</div>';
+
+  html += '<div class="field">';
+  html += '  <label class="field-label" for="date">Date</label>';
+  html += '  <input class="date-input' + (dateError ? ' input-invalid' : '') + '" id="date" type="date" value="' + esc(state.date) + '" required>';
+  if (dateError) {
+    html += '  <div class="field-error" id="date-error">' + esc(dateError) + '</div>';
+  }
+  html += '</div>';
+
+  // --- Counterparty: role label varies by type, 5 recent shortcuts + autocomplete ---
+  var role = roleForType(state.type);
+  html += '<div class="field">';
+  html += '  <label class="field-label" for="counterparty">' + esc(role) + '</label>';
+  html += '  <div class="recent-label">Recent</div>';
+  html += '  <div class="recent-row" role="group" aria-label="Recent ' + esc(role.toLowerCase()) + 's">';
+  RECENT_MERCHANTS.forEach(function(m) {
+    html += '    <button type="button" class="recent-chip" data-merchant="' + esc(m) + '"';
+    html += '      aria-pressed="' + (state.counterparty === m) + '">' + esc(m) + '</button>';
+  });
+  html += '  </div>';
+  html += '  <input class="chip-input" id="counterparty" type="text" placeholder="Search or new ' + esc(role.toLowerCase()) + '"';
+  html += '    autocomplete="off" list="counterparty-list" value="' + esc(state.counterparty) + '">';
+  html += '  <datalist id="counterparty-list">';
+  KNOWN_COUNTERPARTIES.forEach(function(cp) {
+    html += '    <option value="' + esc(cp) + '"></option>';
+  });
+  html += '  </datalist>';
+  html += '</div>';
+
+  // --- Category (variant-specific structural difference) ---
+  html += renderCategoryPicker(variant);
+
+  // --- Notes (expandable, only optional input) ---
+  html += '<div class="field">';
+  html += '  <button type="button" class="notes-toggle" id="notes-toggle" aria-expanded="' + state.notesOpen + '" aria-controls="notes-area">';
+  html += '    <span class="caret">▶</span> Notes <span style="font-weight:400;color:var(--text-3)">(optional)</span>';
+  html += '  </button>';
+  html += '  <div class="notes-area" id="notes-area"' + (state.notesOpen ? '' : ' hidden') + '>';
+  html += '    <textarea class="text-input" id="notes" placeholder="Add a note…" rows="2">' + esc(state.notes) + '</textarea>';
+  html += '  </div>';
+  html += '</div>';
+
+  html += '</fieldset>';
+
+  // --- Save button (normal flow; body bottom padding keeps it clear of the fixed switcher) ---
+  var saveLabel = editingId ? 'Update transaction' : 'Save transaction';
+  html += '<button type="submit" class="save-btn" id="save-btn"' + (saving || formLocked || !isValid() ? ' disabled' : '') + '>';
+  html += saving ? '<span class="spinner" aria-hidden="true"></span>Saving…' : saveLabel;
+  html += '</button>';
+  html += '</form>';
+
+  // --- Variant C bottom sheet (rendered outside form) ---
+  if (variant === 'C') {
+    html += renderBottomSheet();
+  }
+
+  app.innerHTML = html;
+  bindEvents(variant);
+
+  // Focus amount on fresh load (not on re-renders caused by typing)
+  if (!formLocked && !saving && !editingId && document.activeElement === document.body) {
+    var amt = document.getElementById('amount');
+    if (amt && !amt.value) amt.focus();
+  }
+}
+
+/* ============================================================
+   Event binding
+   ============================================================ */
+
+function bindEvents(variant) {
+  var form = document.getElementById('entry-form');
+
+  // Amount input — starts timer on first interaction
+  var amountEl = document.getElementById('amount');
+  amountEl.addEventListener('input', function() {
+    startTimer();
+    state.amount = this.value;
+    lastSaveFailed = false;
+    updateSaveBtn();
+  });
+
+  // Type toggle (all 5 types)
+  form.querySelectorAll('[data-type]').forEach(function(btn) {
+    btn.addEventListener('click', function() {
+      startTimer();
+      var newType = this.dataset.type;
+      if (newType !== state.type) {
+        state.type = newType;
+        // Category may become incompatible — renderCategoryPicker clears it
+        renderApp();
+      }
+    });
+  });
+
+  // Date — required, validated on change
+  document.getElementById('date').addEventListener('change', function() {
+    startTimer();
+    var val = this.value;
+    if (!isValidDate(val)) {
+      dateError = 'A valid date is required.';
+      state.date = val;
+    } else {
+      dateError = '';
+      state.date = val;
+    }
+    lastSaveFailed = false;
+    renderApp();
+  });
+
+  // Recent merchant chips — dismiss keyboard, do NOT focus text input
+  form.querySelectorAll('[data-merchant]').forEach(function(chip) {
+    chip.addEventListener('click', function() {
+      startTimer();
+      var m = this.dataset.merchant;
+      state.counterparty = state.counterparty === m ? '' : m;
+      lastSaveFailed = false;
+      // Dismiss keyboard: blur any focused input
+      if (document.activeElement && document.activeElement.blur) {
+        document.activeElement.blur();
+      }
+      renderApp();
+    });
+  });
+
+  // Counterparty text input (autocomplete via datalist + free text for new)
+  var cpEl = document.getElementById('counterparty');
+  cpEl.addEventListener('input', function() {
+    startTimer();
+    state.counterparty = this.value;
+    lastSaveFailed = false;
+    form.querySelectorAll('[data-merchant]').forEach(function(chip) {
+      chip.setAttribute('aria-pressed', String(chip.dataset.merchant === state.counterparty));
+    });
+    updateSaveBtn();
+  });
+
+  // Category pickers per variant
+  if (variant === 'A') {
+    document.getElementById('category').addEventListener('change', function() {
+      startTimer();
+      state.category = this.value;
+      lastSaveFailed = false;
+      updateSaveBtn();
+    });
+  } else if (variant === 'B') {
+    form.querySelectorAll('[data-cat]').forEach(function(btn) {
+      btn.addEventListener('click', function() {
+        startTimer();
+        state.category = this.dataset.cat;
+        lastSaveFailed = false;
+        form.querySelectorAll('[data-cat]').forEach(function(b) {
+          b.setAttribute('aria-pressed', String(b.dataset.cat === state.category));
+        });
+        updateSaveBtn();
+        announce('Category: ' + state.category);
+      });
+    });
+  } else if (variant === 'C') {
+    bindBottomSheet();
+  }
+
+  // Notes toggle
+  document.getElementById('notes-toggle').addEventListener('click', function() {
+    startTimer();
+    state.notesOpen = !state.notesOpen;
+    this.setAttribute('aria-expanded', String(state.notesOpen));
+    document.getElementById('notes-area').hidden = !state.notesOpen;
+    if (state.notesOpen) document.getElementById('notes').focus();
+  });
+
+  // Notes input
+  var notesEl = document.getElementById('notes');
+  if (notesEl) {
+    notesEl.addEventListener('input', function() {
+      startTimer();
+      state.notes = this.value;
+    });
+  }
+
+  // Save
+  form.addEventListener('submit', function(e) {
+    e.preventDefault();
+    handleSave();
+  });
+
+  // Banner retry/abandon (visible in main UI)
+  var bannerRetry = document.getElementById('banner-retry');
+  if (bannerRetry) bannerRetry.addEventListener('click', handleRetry);
+  var bannerAbandon = document.getElementById('banner-abandon');
+  if (bannerAbandon) bannerAbandon.addEventListener('click', function() {
+    confirmAbandon = true;
+    renderApp();
+  });
+  var confirmAbandonYes = document.getElementById('confirm-abandon-yes');
+  if (confirmAbandonYes) confirmAbandonYes.addEventListener('click', handleAbandon);
+  var confirmAbandonNo = document.getElementById('confirm-abandon-no');
+  if (confirmAbandonNo) confirmAbandonNo.addEventListener('click', function() {
+    confirmAbandon = false;
+    renderApp();
+  });
+
+  // Saved card actions
+  var editBtn = document.getElementById('edit-saved');
+  if (editBtn) editBtn.addEventListener('click', handleEdit);
+  var delBtn = document.getElementById('delete-saved');
+  if (delBtn) delBtn.addEventListener('click', function() {
+    if (timerStarted) return; // stale card: a new draft has started
+    confirmDelete = true;
+    renderApp();
+  });
+  var confirmDeleteYes = document.getElementById('confirm-delete-yes');
+  if (confirmDeleteYes) confirmDeleteYes.addEventListener('click', handleDelete);
+  var confirmDeleteNo = document.getElementById('confirm-delete-no');
+  if (confirmDeleteNo) confirmDeleteNo.addEventListener('click', function() {
+    confirmDelete = false;
+    renderApp();
+  });
+
+  // Cancel edit
+  var cancelEditBtn = document.getElementById('cancel-edit');
+  if (cancelEditBtn) cancelEditBtn.addEventListener('click', function() {
+    confirmCancelEdit = true;
+    renderApp();
+  });
+  var confirmCancelEditYes = document.getElementById('confirm-cancel-edit-yes');
+  if (confirmCancelEditYes) confirmCancelEditYes.addEventListener('click', handleCancelEdit);
+  var confirmCancelEditNo = document.getElementById('confirm-cancel-edit-no');
+  if (confirmCancelEditNo) confirmCancelEditNo.addEventListener('click', function() {
+    confirmCancelEdit = false;
+    renderApp();
+  });
+}
+
+function bindBottomSheet() {
+  var trigger = document.getElementById('cat-trigger');
+  var backdrop = document.getElementById('sheet-backdrop');
+  var sheet = document.getElementById('sheet');
+  var search = document.getElementById('sheet-search');
+  var list = document.getElementById('sheet-list');
+
+  function syncSheetSelection() {
+    list.querySelectorAll('[data-cat]').forEach(function(item) {
+      item.setAttribute('aria-selected', String(item.dataset.cat === state.category));
+    });
+  }
+
+  function openSheet() {
+    startTimer();
+    syncSheetSelection();
+    backdrop.classList.add('open');
+    sheet.classList.add('open');
+    search.value = '';
+    filterSheet('');
+    setTimeout(function() { search.focus(); }, 250);
+    announce('Category picker opened');
+  }
+  function closeSheet() {
+    backdrop.classList.remove('open');
+    sheet.classList.remove('open');
+    trigger.focus();
+  }
+
+  trigger.addEventListener('click', openSheet);
+  backdrop.addEventListener('click', closeSheet);
+
+  search.addEventListener('input', function() { filterSheet(this.value); });
+
+  function filterSheet(q) {
+    q = q.trim().toLowerCase();
+    var items = list.querySelectorAll('.sheet-item');
+    var visible = 0;
+    items.forEach(function(item) {
+      var match = item.dataset.cat.toLowerCase().indexOf(q) !== -1;
+      item.style.display = match ? '' : 'none';
+      if (match) visible++;
+    });
+    var empty = list.querySelector('.sheet-empty');
+    if (visible === 0 && !empty) {
+      var div = document.createElement('div');
+      div.className = 'sheet-empty';
+      div.textContent = 'No categories match “' + q + '”';
+      list.appendChild(div);
+    } else if (visible > 0 && empty) {
+      empty.remove();
+    }
+  }
+
+  list.querySelectorAll('[data-cat]').forEach(function(item) {
+    item.addEventListener('click', function() {
+      startTimer();
+      state.category = this.dataset.cat;
+      lastSaveFailed = false;
+      syncSheetSelection();
+      closeSheet();
+      trigger.innerHTML = '<span id="cat-value">' + esc(state.category) + '</span><span class="chevron" aria-hidden="true">▲</span>';
+      updateSaveBtn();
+      announce('Category: ' + state.category);
+    });
+  });
+
+  // Escape closes sheet
+  document.addEventListener('keydown', function(e) {
+    if (e.key === 'Escape' && sheet.classList.contains('open')) {
+      closeSheet();
+    }
+  });
+}
+
+function updateSaveBtn() {
+  var btn = document.getElementById('save-btn');
+  if (!btn) return;
+  btn.disabled = saving || formLocked || !isValid();
+}
+
+/* ============================================================
+   Save / retry / abandon / edit / delete
+   All simulated in-memory. No network.
+   ============================================================ */
+
+function snapshotState() {
+  return {
+    amount: state.amount,
+    type: state.type,
+    date: state.date,
+    counterparty: state.counterparty,
+    category: state.category,
+    notes: state.notes,
+    notesOpen: state.notesOpen
+  };
+}
+
+function buildTransaction(id, snap) {
+  return {
+    id: id,
+    amount: parseAmount(snap.amount),
+    type: snap.type,
+    date: snap.date,
+    counterparty: snap.counterparty.trim(),
+    category: snap.category,
+    notes: snap.notes.trim(),
+    createdAt: new Date().toISOString()
+  };
+}
+
+function handleSave() {
+  if (saving || formLocked || !isValid()) return;
+
+  startTimer();
+  var elapsedMs = elapsedNow();
+  var snap = snapshotState();
+  var id = editingId || generateUUID();
+  var isEdit = !!editingId;
+
+  saving = true;
+  lastSaveFailed = false;
+  confirmCancelEdit = false; // submitting clears any open discard confirmation
+  renderApp();
+
+  var delay = 600 + Math.random() * 800;
+
+  setTimeout(function() {
+    saving = false;
+
+    if (sim.outcome === 'success') {
+      var tx = buildTransaction(id, snap);
+      if (isEdit) {
+        // Update same transaction, preserve original creation time
+        var existing = store.byId.get(id);
+        if (existing) tx.createdAt = existing.createdAt;
+      }
+      store.byId.set(id, tx);
+      lastSaved = tx;
+      lastElapsedMs = elapsedMs;
+      editingId = null;
+      announce(isEdit ? 'Transaction updated' : 'Transaction saved');
+      resetForm();
+      renderApp();
+
+    } else if (sim.outcome === 'failure') {
+      // Definite failure: keep values editable, show error banner
+      lastSaveFailed = true;
+      renderApp();
+      announce('Save failed. Your input has been kept.');
+
+    } else if (sim.outcome === 'lost') {
+      // Lost response AFTER commit: persist first, then simulate dropped connection
+      var tx = buildTransaction(id, snap);
+      if (isEdit) {
+        var existing = store.byId.get(id);
+        if (existing) tx.createdAt = existing.createdAt;
+      }
+      store.byId.set(id, tx);
+      // Now simulate the response being lost
+      pendingSubmission = { id: id, snapshot: snap, elapsedMs: elapsedMs, isEdit: isEdit };
+      formLocked = true;
+      renderApp();
+      announce('Connection lost after submitting. Save status unknown. Retry or abandon.');
+    }
+  }, delay);
+}
+
+function handleRetry() {
+  if (!pendingSubmission || saving) return;
+
+  var pending = pendingSubmission;
+  saving = true;
+  renderApp();
+
+  setTimeout(function() {
+    saving = false;
+
+    // The transaction was already committed before the response was lost.
+    // Retry with the same UUID confirms the same single transaction.
+    var tx = store.byId.get(pending.id);
+    if (tx) {
+      lastSaved = tx;
+      lastElapsedMs = pending.elapsedMs;
+      announce('Retry confirmed: same transaction, no duplicate created');
+    } else {
+      // Should not happen in this simulation (we commit before losing), but handle defensively
+      tx = buildTransaction(pending.id, pending.snapshot);
+      store.byId.set(pending.id, tx);
+      lastSaved = tx;
+      lastElapsedMs = pending.elapsedMs;
+      announce('Retry saved the transaction');
+    }
+
+    pendingSubmission = null;
+    formLocked = false;
+    confirmAbandon = false;
+    editingId = null;
+    resetForm();
+    renderApp();
+  }, 700);
+}
+
+function handleAbandon() {
+  if (!pendingSubmission || saving) return;
+
+  // The transaction may already be committed server-side. Abandoning only
+  // clears the local form — it does not delete anything.
+  pendingSubmission = null;
+  formLocked = false;
+  confirmAbandon = false;
+  editingId = null;
+  resetForm();
+  renderApp();
+  announce('Entry abandoned. Form reset. Check history before re-entering.');
+}
+
+function handleEdit() {
+  if (!lastSaved || saving || formLocked || timerStarted) return;
+  var tx = lastSaved;
+  editingId = tx.id;
+  state = {
+    amount: (tx.amount / 100).toFixed(2),
+    type: tx.type,
+    date: tx.date,
+    counterparty: tx.counterparty,
+    category: tx.category,
+    notes: tx.notes,
+    notesOpen: tx.notes !== ''
+  };
+  lastSaved = null;
+  confirmDelete = false;
+  startTimer();
+  renderApp();
+  announce('Editing saved transaction');
+  var amt = document.getElementById('amount');
+  if (amt) amt.focus();
+}
+
+function handleCancelEdit() {
+  if (!editingId || saving || formLocked || pendingSubmission) return;
+  // Restore the saved card from the store before clearing editing state
+  var tx = store.byId.get(editingId);
+  editingId = null;
+  confirmCancelEdit = false;
+  if (tx) lastSaved = tx;
+  resetForm();
+  renderApp();
+  announce('Edit cancelled');
+}
+
+function handleDelete() {
+  if (!lastSaved || saving || formLocked || timerStarted) return;
+  store.byId.delete(lastSaved.id);
+  lastSaved = null;
+  confirmDelete = false;
+  renderApp();
+  announce('Transaction deleted');
+}
+
+function resetForm() {
+  state = defaultState();
+  timerStarted = false;
+  elapsedStart = 0;
+  dateError = '';
+  lastSaveFailed = false;
+  confirmAbandon = false;
+  confirmDelete = false;
+  confirmCancelEdit = false;
+}
+
+/* ============================================================
+   Variant switcher wiring (per UI.md)
+   ============================================================ */
+
+document.getElementById('prev-variant').addEventListener('click', function() { cycleVariant(-1); });
+document.getElementById('next-variant').addEventListener('click', function() { cycleVariant(1); });
+
+document.addEventListener('keydown', function(e) {
+  var tag = (document.activeElement && document.activeElement.tagName) || '';
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' ||
+      (document.activeElement && document.activeElement.isContentEditable)) {
+    return;
+  }
+  if (e.key === 'ArrowLeft') { e.preventDefault(); cycleVariant(-1); }
+  if (e.key === 'ArrowRight') { e.preventDefault(); cycleVariant(1); }
+});
+
+// Contain Tab within the open category sheet (modal focus trap).
+// Bound once; looks up the current sheet element at event time so re-renders
+// don't accumulate listeners.
+document.addEventListener('keydown', function(e) {
+  if (e.key !== 'Tab') return;
+  var sheet = document.getElementById('sheet');
+  if (!sheet || !sheet.classList.contains('open')) return;
+  var focusables = Array.prototype.filter.call(
+    sheet.querySelectorAll('button, input, textarea, select, a[href], [tabindex]:not([tabindex="-1"])'),
+    function(el) { return el.style.display !== 'none' && !el.disabled; }
+  );
+  if (focusables.length === 0) return;
+  var first = focusables[0];
+  var last = focusables[focusables.length - 1];
+  var active = document.activeElement;
+  if (!sheet.contains(active)) {
+    // Focus is on the background: pull it back into the sheet.
+    e.preventDefault();
+    (e.shiftKey ? last : first).focus();
+  } else if (e.shiftKey && active === first) {
+    e.preventDefault();
+    last.focus();
+  } else if (!e.shiftKey && active === last) {
+    e.preventDefault();
+    first.focus();
+  }
+});
+
+/* ============================================================
+   Sim panel wiring
+   ============================================================ */
+
+document.querySelectorAll('[data-outcome]').forEach(function(btn) {
+  btn.addEventListener('click', function() {
+    sim.outcome = this.dataset.outcome;
+    document.querySelectorAll('[data-outcome]').forEach(function(b) {
+      b.setAttribute('aria-pressed', String(b === btn));
+    });
+  });
+});
+
+/* ============================================================
+   Elapsed timer display (starts on first interaction)
+   ============================================================ */
+
+setInterval(function() {
+  var el = document.getElementById('elapsed');
+  if (el && timerStarted && !saving) {
+    el.textContent = (elapsedNow() / 1000).toFixed(1) + 's';
+  }
+}, 200);
+
+/* ============================================================
+   Boot
+   ============================================================ */
+
+renderApp();
+
+</script>
+</body>
+</html>
