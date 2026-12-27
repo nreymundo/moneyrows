@@ -443,6 +443,35 @@ else
   cat "$fixture/inner-guard/output" >&2
 fi
 
+# Inner make must refuse the host-only check-ci target explicitly rather than
+# looking for a Docker socket inside the development image.
+mkdir -p "$fixture/inner-host-only/scripts"
+cp "$REPO_ROOT/Makefile" "$REPO_ROOT/compose.yaml" "$fixture/inner-host-only/"
+cp "$REPO_ROOT/scripts/worktree-env.sh" "$REPO_ROOT/scripts/inner.mk" \
+  "$fixture/inner-host-only/scripts/"
+set +e
+(
+  cd "$fixture/inner-host-only" && \
+    MONEYROWS_IN_CONTAINER=1 \
+    WORKTREE_ROOT=/host/checkout \
+    WORKTREE_ID=abc123def456 \
+    COMPOSE_PROJECT_NAME=moneyrows-abc123def456 \
+    APP_HOST=moneyrows-abc123def456.localhost \
+    OIDC_HOST=moneyrows-abc123def456-oidc.localhost \
+    DEV_UID=1000 DEV_GID=1000 \
+    PNPM_STORE_VOLUME=moneyrows-pnpm-store \
+    PNPM_STORE_DIR=/pnpm/store/1000 \
+    make check-ci
+) >"$fixture/inner-host-only/output" 2>&1
+status=$?
+set -e
+if [[ "$status" -ne 0 ]] && grep -q 'host lifecycle target' "$fixture/inner-host-only/output"; then
+  pass 'inner make refuses the host-only check-ci target'
+else
+  fail 'inner make did not refuse the host-only check-ci target'
+  cat "$fixture/inner-host-only/output" >&2
+fi
+
 if [[ "$failures" -ne 0 ]]; then
   printf '%s lifecycle regression(s) failed\n' "$failures" >&2
   exit 1

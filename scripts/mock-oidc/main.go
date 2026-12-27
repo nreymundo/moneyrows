@@ -217,8 +217,8 @@ func (p *provider) handleUserinfo(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *provider) handleJWKS(w http.ResponseWriter, r *http.Request) {
-	n := base64.RawURLEncoding.EncodeToString(p.key.PublicKey.N.Bytes())
-	e := base64.RawURLEncoding.EncodeToString(big.NewInt(int64(p.key.PublicKey.E)).Bytes())
+	n := base64.RawURLEncoding.EncodeToString(p.key.N.Bytes())
+	e := base64.RawURLEncoding.EncodeToString(big.NewInt(int64(p.key.E)).Bytes())
 	writeJSON(w, map[string]any{
 		"keys": []map[string]string{
 			{
@@ -304,16 +304,20 @@ func verifyPKCE(challenge, method, verifier string) bool {
 
 func writeJSON(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(v)
+	if err := json.NewEncoder(w).Encode(v); err != nil {
+		slog.Error("mock OIDC: failed to encode response", "error", err)
+	}
 }
 
 func writeOAuthError(w http.ResponseWriter, code, description string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusBadRequest)
-	json.NewEncoder(w).Encode(map[string]string{
+	if err := json.NewEncoder(w).Encode(map[string]string{
 		"error":             code,
 		"error_description": description,
-	})
+	}); err != nil {
+		slog.Error("mock OIDC: failed to encode error response", "error", err)
+	}
 }
 
 func randomString(n int) string {

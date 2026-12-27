@@ -1,0 +1,168 @@
+#!/usr/bin/env bash
+# Non-mutating contract validation and generation drift detection. Validates
+# the OpenAPI contract with the pinned Redocly CLI and the SQL schema and
+# queries with sqlc vet, then regenerates every generated source in a
+# disposable copy and compares it with the checkout: changed, missing and new
+# generated files all fail. The checkout itself is never written to; run
+# `make generate` explicitly to update generated sources.
+#
+# With no contract inputs yet (content owned by #11/#12) the validation steps
+# are skipped with an explicit note, but any file under a generated path that
+# the generators do not produce is still reported as drift.
+#
+# Safety: generated-paths.conf patterns are validated as relative paths without
+# ".." components before use. Every removal target is resolved with realpath
+# and refused unless it stays inside the disposable copy. File collection
+# never follows symlinks (find -P). The frontend dependency tree is copied
+# into the disposable tree rather than symlinked, so regeneration cannot
+# write back into the checkout through a link.
+
+set -euo pipefail
+# Generated path patterns use ** like the .gitattributes patterns they mirror.
+shopt -s globstar nullglob
+
+root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
+tmp="$(mktemp -d /tmp/moneyrows-check-generated.XXXXXX)"
+trap 'rm -rf -- "$tmp"' EXIT
+failures=0
+
+fail() {
+  printf 'FAIL: %s\n' "$*" >&2
+  failures=$((failures + 1))
+}
+
+# Validate one generated-paths.conf pattern: it must be a non-empty relative
+# path whose every component is a safe name (no "..", no absolute path, no
+# empty component from leading/trailing/double slashes). Prints the pattern
+# on success; returns 1 on an unsafe pattern.
+validate_pattern() {
+  local pattern="$1" component
+  case "$pattern" in
+    '' | /*) return 1 ;;
+  esac
+  IFS='/' read -ra components <<< "$pattern"
+  for component in "${components[@]}"; do
+    case "$component" in
+      '' | ..) return 1 ;;
+    esac
+  done
+  printf '%s\n' "$pattern"
+}
+
+# Resolve a path and verify it stays inside the given base directory. Prints
+# the resolved path on success; returns 1 if the path escapes the base (for
+# example through a symlinked ancestor).
+resolve_within() {
+  local base="$1" path="$2" resolved
+  resolved="$(realpath -m -- "$path")"
+  case "$resolved" in
+    "$base"/*) printf '%s\n' "$resolved" ;;
+    *) return 1 ;;
+  esac
+}
+
+# Copy the checkout to a disposable directory, excluding local state and build
+# outputs (mirroring .gitignore). The checkout is never written to.
+tar -C "$root" \
+  --exclude='./.git' --exclude='./.run' --exclude='./.env' \
+  --exclude='./.pnpm-store' --exclude='./bin' --exclude='./tmp' \
+  --exclude='./web/dist' --exclude='./web/node_modules' \
+  -cf - . | tar -C "$tmp" -xf -
+
+# Generation and validation resolve the pinned frontend tools through the
+# installed dependency tree. Copy it into the disposable tree (never symlink:
+# a link would let a generator write back into the checkout's volumes).
+# reflink=auto keeps the copy cheap on filesystems with copy-on-write.
+if [[ -d "$root/web/node_modules" ]]; then
+  cp -r --reflink=auto "$root/web/node_modules" "$tmp/web/node_modules"
+fi
+
+# Validate contract inputs with the pinned validators inside the copy.
+if [[ -f "$tmp/api/openapi.yaml" ]]; then
+  # Run from the copy root so the redocly.yaml there applies to the lint.
+  if ! (cd "$tmp" && ./web/node_modules/.bin/redocly lint api/openapi.yaml); then
+    fail 'OpenAPI contract validation failed (redocly lint)'
+  fi
+else
+  printf 'note: no api/openapi.yaml yet (contract content owned by #11); skipping OpenAPI validation\n'
+fi
+if [[ -f "$tmp/sqlc.yaml" ]]; then
+  if ! (cd "$tmp" && sqlc vet); then
+    fail 'SQL validation failed (sqlc vet)'
+  fi
+else
+  printf 'note: no sqlc.yaml yet (schema content owned by #12); skipping SQL validation\n'
+fi
+
+# Remove the copied generated outputs so the copy holds only what regeneration
+# produces; this is what makes missing and new detection meaningful. Every
+# pattern is validated and every match is resolved and confirmed inside the
+# disposable copy before removal, so a hostile or accidental pattern cannot
+# delete outside it.
+while IFS= read -r raw_pattern; do
+  case "$raw_pattern" in '' | '#'*) continue ;; esac
+  if ! pattern="$(validate_pattern "$raw_pattern")"; then
+    fail "unsafe pattern in generated-paths.conf: $raw_pattern"
+    continue
+  fi
+  for dir in "$tmp"/$pattern; do
+    [[ -e "$dir" ]] || continue
+    if ! resolve_within "$tmp" "$dir" >/dev/null; then
+      fail "refusing to remove path outside the disposable copy: $dir"
+      continue
+    fi
+    rm -rf -- "$dir"
+  done
+done < "$tmp/scripts/generated-paths.conf"
+
+# Regenerate inside the copy only.
+regenerated=1
+if ! (cd "$tmp" && bash scripts/generate.sh); then
+  fail 'regeneration failed in the disposable copy'
+  regenerated=0
+fi
+
+# Print every file under the generated paths of the tree rooted at $1.
+# Patterns are validated as above; find -P never follows symlinks, so a
+# symlinked generated directory cannot pull files from outside the tree.
+collect() {
+  local base="$1" raw_pattern pattern dir resolved
+  while IFS= read -r raw_pattern; do
+    case "$raw_pattern" in '' | '#'*) continue ;; esac
+    if ! pattern="$(validate_pattern "$raw_pattern")"; then
+      fail "unsafe pattern in generated-paths.conf: $raw_pattern"
+      continue
+    fi
+    for dir in "$base"/$pattern; do
+      [[ -d "$dir" ]] || continue
+      if ! resolved="$(resolve_within "$base" "$dir")"; then
+        fail "refusing to collect path outside the tree: $dir"
+        continue
+      fi
+      find -P "$resolved" -type f
+    done
+  done < "$base/scripts/generated-paths.conf"
+}
+
+if [[ "$regenerated" -eq 1 ]]; then
+  while IFS= read -r file; do
+    rel="${file#"$root"/}"
+    if [[ ! -f "$tmp/$rel" ]]; then
+      fail "missing generated source (committed but not regenerated): $rel"
+    elif ! cmp -s "$file" "$tmp/$rel"; then
+      fail "changed generated source (run make generate): $rel"
+    fi
+  done < <(collect "$root")
+
+  while IFS= read -r file; do
+    rel="${file#"$tmp"/}"
+    if [[ ! -f "$root/$rel" ]]; then
+      fail "new generated source (not committed; run make generate): $rel"
+    fi
+  done < <(collect "$tmp")
+fi
+
+if [[ "$failures" -ne 0 ]]; then
+  exit 1
+fi
+printf 'Contract validation passed; generated sources match the pinned generators.\n'

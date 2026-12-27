@@ -1,0 +1,175 @@
+# Reproducible application checks on every pull request (including owner and
+# release PRs) and every push to main. Jobs run the same Make targets as the
+# host through the pinned development image (scripts/ci-run.sh), so CI and
+# local `make check-ci` execute identical commands.
+#
+# The required aggregate `ci` job fails closed: any required failure,
+# cancellation, missing result or unexpected skip fails it. Skips are permitted
+# only for an explicit docs-only change (markdown under docs/ or top-level
+# markdown), detected by the changes job. Browser E2E journeys and contract
+# compatibility checks join this workflow when their owning slices land; Trivy
+# scanning belongs to #58. All fixtures and evidence are synthetic.
+
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+concurrency:
+  # Cancel superseded pull request runs; never cancel a main verification.
+  # Pushes use the commit SHA so every main push gets a unique group and a
+  # queued push is never cancelled by a newer one.
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  DEV_IMAGE: moneyrows-dev:ci
+
+jobs:
+  changes:
+    name: changes
+    runs-on: ubuntu-latest
+    outputs:
+      docs_only: ${{ steps.scope.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          # Pushes to main always run every check; only pull requests may
+          # qualify for an explicit docs-only skip.
+          if [[ "$EVENT_NAME" != "pull_request" ]]; then
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          docs_only="$(bash scripts/ci-docs-only.sh "$BASE_SHA" HEAD)"
+          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+
+  dev-image:
+    name: dev-image
+    needs: changes
+    if: always() && needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build the pinned development image
+        run: docker build --target dev --tag "$DEV_IMAGE" .
+      - name: Export the image for the parallel jobs
+        run: docker save "$DEV_IMAGE" | gzip > "$RUNNER_TEMP/dev-image.tar.gz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dev-image
+          path: ${{ runner.temp }}/dev-image.tar.gz
+          retention-days: 1
+
+  quality:
+    name: quality
+    needs: [changes, dev-image]
+    if: always() && needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' && needs.dev-image.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/ci-setup
+        with:
+          cache-key: ${{ hashFiles('Dockerfile', 'go.mod', 'go.sum', 'web/package.json', 'web/pnpm-lock.yaml') }}
+      - name: Formatting verification and lint
+        run: CI_CACHE_DIR="$HOME/.cache/moneyrows-ci" bash scripts/ci-run.sh "$DEV_IMAGE" _check-format lint
+
+  backend:
+    name: backend
+    needs: [changes, dev-image]
+    if: always() && needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' && needs.dev-image.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/ci-setup
+        with:
+          cache-key: ${{ hashFiles('Dockerfile', 'go.mod', 'go.sum', 'web/package.json', 'web/pnpm-lock.yaml') }}
+      - name: Go tests, race detector and vet
+        run: CI_CACHE_DIR="$HOME/.cache/moneyrows-ci" bash scripts/ci-run.sh "$DEV_IMAGE" test-go test-race _vet
+
+  frontend:
+    name: frontend
+    needs: [changes, dev-image]
+    if: always() && needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' && needs.dev-image.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/ci-setup
+        with:
+          cache-key: ${{ hashFiles('Dockerfile', 'go.mod', 'go.sum', 'web/package.json', 'web/pnpm-lock.yaml') }}
+      - name: Strict types and the Vite symlink guard
+        run: CI_CACHE_DIR="$HOME/.cache/moneyrows-ci" bash scripts/ci-run.sh "$DEV_IMAGE" test-web test-vite-guard
+
+  generated:
+    name: generated
+    needs: [changes, dev-image]
+    if: always() && needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' && needs.dev-image.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/ci-setup
+        with:
+          cache-key: ${{ hashFiles('Dockerfile', 'go.mod', 'go.sum', 'web/package.json', 'web/pnpm-lock.yaml') }}
+      - name: Contract validation, generation drift and synthetic generation regressions
+        run: CI_CACHE_DIR="$HOME/.cache/moneyrows-ci" bash scripts/ci-run.sh "$DEV_IMAGE" check-generated test-generation
+
+  build:
+    name: build
+    needs: [changes, dev-image]
+    if: always() && needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' && needs.dev-image.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/ci-setup
+        with:
+          cache-key: ${{ hashFiles('Dockerfile', 'go.mod', 'go.sum', 'web/package.json', 'web/pnpm-lock.yaml') }}
+      - name: Production executable build
+        run: CI_CACHE_DIR="$HOME/.cache/moneyrows-ci" bash scripts/ci-run.sh "$DEV_IMAGE" build
+      - name: Production image build and smoke test
+        run: bash scripts/test-image-smoke.sh
+
+  lifecycle:
+    name: lifecycle
+    needs: changes
+    if: always() && needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Host Make boundary, env ownership and TLS regressions
+        run: bash scripts/test-lifecycle.sh
+      - name: Destroy guard regressions
+        run: bash scripts/test-destroy-guard.sh
+      - name: Aggregate status and docs-only detection regressions
+        run: bash scripts/test-ci-aggregate.sh
+
+  ci:
+    name: ci
+    needs: [changes, dev-image, quality, backend, frontend, generated, build, lifecycle]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Aggregate required job results (fail closed)
+        env:
+          CI_DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
+          CI_REQUIRED_JOBS: changes dev-image quality backend frontend generated build lifecycle
+          CI_RESULT_CHANGES: ${{ needs.changes.result }}
+          CI_RESULT_DEV_IMAGE: ${{ needs.dev-image.result }}
+          CI_RESULT_QUALITY: ${{ needs.quality.result }}
+          CI_RESULT_BACKEND: ${{ needs.backend.result }}
+          CI_RESULT_FRONTEND: ${{ needs.frontend.result }}
+          CI_RESULT_GENERATED: ${{ needs.generated.result }}
+          CI_RESULT_BUILD: ${{ needs.build.result }}
+          CI_RESULT_LIFECYCLE: ${{ needs.lifecycle.result }}
+        run: bash scripts/ci-aggregate.sh

@@ -106,8 +106,20 @@ stop: ## Stop services while preserving dependencies and data.
 ##@ Quality
 
 .PHONY: fmt
-fmt: setup ## Apply Go and Prettier formatting inside the development image.
+fmt: setup ## Apply formatting and safe fixes inside the development image.
 	@$(_RUN_DEV) fmt
+
+.PHONY: lint
+lint: setup ## Run Go and frontend lint inside the development image.
+	@$(_RUN_DEV) lint
+
+.PHONY: generate
+generate: setup ## Explicitly regenerate OpenAPI and sqlc outputs after contract changes.
+	@$(_RUN_DEV) generate
+
+.PHONY: check-generated
+check-generated: setup ## Validate contracts and detect generation drift without modifying tracked sources.
+	@$(_RUN_DEV) check-generated
 
 .PHONY: _check-format
 _check-format: setup ## Verify formatting without changing tracked sources.
@@ -150,7 +162,14 @@ check: setup ## Run inner quality checks and host-only safety regressions.
 	@$(_RUN_DEV) check
 	@bash "$(WORKTREE_ROOT)/scripts/test-destroy-guard.sh"
 	@bash "$(WORKTREE_ROOT)/scripts/test-lifecycle.sh"
+	@bash "$(WORKTREE_ROOT)/scripts/test-ci-aggregate.sh"
 	@echo "All applicable checks passed; tracked sources were not formatted by this target."
+
+.PHONY: check-ci
+check-ci: check ## Reproduce every CI check locally, including race tests and the production image smoke test.
+	@$(_RUN_DEV) test-race
+	@bash "$(WORKTREE_ROOT)/scripts/test-image-smoke.sh"
+	@echo "All CI-equivalent checks passed."
 
 ##@ Build
 
