@@ -19,15 +19,16 @@ Parity means preserving essential information and workflows. Intentional changes
 Opening Moneyrows normally shows the dashboard. Saving the dedicated entry page to the phone's home screen must give it an app name and icon and open directly to entry, including after authentication. The owner should be able to save a purchase and put the phone away without navigating through reports or exposing balances.
 
 1. Show one compact form with visible, editable defaults of **Expense** and **today**. Start with the amount and offer a numeric keyboard.
-2. Search or enter the counterparty, then select the category. Show the role appropriate to the type: merchant, source, refunded by or investment provider. Notes expand on demand and are the only optional input.
+2. Search or enter the counterparty, then explicitly select the category. Show the role appropriate to the type: merchant, source, refunded by or investment provider. Offer up to five recent distinct counterparties across roles and up to five recent eligible categories, using active transactions in creation order, newest first. Notes expand on demand and are the only optional input.
 3. Confirm success visibly only after persistence. Offer immediate Edit and Delete actions, reset the form to its defaults and leave it ready for another entry.
-4. On failure, keep the values while the page remains open, explain the failure and allow a safe retry. Repeated attempts at the same submission must create at most one transaction. Entry requires connectivity to Moneyrows.
+4. On failure, keep the values while the page remains open, explain the failure and allow a [safe retry](adr/0004-submission-identity.md). Repeated attempts at the same submission must create at most one transaction. Entry requires connectivity to Moneyrows.
 
 **P1 duplicate warning:** For a separate submission matching an active transaction's date, type, counterparty and amount, warn and allow an explicit override. Two identical purchases can be legitimate. Notes and category differences do not disqualify a match.
 
 ### Input and presentation
 
-- All amounts are positive EUR, minimum €0.01, with at most two decimal places. Accept a comma or period as the decimal separator. Reject grouping separators, zero, negative amounts and excess precision. Type determines direction.
+- All amounts are positive EUR, €0.01–€9,999,999.99 inclusive, with at most two decimal places. Accept a comma or period as the decimal separator. Reject grouping separators, zero, negative amounts and excess precision. Type determines direction. Follow the [precision, overflow and rounding rules](https://github.com/nreymundo/moneyrows/issues/2#issuecomment-8124100773).
+- Accept transaction dates and custom report boundaries from 01/01/1900 through 31/12/2100 inclusive. Limit category and counterparty names to 200 Unicode code points after trimming, collapsing whitespace and normalizing the display name to NFC. Limit notes to 4,000 Unicode code points as entered. Apply the same rules to manual changes, automation and migration. Reject invalid values without truncation; flag historical exceptions for review.
 - Use the device's local calendar date for entry and reporting boundaries. Once recorded, the transaction date stays fixed across time zones unless edited. Keep technical timestamps in UTC and display them locally.
 - English interface, `DD/MM/YYYY`, 24-hour time, Monday-start weeks and amounts such as `€1,234.56`. Use ISO 8601 dates for the API.
 - Mobile-first, responsive and touch-friendly throughout. Prioritize current iPhone and iPad Safari and desktop/laptop Firefox. Other modern browsers are best effort.
@@ -44,11 +45,13 @@ Use one flat, user-managed category per transaction. Names are unique within a g
 
 Create, rename, archive and restore categories. Renaming preserves identity and updates historical presentation. Archived categories remain in historical reports and filters, disappear from new entry and are never suggested. Delete a category only if no transactions reference it.
 
-Counterparties share one directory across roles. Trim surrounding whitespace, enforce case-insensitive name uniqueness, autocomplete existing names and create a new counterparty on submission without a separate registration step. Renaming preserves historical associations. This addresses repeated typing and spelling variations while allowing one employer to pay both salary and reimbursements.
+Counterparties share one directory across roles. Apply the [name and lifecycle rules](https://github.com/nreymundo/moneyrows/issues/3#issuecomment-8124681203) to both directories. Autocomplete existing names and create a new counterparty on submission without a separate registration step. Renaming preserves historical associations. This addresses repeated typing and spelling variations while allowing one employer to pay both salary and reimbursements.
 
 **P1 category suggestions:** Use previous transactions for the same counterparty and type, including imported history. With at least three examples and at least 80% in one eligible category, preselect it visibly. Otherwise prioritize frequent categories without selecting one; with no history, offer no suggestion. Respect manual selections and allow overrides. An occasional vacation purchase should not erase a strong preference, while a varied merchant may have no obvious default.
 
 ### Corrections and deletion
+
+Make all active transactions reachable in manageable result sets. Default to newest transaction date first, allow inclusive transaction-date ranges and order ties deterministically. Show trash separately, newest deletion first. Keep immediate corrections within entry. If a record changed since the owner reviewed it, show the current state and preserve pending edits for review before applying any change.
 
 Allow edits at any age to all user-entered fields. Preserve creation time and record last modification. Deletion records when it occurred and removes the transaction from active searches, reports and suggestions. Retain trash indefinitely, with individual restore, permanent deletion and empty-trash actions. Require explicit confirmation for permanent removal.
 
@@ -65,7 +68,7 @@ Allow edits at any age to all user-entered fields. Preserve creation time and re
 
 ### Dashboard and reports
 
-Show month-to-date and year-to-date together on an unfiltered dashboard. Include income, net expenses, savings, savings rate, net investments and net cash flow. Prioritize income versus expenses and cumulative savings. Show actuals, identify incomplete periods and avoid automatic warnings about negative savings: payday may be near month-end. The existing summary also expresses expenses as a percentage of income.
+Show month-to-date and year-to-date together on an unfiltered dashboard, both through today. Include income, net expenses, savings, savings rate, net investments and net cash flow. Show year-to-date monthly income versus net expense bars and cumulative savings, with equivalent tables. Show actuals, identify incomplete periods and avoid automatic warnings about negative savings: payday may be near month-end. Show net expenses as a percentage of income only in detailed reports.
 
 Detailed reports support grouped income versus expense bars, positive and negative periodic savings bars around zero, and cumulative savings from the selected period's start. Provide income and expense breakdowns by category, category trends and average reference lines. Use ranked horizontal bars with sortable tables for totals, monthly averages, shares and counts. This replaces redundant doughnut charts, accommodates many categories and makes negative values visible.
 
@@ -75,8 +78,8 @@ Compute savings rate from period totals, never the mean of monthly rates. It can
 
 ### Periods and averages
 
-- Support the existing Last month, Last 3/6/12 months, Year to date, All time and Custom selections. Historical month presets cover complete calendar months before the current one. Custom boundaries are inclusive. This month and Last year were also proposed as shortcuts.
-- Include incomplete periods in totals and charts. Visually distinguish them. Monthly averages and their reference lines use only complete calendar months within the selection, including zero-activity months. Indicate the number used. With none, show `—`. This avoids a depressed income average before payday.
+- Follow the [reporting boundaries and presentation rules](https://github.com/nreymundo/moneyrows/issues/10#issuecomment-8125767986). Support This month, Last month, Last 3/6/12 months, Year to date, Last year, All time and inclusive Custom. Historical month presets cover whole months preceding the current month. Reports may include recorded future activity within the selection.
+- Include incomplete months in totals and charts and mark them visibly. A complete month falls wholly within recorded history and the selection and ends before device-local today. Use only these months for monthly averages and reference lines, including zero-activity months. Indicate the number used. With none, show `—` and omit average lines.
 - Preserve the ability to select an expense category and inspect monthly activity, its total and monthly average. No budget or target calculations are needed.
 
 ### P1 analytical improvements
@@ -98,7 +101,7 @@ The source is one continuous worksheet with a consistent layout: submission time
 | Spreadsheet type and category | Moneyrows type and category |
 | --- | --- |
 | Expense / Investments | Investment contribution / Investments |
-| Income / Investments | Employer-granted shares: Income / Equity compensation. Personally funded investments: Investment withdrawal. Verify the source before classifying. |
+| Income / Investments | Employer-granted shares: Income / Equity compensation. Personally funded investments: Investment withdrawal / Investments (Investment group). Verify the source before classifying. |
 | Income / Expense reimbursement | Refund / Unclassified reimbursement (temporary Expense category) |
 
 Reconcile source records and amounts, accounting for the changed classifications. Moving contributions out of expenses raises savings. Reclassifying reimbursements reduces income and net expenses equally, leaving savings unchanged. With only these transformations, new net cash flow should match the old income-minus-expenses total. Old purchases deleted after full refunds cannot be recovered from this export.
@@ -110,7 +113,7 @@ The owner may enter data in both systems temporarily and resolve differences man
 ## Access and privacy
 
 - One owner, one collection of records. [Access boundaries](adr/0003-shared-api-and-access.md) rely on Authentik restricting admission. Browser sessions expire after seven inactive days or 30 days total; support explicit logout.
-- Create named API tokens in the app, show the secret once, retain only a secure hash, list names and creation dates, and allow individual revocation. Permit transaction creation and only the reference data necessary for entry. No transaction history, reports, edits, deletion or token administration through these credentials.
+- Create named API tokens in the app, show the secret once, retain only a secure hash, list names and creation dates, and allow individual revocation. Permit only [listing active categories and creating a transaction](https://github.com/nreymundo/moneyrows/issues/4#issuecomment-8125092167) by counterparty name with an explicit client-supplied date. No counterparty lookup, transaction history, reports, edits, deletion or token administration through these credentials.
 - Keep runtime assets local. No unsolicited outbound communication, third-party telemetry, analytics, hosted assets, error reporting or automatic external lookups. External integrations require explicit configuration. Never disclose financial data to AI services by default.
 - Exclude amounts, notes, counterparty names, credentials, cookies, request bodies and sensitive query data from operational logs and metrics.
 
@@ -118,7 +121,7 @@ The owner may enter data in both systems temporarily and resolve differences man
 
 The owner operates a personal k3s cluster and supplies the hostname, HTTPS, networking and monitoring infrastructure. Deliver a [single application image](adr/0001-single-deployable-application.md) with documented configuration, secrets, persistent storage, graceful shutdown and non-root operation. Deployment stays outside this repository.
 
-- Best-effort availability; occasional downtime is acceptable. Prioritize durability. Automate daily backups of all persistent data independently of primary storage, with a 24-hour recovery point objective and a documented, tested restore procedure. Account for [SQLite storage and migration constraints](adr/0002-sqlite-and-exact-money.md).
+- Best-effort availability; occasional downtime is acceptable. Prioritize durability. Automate daily independent backups with a 24-hour recovery point target measured from the newest verified independent copy's data cutoff. Document recovery and test it automatically under the [backup and recovery policy](https://github.com/nreymundo/moneyrows/issues/21#issuecomment-8128114219). Account for [SQLite storage and migration constraints](adr/0002-sqlite-and-exact-money.md).
 - Provide structured JSON logs, request status/duration and actionable errors, application version, liveness and readiness checks, and Prometheus metrics for HTTP traffic, failures, database performance and runtime health. The cluster already runs Grafana, Alloy, Prometheus and Alertmanager.
 - Use Mantine for responsive controls and Mantine Charts with Recharts for visualization. Keep financial calculations independent of chart choice.
 - Focus automated verification on financial invariants, reporting boundaries, persistence against real SQLite, access control, migration reconciliation, duplicate prevention and a few critical browser workflows. Use synthetic fixtures in the repository and CI.
@@ -139,5 +142,5 @@ The owner operates a personal k3s cluster and supplies the hostname, HTTPS, netw
 
 - Confirm the source timezone, actual CSV formats and any exceptional records during rehearsal. Entries labelled Transfers, Loan or Debt have no agreed mapping. Resolve them explicitly without introducing debt management.
 - Historical reimbursements covering several categories may need individual review. No classification was settled for separately paid dividends or interest.
-- Exact chart grouping thresholds, treatment of unequal comparison periods and rounding of derived measures remain open. So do the reference data needed for automated entry and how to handle a missing transaction date when there is no device-local context.
+- Decide chart grouping thresholds and treatment of unequal comparison periods only if the corresponding P1 features are selected.
 - Which P1 improvements ship initially depends on effort. Future user isolation and data ownership remain undecided.
