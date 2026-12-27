@@ -50,8 +50,11 @@ fi
 # No markers: only initialize when the data volume is verified empty. The go
 # and node_modules volumes may contain base-image content copied up by Docker
 # on first mount; their ownership is proven by the volume labels checked
-# during preflight, not by emptiness.
-if find "$data_dir" -mindepth 1 -print -quit 2>/dev/null | grep -q .; then
+# during preflight, not by emptiness. Fail closed if find itself errors.
+if ! find_output="$(find "$data_dir" -mindepth 1 -print -quit)"; then
+  refuse "could not verify $data_dir is empty; refusing to initialize"
+fi
+if [[ -n "$find_output" ]]; then
   refuse "$data_dir is not empty and has no Moneyrows markers; refusing to initialize"
 fi
 

@@ -20,6 +20,15 @@ cd /app
   exit 1
 }
 
+# Refuse symlinked build output paths before any build writes through them.
+# Vite's emptyOutDir, Air's tmp directory and go build all follow symlinks.
+for path in /app/web /app/web/dist /app/tmp /app/bin; do
+  [[ ! -L "$path" ]] || {
+    echo "error: refusing symlinked build output path: $path" >&2
+    exit 1
+  }
+done
+
 mkdir -p /app/bin /app/tmp /tmp/home /tmp/pnpm
 cd /app/web
 pnpm --store-dir "$PNPM_STORE_DIR" install --frozen-lockfile

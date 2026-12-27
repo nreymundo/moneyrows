@@ -9,6 +9,18 @@ ifneq ($(strip $(_INNER_MISSING_IDENTITY)),)
 $(error Missing injected container identity: $(strip $(_INNER_MISSING_IDENTITY)); run make setup on the host)
 endif
 
+# Refuse symlinked build output paths before any recipe can write through
+# them. Vite's emptyOutDir and go build both follow symlinks; a symlinked
+# web, web/dist, tmp or bin could redirect deletion or writes into persistent
+# data volumes. Check at Make parse time so every target is covered.
+_INNER_SYMLINK_CHECK := $(shell \
+	for path in "$(INNER_ROOT)/web" "$(INNER_ROOT)/web/dist" "$(INNER_ROOT)/tmp" "$(INNER_ROOT)/bin"; do \
+		if [ -L "$$path" ]; then printf '%s\n' "$$path"; fi; \
+	done)
+ifneq ($(strip $(_INNER_SYMLINK_CHECK)),)
+$(error Refusing symlinked build output path(s): $(strip $(_INNER_SYMLINK_CHECK)); remove the symlink(s) and rerun)
+endif
+
 .DEFAULT_GOAL := help
 
 .PHONY: help
@@ -30,7 +42,7 @@ web-build: setup ## Build ignored Vite assets before Go embedding or tests.
 
 .PHONY: fmt
 fmt: setup ## Apply Go and Prettier formatting inside the development image.
-	@cd "$(INNER_ROOT)" && go fmt ./...
+	@cd "$(INNER_ROOT)" && gofmt -w cmd internal scripts tools.go web/*.go
 	@cd "$(INNER_ROOT)/web" && pnpm exec prettier --write "src/**/*.{ts,tsx,css}" "*.{json,ts,html}"
 
 .PHONY: _check-format
@@ -53,12 +65,16 @@ test-web: setup ## Run strict frontend type checks directly inside the container
 test-race: web-build ## Run Go tests with the race detector.
 	@cd "$(INNER_ROOT)" && go test -race ./...
 
+.PHONY: test-vite-guard
+test-vite-guard: setup ## Verify the real Vite build refuses symlinked dist output.
+	@bash "$(INNER_ROOT)/scripts/test-vite-guard.sh"
+
 .PHONY: _vet
 _vet: web-build ## Run Go vet without modifying module files.
 	@cd "$(INNER_ROOT)" && go vet ./...
 
 .PHONY: check
-check: setup _check-format test build _vet ## Run inner formatting, tests, vet and production build.
+check: setup _check-format test test-vite-guard build _vet ## Run inner formatting, tests, vet and production build.
 	@echo "All inner checks passed; host lifecycle regressions run through the host make check target."
 
 ##@ Build

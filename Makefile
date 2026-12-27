@@ -25,6 +25,19 @@ ifeq ($(shell test -L "$(_WT_MAKEFILE_DIR)/.run" && echo yes),yes)
 $(error Refusing symlinked .run directory; remove the symlink and rerun)
 endif
 
+# Refuse symlinked build output paths before any container build can write
+# through them. The checkout is bind-mounted into the container, so a
+# symlinked web, web/dist, tmp or bin on the host is equally symlinked
+# inside and could redirect Vite's emptyOutDir or go build into persistent
+# data volumes.
+_HOST_SYMLINK_CHECK := $(shell \
+	for path in "$(_WT_MAKEFILE_DIR)/web" "$(_WT_MAKEFILE_DIR)/web/dist" "$(_WT_MAKEFILE_DIR)/tmp" "$(_WT_MAKEFILE_DIR)/bin"; do \
+		if [ -L "$$path" ]; then printf '%s\n' "$$path"; fi; \
+	done)
+ifneq ($(strip $(_HOST_SYMLINK_CHECK)),)
+$(error Refusing symlinked build output path(s): $(strip $(_HOST_SYMLINK_CHECK)); remove the symlink(s) and rerun)
+endif
+
 override _WT_IDENTITY_FILE := $(_WT_MAKEFILE_DIR)/.run/identity.mk
 $(shell bash "$(_WT_MAKEFILE_DIR)/scripts/worktree-env.sh" --write-make)
 ifneq ($(.SHELLSTATUS),0)

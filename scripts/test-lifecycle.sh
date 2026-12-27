@@ -378,6 +378,71 @@ else
   cat "$fixture/symlink/output" >&2
 fi
 
+# The host Makefile and inner.mk must refuse symlinked build output ancestors
+# (web, tmp, bin) at parse time, before any recipe can write through them.
+mkdir -p "$fixture/entry-guard/scripts" "$fixture/entry-sentinel"
+printf 'precious\n' > "$fixture/entry-sentinel/important.db"
+cp "$REPO_ROOT/Makefile" "$REPO_ROOT/compose.yaml" "$fixture/entry-guard/"
+cp "$REPO_ROOT/scripts/worktree-env.sh" "$REPO_ROOT/scripts/inner.mk" \
+  "$fixture/entry-guard/scripts/"
+
+# Host Makefile: symlinked web ancestor must be refused before any recipe.
+ln -s "$fixture/entry-sentinel" "$fixture/entry-guard/web"
+set +e
+(cd "$fixture/entry-guard" && make help) >"$fixture/entry-guard/output" 2>&1
+status=$?
+set -e
+if [[ "$status" -ne 0 ]] && grep -q 'symlinked build output' "$fixture/entry-guard/output" && [[ -f "$fixture/entry-sentinel/important.db" ]]; then
+  pass 'host Makefile refuses symlinked web ancestor at parse time'
+else
+  fail 'host Makefile did not refuse symlinked web ancestor'
+  cat "$fixture/entry-guard/output" >&2
+fi
+rm -f "$fixture/entry-guard/web"
+
+# Host Makefile: symlinked bin must also be refused.
+ln -s "$fixture/entry-sentinel" "$fixture/entry-guard/bin"
+set +e
+(cd "$fixture/entry-guard" && make help) >"$fixture/entry-guard/output" 2>&1
+status=$?
+set -e
+if [[ "$status" -ne 0 ]] && grep -q 'symlinked build output' "$fixture/entry-guard/output" && [[ -f "$fixture/entry-sentinel/important.db" ]]; then
+  pass 'host Makefile refuses symlinked bin at parse time'
+else
+  fail 'host Makefile did not refuse symlinked bin'
+  cat "$fixture/entry-guard/output" >&2
+fi
+rm -f "$fixture/entry-guard/bin"
+
+# Inner Makefile: symlinked tmp must be refused at parse time.
+mkdir -p "$fixture/inner-guard/scripts"
+cp "$REPO_ROOT/Makefile" "$REPO_ROOT/compose.yaml" "$fixture/inner-guard/"
+cp "$REPO_ROOT/scripts/worktree-env.sh" "$REPO_ROOT/scripts/inner.mk" \
+  "$fixture/inner-guard/scripts/"
+ln -s "$fixture/entry-sentinel" "$fixture/inner-guard/tmp"
+set +e
+(
+  cd "$fixture/inner-guard" && \
+    MONEYROWS_IN_CONTAINER=1 \
+    WORKTREE_ROOT=/host/checkout \
+    WORKTREE_ID=abc123def456 \
+    COMPOSE_PROJECT_NAME=moneyrows-abc123def456 \
+    APP_HOST=moneyrows-abc123def456.localhost \
+    OIDC_HOST=moneyrows-abc123def456-oidc.localhost \
+    DEV_UID=1000 DEV_GID=1000 \
+    PNPM_STORE_VOLUME=moneyrows-pnpm-store \
+    PNPM_STORE_DIR=/pnpm/store/1000 \
+    make help
+) >"$fixture/inner-guard/output" 2>&1
+status=$?
+set -e
+if [[ "$status" -ne 0 ]] && grep -q 'symlinked build output' "$fixture/inner-guard/output" && [[ -f "$fixture/entry-sentinel/important.db" ]]; then
+  pass 'inner Makefile refuses symlinked tmp at parse time'
+else
+  fail 'inner Makefile did not refuse symlinked tmp'
+  cat "$fixture/inner-guard/output" >&2
+fi
+
 if [[ "$failures" -ne 0 ]]; then
   printf '%s lifecycle regression(s) failed\n' "$failures" >&2
   exit 1

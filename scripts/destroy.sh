@@ -37,12 +37,19 @@ fi
 # remain untouched and make the operation fail closed.
 check_run_contents() {
   local run="$WORKTREE_ROOT/.run"
-  local path relative
+  local path relative tmp
   [[ -e "$run" ]] || return 0
   [[ -d "$run" && ! -L "$run" ]] || refuse ".run must be a real directory"
+  # Capture find output in a temp file so a find error is detected before any
+  # mutation. Command substitution cannot hold null bytes from -print0.
+  tmp="$(mktemp)" || refuse "could not create temporary file"
+  if ! find "$run" -mindepth 1 -print0 > "$tmp"; then
+    rm -f "$tmp"
+    refuse "could not list .run contents; refusing to proceed"
+  fi
   while IFS= read -r -d '' path; do
     relative="${path#"$run"/}"
-    [[ ! -L "$path" ]] || refuse ".run contains a symlink: $relative"
+    [[ ! -L "$path" ]] || { rm -f "$tmp"; refuse ".run contains a symlink: $relative"; }
     case "$relative" in
       identity.mk|ports.env|\
       tls|tls/certs|\
@@ -50,10 +57,12 @@ check_run_contents() {
       tls/certs/oidc-cert.pem|tls/certs/oidc-key.pem)
         ;;
       *)
+        rm -f "$tmp"
         refuse "unexpected .run content: $relative"
         ;;
     esac
-  done < <(find "$run" -mindepth 1 -print0)
+  done < "$tmp"
+  rm -f "$tmp"
 }
 check_run_contents
 
