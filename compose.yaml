@@ -1,0 +1,114 @@
+# Run through Make so the canonical path identity and .env are initialized.
+name: ${COMPOSE_PROJECT_NAME:?run make setup first}
+
+services:
+  dev:
+    build:
+      context: .
+      target: dev
+    image: "moneyrows-dev:${WORKTREE_ID}"
+    user: "${DEV_UID}:${DEV_GID}"
+    working_dir: /app
+    command: ["bash", "/usr/local/bin/dev-services.sh"]
+    init: true
+    stop_grace_period: 40s
+    ports:
+      # Docker chooses a fresh host port on every up; Make records the assignment.
+      - "127.0.0.1::5173"
+      - "127.0.0.1::8080"
+    volumes:
+      - .:/app
+      - dev-go-cache:/go
+      - dev-node-modules:/app/web/node_modules
+      - dev-data:/data
+      - pnpm-store:/pnpm/store
+      - ./.run/tls/certs:/tls:ro
+    environment:
+      MONEYROWS_IN_CONTAINER: "1"
+      COMPOSE_PROJECT_NAME: "${COMPOSE_PROJECT_NAME}"
+      DEV_UID: "${DEV_UID}"
+      DEV_GID: "${DEV_GID}"
+      WORKTREE_ROOT: "${WORKTREE_ROOT}"
+      WORKTREE_ID: "${WORKTREE_ID}"
+      APP_HOST: "${APP_HOST}"
+      OIDC_HOST: "${OIDC_HOST}"
+      HOME: /tmp/home
+      PATH: /usr/local/go/bin:/usr/local/bin:/usr/bin:/bin
+      GOPATH: /go
+      GOMODCACHE: /go/pkg/mod
+      GOCACHE: /go/build
+      GOFLAGS: -mod=readonly
+      PNPM_HOME: /tmp/pnpm
+      COREPACK_HOME: /usr/local/share/corepack
+      COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+      PNPM_STORE_DIR: /pnpm/store/${DEV_UID}
+      MONEYROWS_ADDR: :8080
+      VITE_PROXY_TARGET: http://127.0.0.1:8080
+      VITE_APP_HOST: ${APP_HOST}
+      VITE_HMR_HOST: ${APP_HOST}
+      VITE_HMR_PROTOCOL: wss
+      VITE_TLS_CERT: /tls/app-cert.pem
+      VITE_TLS_KEY: /tls/app-key.pem
+    labels:
+      moneyrows.worktree.project: "${COMPOSE_PROJECT_NAME}"
+      moneyrows.worktree.id: "${WORKTREE_ID}"
+      moneyrows.worktree.path: "${WORKTREE_ROOT}"
+
+  mock-oidc:
+    image: "moneyrows-dev:${WORKTREE_ID}"
+    user: "${DEV_UID}:${DEV_GID}"
+    working_dir: /app
+    command: ["go", "run", "./scripts/mock-oidc"]
+    init: true
+    stop_grace_period: 40s
+    ports:
+      - "127.0.0.1::9099"
+    volumes:
+      - .:/app
+      - dev-go-cache:/go
+      - ./.run/tls/certs:/tls:ro
+    environment:
+      DEV_UID: "${DEV_UID}"
+      DEV_GID: "${DEV_GID}"
+      WORKTREE_ROOT: "${WORKTREE_ROOT}"
+      WORKTREE_ID: "${WORKTREE_ID}"
+      HOME: /tmp/home
+      PATH: /usr/local/go/bin:/usr/local/bin:/usr/bin:/bin
+      GOPATH: /go
+      GOMODCACHE: /go/pkg/mod
+      GOCACHE: /go/build
+      GOFLAGS: -mod=readonly
+      MOCK_OIDC_ADDR: :9099
+      MOCK_OIDC_TLS_CERT: /tls/oidc-cert.pem
+      MOCK_OIDC_TLS_KEY: /tls/oidc-key.pem
+    labels:
+      moneyrows.worktree.project: "${COMPOSE_PROJECT_NAME}"
+      moneyrows.worktree.id: "${WORKTREE_ID}"
+      moneyrows.worktree.path: "${WORKTREE_ROOT}"
+
+volumes:
+  dev-go-cache:
+    labels:
+      moneyrows.worktree.project: "${COMPOSE_PROJECT_NAME}"
+      moneyrows.worktree.id: "${WORKTREE_ID}"
+      moneyrows.worktree.path: "${WORKTREE_ROOT}"
+  dev-node-modules:
+    labels:
+      moneyrows.worktree.project: "${COMPOSE_PROJECT_NAME}"
+      moneyrows.worktree.id: "${WORKTREE_ID}"
+      moneyrows.worktree.path: "${WORKTREE_ROOT}"
+  dev-data:
+    labels:
+      moneyrows.worktree.project: "${COMPOSE_PROJECT_NAME}"
+      moneyrows.worktree.id: "${WORKTREE_ID}"
+      moneyrows.worktree.path: "${WORKTREE_ROOT}"
+  pnpm-store:
+    external: true
+    name: "${PNPM_STORE_VOLUME}"
+
+networks:
+  default:
+    labels:
+      moneyrows.worktree.project: "${COMPOSE_PROJECT_NAME}"
+      moneyrows.worktree.id: "${WORKTREE_ID}"
+      moneyrows.worktree.path: "${WORKTREE_ROOT}"

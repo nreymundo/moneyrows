@@ -1,0 +1,36 @@
+# Binaries and build output
+/bin/
+/tmp/
+/dist/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+
+# Go
+go.work
+go.work.sum
+
+# Web build output and installed dependencies are never committed.
+web/dist/
+web/node_modules/
+
+# Per-checkout Docker identity, certificates, assignments, and runtime state.
+.env
+.run/
+
+# TLS certificates (generated per worktree)
+*.pem
+*.key
+*.crt
+
+# Editor and OS
+.DS_Store
+*.swp
+*.swo
+*~
+.idea/
+.vscode/

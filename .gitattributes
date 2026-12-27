@@ -1,0 +1,13 @@
+# Collapse generated files in GitHub reviews.
+# Generated sources are committed but never hand-edited.
+
+# sqlc and oapi-codegen Go output
+internal/**/db/*.go linguist-generated=true
+internal/httpapi/generated/*.go linguist-generated=true
+
+# openapi-typescript output
+web/src/api/generated/*.ts linguist-generated=true
+
+# Lockfiles
+pnpm-lock.yaml linguist-generated=true
+go.sum linguist-generated=true

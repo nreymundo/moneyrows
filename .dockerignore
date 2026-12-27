@@ -1,0 +1,15 @@
+.git
+.gitignore
+.gitattributes
+.dockerignore
+.env
+.run
+.devcontainer
+.github
+bin
+tmp
+web/node_modules
+web/dist
+docs
+*.md
+!README.md
