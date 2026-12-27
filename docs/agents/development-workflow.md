@@ -1,0 +1,43 @@
+# Development workflow
+
+Conventions for branching, committing, reviewing, CI and releases. For issue traceability, see [issue tracker conventions](issue-tracker.md).
+
+## Branches
+
+Keep `main` releasable as the only permanent branch. Branch from it as `<type>/<issue-number>-<short-description>` (omit the number for issue-less work). Keep branches short-lived: rebase and merge only, then delete them. The owner disables squash merging.
+
+## Agent authority
+
+Agents may investigate and file new issues independently. Start implementation only on assignment or explicit instruction. Within scope, agents may branch, commit, push, open and update PRs, and address feedback and CI failures. Keep unrelated work separate.
+
+The owner approves scope or acceptance changes and ordinary merges, and retains exclusive release approval and production deployment authority. Revisit autonomy as confidence grows.
+
+## Commits
+
+Use atomic, coherent [Conventional Commits](https://www.conventionalcommits.org/): `type(optional-scope): description`, with optional meaningful scopes, concise English imperative descriptions and rationale when useful.
+
+Types: `feat`, `fix`, `refactor`, `perf`, `test`, `docs`, `build`, `ci`, `chore`, `revert`. Mark breaking changes with `!` and a `BREAKING CHANGE:` footer. Fold checkpoints and review corrections into logical commits before final review. Issue references are optional in commits. No AI attribution, generated-by messages or co-author trailers.
+
+## Pull requests
+
+Each PR covers one concern. Use a Conventional Commit title. Include visuals for meaningful UI changes. Use synthetic data only.
+
+Implementers verify and inspect their diff before requesting review.
+
+For substantive changes, two independent agents review the same revision in parallel: one checks requirements, correctness, regressions and tests; the other checks engineering quality, simplicity, architecture and conventions. Record outcomes in PR comments. Resolve high and critical findings, assess others on merit, and repeat both reviews on revised changes. Trivial low-risk changes may skip independent review.
+
+Keep model and orchestration choices outside this agreement.
+
+## CI
+
+Run CI on every PR and push to `main`. Require an up-to-date branch and passing applicable checks on the reviewed revision, including owner and release PRs. Automated path filtering may skip irrelevant checks for docs-only changes.
+
+Agents may never bypass or weaken checks to pass. Only the owner may override CI in an emergency; document why on the PR and track outstanding remediation in an issue.
+
+## Releases and images
+
+Release Please maintains a version and changelog PR from `main`. Start at `0.1.0`. Use SemVer: `fix` and `perf` patch, `feat` minor, breaking changes minor before 1.0 and major thereafter. Other nonbreaking types alone do not trigger releases. Explicitly decide when to promote to 1.0. No fixed cadence.
+
+The owner merges the release PR to authorize automated Git tagging, GitHub Release and image publication. Publish only approved releases to `ghcr.io/nreymundo/moneyrows:<version>`. Never overwrite version tags or publish floating tags. Include OCI source, revision and version metadata and record the digest in the release. Match repository visibility: explicitly verify public package access on first publication because [GHCR defaults to private](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry#pushing-container-images). Deploy independently outside this repository by exact version or digest.
+
+Set enforcement, required checks and CI optimizations when selecting tooling and quality gates. Set image architectures, scanning, provenance and signing before release with the build and deployment decisions. This agreement records policy; it does not configure GitHub or implement automation.

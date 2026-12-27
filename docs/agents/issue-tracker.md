@@ -13,6 +13,12 @@ Use GitHub Issues in `nreymundo/moneyrows` for specifications and tickets. Befor
 
 **PRs as a request surface: no.**
 
+## Issue traceability
+
+Track features, fixes, refactors, infrastructure and consequential documentation changes in implementation issues, separate from Wayfinder decisions. All changes go through pull requests.
+
+Typos, minor documentation corrections and explicitly requested routine maintenance may skip the issue.
+
 ## Wayfinding
 
 When using the wayfinder skill, track the map in one `wayfinder:map` issue and its tickets as sub-issues labelled `wayfinder:<type>`. Select the first open, unassigned, unblocked ticket in map order. Record the outcome and link back to the ticket in the map's decisions.

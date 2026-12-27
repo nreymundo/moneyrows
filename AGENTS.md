@@ -49,3 +49,7 @@ Use the [default triage labels](docs/agents/triage-labels.md) when classifying i
 ### Domain docs
 
 This repository has one domain context. Before exploring, designing or reviewing changes, read [domain documentation conventions](docs/agents/domain.md) for glossary usage and architecture decision records.
+
+### Development workflow
+
+When branching, committing, opening pull requests, reviewing changes or handling releases, read [development workflow conventions](docs/agents/development-workflow.md).
