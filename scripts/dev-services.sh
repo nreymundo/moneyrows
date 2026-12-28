@@ -36,7 +36,9 @@ pnpm --store-dir "$PNPM_STORE_DIR" install --frozen-lockfile
 # or missing frontend output.
 pnpm build
 cd /app
-go mod download
+# Guarded download: an incomplete manifest fails instead of rewriting the
+# tracked module files through the /app bind mount.
+bash /app/scripts/setup-go-modules.sh
 
 air -c /app/.air.toml &
 air_pid=$!

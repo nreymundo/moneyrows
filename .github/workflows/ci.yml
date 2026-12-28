@@ -95,8 +95,8 @@ jobs:
       - uses: ./.github/actions/ci-setup
         with:
           cache-key: ${{ hashFiles('Dockerfile', 'go.mod', 'go.sum', 'web/package.json', 'web/pnpm-lock.yaml') }}
-      - name: Go tests, race detector and vet
-        run: CI_CACHE_DIR="$HOME/.cache/moneyrows-ci" bash scripts/ci-run.sh "$DEV_IMAGE" test-go test-race _vet
+      - name: Go tests, race detector, vet and setup module integrity
+        run: CI_CACHE_DIR="$HOME/.cache/moneyrows-ci" bash scripts/ci-run.sh "$DEV_IMAGE" test-go test-race _vet test-setup-go-modules
 
   frontend:
     name: frontend

@@ -40,6 +40,8 @@ mkdir -p "$fixture/inner/scripts" "$fixture/inner/bin" "$fixture/inner/web"
 cp "$REPO_ROOT/Makefile" "$REPO_ROOT/compose.yaml" "$fixture/inner/"
 cp "$REPO_ROOT/scripts/worktree-env.sh" "$fixture/inner/scripts/"
 cp "$REPO_ROOT/scripts/inner.mk" "$fixture/inner/scripts/"
+cp "$REPO_ROOT/scripts/setup-go-modules.sh" "$fixture/inner/scripts/"
+cp "$REPO_ROOT/go.mod" "$REPO_ROOT/go.sum" "$fixture/inner/"
 cat > "$fixture/inner/bin/docker" <<'EOF'
 #!/usr/bin/env bash
 printf 'docker %s\n' "$*" >> "$FAKE_DOCKER_LOG"

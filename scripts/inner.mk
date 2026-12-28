@@ -31,7 +31,7 @@ help: ## Show commands available inside the development container.
 
 .PHONY: setup
 setup: ## Install frozen dependencies using the injected container identity.
-	@cd "$(INNER_ROOT)" && go mod download
+	@bash "$(INNER_ROOT)/scripts/setup-go-modules.sh"
 	@cd "$(INNER_ROOT)/web" && pnpm --store-dir "$(PNPM_STORE_DIR)" install --frozen-lockfile
 
 .PHONY: web-build
@@ -87,6 +87,10 @@ test-vite-guard: setup ## Verify the real Vite build refuses symlinked dist outp
 test-generation: setup ## Exercise generation, validation and drift detection on synthetic fixtures.
 	@bash "$(INNER_ROOT)/scripts/test-generation.sh"
 
+.PHONY: test-setup-go-modules
+test-setup-go-modules: setup ## Verify dependency setup never mutates tracked module files.
+	@bash "$(INNER_ROOT)/scripts/test-setup-go-modules.sh"
+
 .PHONY: generate
 generate: setup ## Explicitly regenerate all OpenAPI and sqlc outputs after contract changes.
 	@bash "$(INNER_ROOT)/scripts/generate.sh"
@@ -100,7 +104,7 @@ _vet: web-build ## Run Go vet without modifying module files.
 	@cd "$(INNER_ROOT)" && go vet ./...
 
 .PHONY: check
-check: setup _check-format lint test test-vite-guard test-generation check-generated build _vet ## Run inner formatting, lint, tests, validation, drift and production build.
+check: setup _check-format lint test test-vite-guard test-generation test-setup-go-modules check-generated build _vet ## Run inner formatting, lint, tests, validation, drift and production build.
 	@echo "All inner checks passed; host lifecycle regressions run through the host make check target."
 
 ##@ Build
