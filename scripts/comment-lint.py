@@ -162,7 +162,7 @@ def allowed(language, lines, node):
     if language == "make":
         if text.startswith(b"##@"):
             return not prefix
-        return text.startswith(b"##") and bool(re.fullmatch(rb"[a-zA-Z_-]+:[^#]*", prefix))
+        return text.startswith(b"##") and bool(re.fullmatch(rb"[a-zA-Z0-9_-]+:[^#]*", prefix))
     if language == "yaml" and re.fullmatch(GH_VERSION, text):
         return bool(re.fullmatch(GH_USES, prefix))
     directive = DIRECTIVES.get(language)

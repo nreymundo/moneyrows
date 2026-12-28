@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nreymundo/moneyrows/internal/auth"
 	"github.com/nreymundo/moneyrows/internal/database"
 )
 
@@ -30,7 +31,7 @@ func TestRunServesUntilCanceled(t *testing.T) {
 	t.Cleanup(cancel)
 	ready := make(chan struct{})
 	done := make(chan error, 1)
-	go func() { done <- run(ctx, path, "127.0.0.1:0", probesListener, ready) }()
+	go func() { done <- run(ctx, path, "127.0.0.1:0", probesListener, auth.Config{}, ready) }()
 
 	get := func(url string) int {
 		resp, err := (&http.Client{Timeout: 5 * time.Second}).Get(url)
@@ -77,5 +78,10 @@ func TestLogFailureSanitizesErrors(t *testing.T) {
 	got := output.String()
 	if strings.Contains(got, "/private/moneyrows.db") || !strings.Contains(got, `"code":"database_missing"`) {
 		t.Fatalf("unsanitized or uncoded log output: %s", got)
+	}
+	t.Setenv("MONEYROWS_OIDC_CLIENT_SECRET_FILE", "/private/oidc-secret")
+	_, err := loadAuthConfig()
+	if err == nil || strings.Contains(err.Error(), "/private/oidc-secret") || !strings.Contains(err.Error(), "MONEYROWS_OIDC_CLIENT_SECRET_FILE") {
+		t.Fatalf("unsanitized config error: %v", err)
 	}
 }

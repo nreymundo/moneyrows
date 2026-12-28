@@ -6,6 +6,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"os"
 	"sync/atomic"
 	"testing"
 	"testing/fstest"
@@ -38,8 +39,8 @@ func TestOpenRejectsInvalidStorage(t *testing.T) {
 		sql  string
 		want error
 	}{
-		"history gap":     {`UPDATE schema_migrations SET version = 2`, ErrInvalidHistory},
-		"newer schema":    {`INSERT INTO schema_migrations VALUES (2, 'abc', 1)`, ErrSchemaNewer},
+		"history gap":     {`DELETE FROM schema_migrations WHERE version = 1`, ErrInvalidHistory},
+		"newer schema":    {`INSERT INTO schema_migrations VALUES (99, 'abc', 1)`, ErrSchemaNewer},
 		"checksum tamper": {`UPDATE schema_migrations SET checksum = 'tampered'`, ErrChecksumMismatch},
 		"ctas replacement": {`ALTER TABLE schema_migrations RENAME TO old;
 			CREATE TABLE schema_migrations AS SELECT * FROM old; DROP TABLE old`, ErrInvalidHistory},
@@ -66,7 +67,9 @@ func TestOpenRejectsInvalidStorage(t *testing.T) {
 
 func TestMigrateFSForward(t *testing.T) {
 	ctx := t.Context()
-	writer := openDB(t, Init, testPath(t)).Writer()
+	path := testPath(t)
+	checkErr(t, os.WriteFile(path, nil, 0o600))
+	writer := sqlDB(t, buildDSN(path, writerQuery))
 	for name, tc := range map[string]struct {
 		fsys fstest.MapFS
 		want error
@@ -76,7 +79,7 @@ func TestMigrateFSForward(t *testing.T) {
 		"unparseable name": {testMigrations(t, map[string]string{"abc.sql": "SELECT 1;"}), ErrNonSequential},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if err := migrateFS(ctx, writer, tc.fsys, false); !errors.Is(err, tc.want) {
+			if err := migrateFS(ctx, writer, tc.fsys, true); !errors.Is(err, tc.want) {
 				t.Fatalf("expected %v, got %v", tc.want, err)
 			}
 		})
@@ -85,7 +88,7 @@ func TestMigrateFSForward(t *testing.T) {
 		INSERT INTO widgets (id, name) VALUES ('w1', 'first;second');`
 	fsys := testMigrations(t, map[string]string{"0002_widgets.sql": widgets})
 	set := func(name, content string) { fsys["migrations/"+name] = &fstest.MapFile{Data: []byte(content)} }
-	checkErr(t, migrateFS(ctx, writer, fsys, false))
+	checkErr(t, migrateFS(ctx, writer, fsys, true))
 	set("0003_broken.sql", `CREATE TABLE broken (id TEXT PRIMARY KEY) STRICT;
 		INSERT INTO broken (id) VALUES ('d'), ('d');`)
 	if err := migrateFS(ctx, writer, fsys, false); !errors.Is(err, ErrMigrationFailed) {
@@ -109,7 +112,7 @@ func TestMigrateFSCancellation(t *testing.T) {
 	driverName := fmt.Sprintf("sqlite-cancel-%d", atomic.AddUint64(&cancelSeq, 1))
 	sql.Register(driverName, d)
 	path := testPath(t)
-	checkErr(t, openDB(t, Init, path).Close())
+	checkErr(t, os.WriteFile(path, nil, 0o600))
 	raw, err := sql.Open(driverName, buildDSN(path, writerQuery))
 	checkErr(t, err)
 	t.Cleanup(func() { checkErr(t, raw.Close()) })
@@ -117,7 +120,7 @@ func TestMigrateFSCancellation(t *testing.T) {
 		CREATE TABLE slow (id INTEGER PRIMARY KEY) STRICT;
 		INSERT INTO slow (id) VALUES (cancel_migration());
 		CREATE TABLE after_cancel (id INTEGER PRIMARY KEY) STRICT;`})
-	if err := migrateFS(cancelCtx, raw, fsys, false); !errors.Is(err, ErrMigrationFailed) {
+	if err := migrateFS(cancelCtx, raw, fsys, true); !errors.Is(err, ErrMigrationFailed) {
 		t.Fatalf("expected ErrMigrationFailed, got %v", err)
 	}
 	if inUse := raw.Stats().InUse; inUse != 0 {

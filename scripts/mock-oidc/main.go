@@ -6,6 +6,8 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/subtle"
+	_ "embed"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -41,6 +43,9 @@ type authRequest struct {
 	issuer              string
 }
 
+//go:embed client-secret
+var syntheticClientSecret string
+
 func main() {
 	addr := cmp.Or(os.Getenv("MOCK_OIDC_ADDR"), ":9099")
 	certFile, keyFile := os.Getenv("MOCK_OIDC_TLS_CERT"), os.Getenv("MOCK_OIDC_TLS_KEY")
@@ -57,16 +62,7 @@ func main() {
 
 	p := &provider{key: key, authCodes: map[string]authRequest{}}
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /.well-known/openid-configuration", p.handleDiscovery)
-	mux.HandleFunc("GET /authorize", p.handleAuthorize)
-	mux.HandleFunc("POST /token", p.handleToken)
-	mux.HandleFunc("GET /userinfo", p.handleUserinfo)
-	mux.HandleFunc("GET /keys", p.handleJWKS)
-	mux.HandleFunc("GET /logout", p.handleLogout)
-	mux.HandleFunc("GET /fail", p.handleFailNext)
-
-	server := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	server := &http.Server{Addr: addr, Handler: newMux(p), ReadHeaderTimeout: 5 * time.Second}
 	slog.Info("mock OIDC provider listening", "addr", addr, "tls", certFile != "")
 	if certFile != "" {
 		err = server.ListenAndServeTLS(certFile, keyFile)
@@ -77,6 +73,18 @@ func main() {
 		slog.Error("server failed", "error", err)
 		os.Exit(1)
 	}
+}
+
+func newMux(p *provider) *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /.well-known/openid-configuration", p.handleDiscovery)
+	mux.HandleFunc("GET /authorize", p.handleAuthorize)
+	mux.HandleFunc("POST /token", p.handleToken)
+	mux.HandleFunc("GET /userinfo", p.handleUserinfo)
+	mux.HandleFunc("GET /keys", p.handleJWKS)
+	mux.HandleFunc("GET /logout", p.handleLogout)
+	mux.HandleFunc("GET /fail", p.handleFailNext)
+	return mux
 }
 
 func (p *provider) handleDiscovery(w http.ResponseWriter, r *http.Request) {
@@ -92,7 +100,7 @@ func (p *provider) handleDiscovery(w http.ResponseWriter, r *http.Request) {
 		"subject_types_supported":               []string{"public"},
 		"id_token_signing_alg_values_supported": []string{"RS256"},
 		"scopes_supported":                      []string{"openid", "profile", "email"},
-		"token_endpoint_auth_methods_supported": []string{"client_secret_basic", "client_secret_post", "none"},
+		"token_endpoint_auth_methods_supported": []string{"client_secret_basic", "client_secret_post"},
 		"claims_supported":                      []string{"sub", "iss", "aud", "exp", "iat", "email", "name"},
 		"code_challenge_methods_supported":      []string{"S256", "plain"},
 	})
@@ -139,6 +147,15 @@ func (p *provider) handleToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	_, pass, basic := r.BasicAuth()
+	if !basic {
+		pass = r.Form.Get("client_secret")
+	}
+	if subtle.ConstantTimeCompare([]byte(pass), []byte(strings.TrimSpace(syntheticClientSecret))) != 1 {
+		writeOAuthError(w, "invalid_client", "client authentication failed")
+		return
+	}
+
 	if r.Form.Get("grant_type") != "authorization_code" {
 		writeOAuthError(w, "unsupported_grant_type", "only authorization_code is supported")
 		return
@@ -146,14 +163,14 @@ func (p *provider) handleToken(w http.ResponseWriter, r *http.Request) {
 
 	code := r.Form.Get("code")
 	p.mu.Lock()
+	req, ok := p.authCodes[code]
+	delete(p.authCodes, code)
 	if p.failNext {
 		p.failNext = false
 		p.mu.Unlock()
 		writeOAuthError(w, "server_error", "simulated provider failure")
 		return
 	}
-	req, ok := p.authCodes[code]
-	delete(p.authCodes, code)
 	p.mu.Unlock()
 
 	if !ok {

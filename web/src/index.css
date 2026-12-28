@@ -1,26 +1,21 @@
-:root {
-  font-family:
-    system-ui,
-    -apple-system,
-    sans-serif;
-  line-height: 1.5;
-  color: #213547;
-  background-color: #ffffff;
+nav {
+  gap: 4px;
+  padding: 4px;
+  box-shadow: 0 0 0 1px var(--mantine-color-gray-3);
+  padding-bottom: env(safe-area-inset-bottom);
 }
-
-body {
-  margin: 0;
+nav a,
+.mantine-Button-root,
+[role="menuitem"] {
+  min-height: 44px;
+}
+nav a {
   display: flex;
-  min-width: 320px;
-  min-height: 100vh;
+  align-items: center;
+  padding: 0 8px;
+  color: inherit;
+  text-decoration: none;
 }
-
-#root {
-  width: 100%;
-}
-
-main {
-  max-width: 1280px;
-  margin: 0 auto;
-  padding: 2rem;
+nav a[aria-current="page"] {
+  font-weight: 700;
 }

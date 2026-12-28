@@ -2,16 +2,6 @@
 
 set -euo pipefail
 
-_wt_script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
-WORKTREE_ROOT="$(cd -- "$_wt_script_dir/.." && pwd -P)"
-WORKTREE_ID="$(printf '%s' "$WORKTREE_ROOT" | sha256sum | cut -c1-12)"
-COMPOSE_PROJECT_NAME="moneyrows-${WORKTREE_ID}"
-APP_HOST="moneyrows-${WORKTREE_ID}.localhost"
-OIDC_HOST="moneyrows-${WORKTREE_ID}-oidc.localhost"
-DEV_UID="$(id -u)"
-DEV_GID="$(id -g)"
-PNPM_STORE_VOLUME="moneyrows-pnpm-store"
-
 _wt_error() {
   printf 'error: %s\n' "$*" >&2
   return 1
@@ -37,7 +27,7 @@ _wt_compose() {
 }
 
 _wt_load_saved_assignments() {
-  local file="$WORKTREE_ROOT/.run/ports.env" key value
+  local file="${1:-$WORKTREE_ROOT/.run/ports.env}" key value
   [[ -f "$file" ]] || return 0
   while IFS='=' read -r key value; do
     case "$key" in
@@ -146,6 +136,18 @@ _wt_write_make() {
   mkdir -p "$WORKTREE_ROOT/.run"
   _wt_atomic_write identity.mk "$WORKTREE_ROOT/.run/identity.mk" _wt_make_assignments
 }
+
+if [[ ${BASH_SOURCE[0]} != "$0" && ${1:-} == --ports-only ]]; then _wt_load_saved_assignments "$2"; return; fi
+
+_wt_script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+WORKTREE_ROOT="$(cd -- "$_wt_script_dir/.." && pwd -P)"
+WORKTREE_ID="$(printf '%s' "$WORKTREE_ROOT" | sha256sum | cut -c1-12)"
+COMPOSE_PROJECT_NAME="moneyrows-${WORKTREE_ID}"
+APP_HOST="moneyrows-${WORKTREE_ID}.localhost"
+OIDC_HOST="moneyrows-${WORKTREE_ID}-oidc.localhost"
+DEV_UID="$(id -u)"
+DEV_GID="$(id -g)"
+PNPM_STORE_VOLUME="moneyrows-pnpm-store"
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
   case "${1:-}" in

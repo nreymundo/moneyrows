@@ -26,6 +26,16 @@ for path in /app/web /app/web/dist /app/tmp /app/bin; do
   }
 done
 
+ports_file=/app/.run/ports.env
+for ((attempt = 1; attempt <= 180; attempt++)); do [[ -s "$ports_file" ]] && break; sleep 0.5; done
+[[ -s "$ports_file" ]] || { echo 'error: run make dev on the host to assign ports' >&2; exit 1; }
+source /app/scripts/worktree-env.sh --ports-only "$ports_file"
+: "${APP_PORT:?}" "${OIDC_PORT:?}"
+export MONEYROWS_PUBLIC_URL="https://${APP_HOST}:${APP_PORT}" MONEYROWS_OIDC_ISSUER="https://${OIDC_HOST}:${OIDC_PORT}"
+node -e 'const net = require("net");
+net.createServer((c) => { const u = net.connect(9099, "mock-oidc");
+u.on("error", () => c.destroy()); c.on("error", () => u.destroy()); c.pipe(u).pipe(c); }).listen(Number(process.argv[1]), "127.0.0.1");' "$OIDC_PORT" &
+
 mkdir -p /app/bin /app/tmp /tmp/home /tmp/pnpm
 cd /app/web
 pnpm --store-dir "$PNPM_STORE_DIR" install --frozen-lockfile

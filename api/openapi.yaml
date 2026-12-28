@@ -1,0 +1,44 @@
+openapi: 3.1.0
+info: {title: Moneyrows API, version: 0.1.0, description: Moneyrows HTTP/JSON API.}
+servers: [{url: /api/v1}]
+paths:
+  /session:
+    get:
+      operationId: getSession
+      summary: Return the current browser session and CSRF token
+      description: "Browser-only. Send X-Moneyrows-Activity: 1 only for explicit opening or navigation; activity is throttled to 15 minutes and malformed or duplicate values get 400."
+      security: [{cookieAuth: []}]
+      responses:
+        "200": {description: Active session with its CSRF token., content: {application/json: {schema: {$ref: "#/components/schemas/Session"}}}}
+        "401": {$ref: "#/components/responses/ProblemResponse"}
+        default: {$ref: "#/components/responses/ProblemResponse"}
+  /logout:
+    post:
+      operationId: logout
+      summary: Revoke the current browser session
+      description: "Browser-only. Revoke only the current session with the session-bound X-CSRF-Token and an Origin matching the configured public origin; malformed, duplicate, or mismatched headers are rejected."
+      security: [{cookieAuth: [], csrfHeader: []}]
+      responses:
+        "204": {description: Session revoked.}
+        "401": {$ref: "#/components/responses/ProblemResponse"}
+        default: {$ref: "#/components/responses/ProblemResponse"}
+components:
+  responses:
+    ProblemResponse:
+      description: Error status and stable code are defined by the Problem schema.
+      content: {application/problem+json: {schema: {$ref: "#/components/schemas/Problem"}}}
+  securitySchemes:
+    cookieAuth: {type: apiKey, in: cookie, name: __Host-moneyrows_session, description: "Opaque session ID in a Secure, HttpOnly, SameSite=Lax, Path=/ __Host- cookie without Domain; only its SHA-256 hash is stored."}
+    csrfHeader: {type: apiKey, in: header, name: X-CSRF-Token, description: Session-bound token required on browser writes with the matching Origin.}
+  schemas:
+    Session: {type: object, additionalProperties: false, required: [csrf_token], properties: {csrf_token: {type: string, description: "Session-bound CSRF token for X-CSRF-Token on browser writes."}}}
+    Problem:
+      type: object
+      description: "RFC 9457 problem details. Status/code: 400 invalid_request, 401 unauthorized, 403 forbidden, 503 service_unavailable."
+      additionalProperties: false
+      required: [type, title, status, code]
+      properties:
+        type: {type: string, format: uri}
+        title: {type: string}
+        status: {type: integer}
+        code: {type: string, description: Stable machine-readable error code.}

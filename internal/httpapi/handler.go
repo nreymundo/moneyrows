@@ -5,6 +5,8 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"encoding/json"
+	"errors"
 	"io"
 	"io/fs"
 	"net/http"
@@ -12,14 +14,23 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/nreymundo/moneyrows/internal/auth"
+	"github.com/nreymundo/moneyrows/internal/httpapi/generated"
 )
 
 type Handler struct {
 	dist fs.FS
+	auth *auth.Authenticator
+	mux  *http.ServeMux
 }
 
-func NewHandler(dist fs.FS) *Handler {
-	return &Handler{dist: dist}
+func NewHandler(dist fs.FS, authenticator *auth.Authenticator) *Handler {
+	h := &Handler{dist: dist, auth: authenticator, mux: http.NewServeMux()}
+	h.mux.HandleFunc("GET /auth/login", authenticator.HandleAuth)
+	h.mux.HandleFunc("GET /auth/callback", authenticator.HandleAuth)
+	generated.Register(h.mux, "/api/v1", h)
+	return h
 }
 
 var mimeTypes = map[string]string{
@@ -41,19 +52,19 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	header.Set("Referrer-Policy", "no-referrer")
 	header.Set("X-Frame-Options", "DENY")
 
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		header.Set("Allow", "GET, HEAD")
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
 	p := r.URL.Path
 	if p == "/api" || p == "/auth" || strings.HasPrefix(p, "/api/") || strings.HasPrefix(p, "/auth/") {
-		http.Error(w, "not implemented", http.StatusNotImplemented)
+		header.Set("Cache-Control", "no-store")
+		h.mux.ServeHTTP(w, r)
 		return
 	}
 	if p == "/health" || strings.HasPrefix(p, "/health/") {
 		http.NotFound(w, r)
+		return
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		header.Set("Allow", "GET, HEAD")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 
@@ -104,6 +115,39 @@ func (h *Handler) tryServe(w http.ResponseWriter, r *http.Request, name string) 
 	w.Header().Set("Content-Type", cmp.Or(mimeTypes[path.Ext(name)], "application/octet-stream"))
 	http.ServeContent(w, r, name, info.ModTime(), bytes.NewReader(data))
 	return true
+}
+
+func writeProblem(w http.ResponseWriter, err error) {
+	status, code := http.StatusServiceUnavailable, "service_unavailable"
+	switch {
+	case errors.Is(err, auth.ErrUnauthorized):
+		status, code = http.StatusUnauthorized, "unauthorized"
+	case errors.Is(err, auth.ErrMalformedHeader):
+		status, code = http.StatusBadRequest, "invalid_request"
+	case errors.Is(err, auth.ErrForbidden):
+		status, code = http.StatusForbidden, "forbidden"
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(generated.Problem{Type: "about:blank", Title: http.StatusText(status), Status: status, Code: code})
+}
+
+func (h *Handler) GetSession(w http.ResponseWriter, r *http.Request) {
+	csrfToken, err := h.auth.Session(r)
+	if err != nil {
+		writeProblem(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(generated.Session{CsrfToken: csrfToken})
+}
+
+func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
+	if err := h.auth.Logout(w, r); err != nil {
+		writeProblem(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 type Probes struct {

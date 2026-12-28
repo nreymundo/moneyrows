@@ -158,7 +158,7 @@ func TestPragmasAndPools(t *testing.T) {
 	if _, err := db.Reader().ExecContext(t.Context(), `INSERT INTO schema_migrations VALUES (99, 'x', 0)`); err == nil {
 		t.Error("reader accepted a write")
 	}
-	if _, err := db.Writer().ExecContext(t.Context(), `INSERT INTO schema_migrations VALUES (2, 'abc', 'soon')`); err == nil {
+	if _, err := db.Writer().ExecContext(t.Context(), `INSERT INTO schema_migrations VALUES (99, 'abc', 'soon')`); err == nil {
 		t.Error("STRICT history accepted a text applied_at")
 	}
 }
@@ -182,7 +182,7 @@ func TestContentionAndRecovery(t *testing.T) {
 		t.Fatalf("contended begin = %v after %s, want a busy error within the deadline", err, elapsed)
 	}
 	checkErr(t, blockingTx.Rollback())
-	_, err = db.Writer().ExecContext(t.Context(), `INSERT INTO schema_migrations VALUES (2, 'abc', 1)`)
+	_, err = db.Writer().ExecContext(t.Context(), `INSERT INTO schema_migrations VALUES (99, 'abc', 1)`)
 	checkErr(t, err)
 }
 

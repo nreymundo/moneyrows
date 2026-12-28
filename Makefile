@@ -12,7 +12,7 @@ _SYMLINK_CHECK = $(shell \
 	for path in "$(_WT_MAKEFILE_DIR)/web" "$(_WT_MAKEFILE_DIR)/web/dist" "$(_WT_MAKEFILE_DIR)/tmp" "$(_WT_MAKEFILE_DIR)/bin"; do \
 		if [ -L "$$path" ]; then printf '%s\n' "$$path"; fi; \
 	done)
-_HELP = awk 'BEGIN {FS = ":.*\#\#"; printf "\nUsage:\n  make \033[36m<target>\033[0m\n"} /^[a-zA-Z_-]+:.*?\#\#/ { printf "  \033[36m%-20s\033[0m %s\n", $$1, $$2 } /^\#\#@/ { printf "\n\033[1m%s\033[0m\n", substr($$0, 5) }' $(MAKEFILE_LIST)
+_HELP = awk 'BEGIN {FS = ":.*\#\#"; printf "\nUsage:\n  make \033[36m<target>\033[0m\n"} /^[a-zA-Z0-9_-]+:.*?\#\#/ { printf "  \033[36m%-20s\033[0m %s\n", $$1, $$2 } /^\#\#@/ { printf "\n\033[1m%s\033[0m\n", substr($$0, 5) }' $(MAKEFILE_LIST)
 .DEFAULT_GOAL := help
 
 ifeq ($(MONEYROWS_IN_CONTAINER),1)
@@ -70,6 +70,7 @@ web-build: ## Build ignored Vite assets before Go embedding or tests.
 ##@ Development
 .PHONY: dev urls status logs stop
 dev: setup web-build ## Start Air, Vite HMR and mock OIDC; wait for real HTTPS/proxy readiness.
+	@rm -f "$(WORKTREE_ROOT)/.run/ports.env"
 	@$(_COMPOSE) up -d
 	@bash "$(WORKTREE_ROOT)/scripts/worktree-env.sh" --assign
 	@bash "$(WORKTREE_ROOT)/scripts/dev-ready.sh"
@@ -90,7 +91,7 @@ stop: ## Stop services while preserving dependencies and data.
 
 ##@ Quality
 .PHONY: fmt lint generate check-generated _check-format test test-go test-web test-race _vet
-.PHONY: test-destroy-guard test-lifecycle test-image-smoke check check-ci
+.PHONY: test-destroy-guard test-lifecycle test-image-smoke test-e2e check check-ci
 fmt: ## Apply formatting and safe lint fixes inside the development image.
 lint: ## Run Go and frontend lint inside the development image.
 generate: ## Explicitly regenerate OpenAPI and sqlc outputs after contract changes.
@@ -111,6 +112,9 @@ test-lifecycle: ## Exercise inner Make, env ownership and TLS regressions.
 test-image-smoke: ## Smoke-test the production image on loopback with a read-only root.
 	@bash "$(WORKTREE_ROOT)/scripts/test-image-smoke.sh"
 
+test-e2e: build ## Run browser E2E journeys against the production build in a disposable trusted HTTPS container.
+	@bash "$(WORKTREE_ROOT)/scripts/test-e2e.sh"
+
 check: prepare ## Run inner quality checks and host-only safety regressions.
 	@$(_RUN_DEV) check
 	@cd "$(WORKTREE_ROOT)" && pre-commit run --all-files --show-diff-on-failure
@@ -123,6 +127,7 @@ check: prepare ## Run inner quality checks and host-only safety regressions.
 check-ci: check ## Reproduce every CI check locally, including race tests and the production image smoke test.
 	@$(_RUN_DEV) test-race
 	@bash "$(WORKTREE_ROOT)/scripts/test-image-smoke.sh"
+	@bash "$(WORKTREE_ROOT)/scripts/test-e2e.sh"
 	@echo "All CI-equivalent checks passed."
 
 ##@ Build

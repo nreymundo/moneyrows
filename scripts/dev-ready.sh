@@ -46,17 +46,17 @@ check_oidc() {
   [[ "$compact" == *"\"issuer\":\"$oidc_url\""* && "$compact" == *"\"authorization_endpoint\":\"$oidc_url/authorize\""* ]]
 }
 
-check_proxy() {
-  local path
-  for path in /api/v1/categories /auth/login; do
-    fetch 501 "$app_url$path" "$tmp/proxy.txt" "${app_tls[@]}" || return 1
-    grep -q 'not implemented' "$tmp/proxy.txt" || return 1
-  done
+check_sign_in() {
+  local jar="$tmp/cookies.txt" out
+  rm -f "$jar"
+  out="$("${common_curl[@]}" -L -c "$jar" -b "$jar" "${app_tls[@]}" "${oidc_tls[@]}" -o /dev/null -w '%{url_effective} %{http_code}' "$app_url/auth/login?return_to=/entry" 2>/dev/null)" || return 1
+  [[ "$out" == "$app_url/entry 200" ]] || return 1
+  fetch 200 "$app_url/api/v1/session" "$tmp/session.json" -b "$jar" "${app_tls[@]}" && grep -q '"csrf_token":"' "$tmp/session.json"
 }
 
 for ((attempt = 1; attempt <= 90; attempt++)); do
-  if check_app && check_vite_client && check_backend && check_oidc && check_proxy; then
-    printf 'Ready: trusted app HTTPS, Vite HMR client, Air backend, matching OIDC discovery, and API/auth proxy.\n'
+  if check_app && check_vite_client && check_backend && check_oidc && check_sign_in; then
+    printf 'Ready: trusted app HTTPS, Vite HMR client, Air backend, matching OIDC discovery, synthetic sign-in and authenticated session API.\n'
     exit 0
   fi
   sleep 1
