@@ -6,9 +6,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/nreymundo/moneyrows/internal/database"
 	"github.com/nreymundo/moneyrows/internal/httpapi"
@@ -206,7 +208,24 @@ func TestProbesStatuses(t *testing.T) {
 	check(http.StatusServiceUnavailable, http.StatusOK, http.StatusServiceUnavailable) // before startup
 	probes.Reader.Store(db.Reader())
 	check(http.StatusOK, http.StatusOK, http.StatusOK) // serving
+	// Shutdown during the SQLite wait must still yield 503.
+	db.Reader().SetMaxOpenConns(1)
+	conn, err := db.Reader().Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { defer close(done); check(http.StatusOK, http.StatusOK, http.StatusServiceUnavailable) }()
+	for deadline := time.Now().Add(5 * time.Second); db.Reader().Stats().WaitCount == 0; runtime.Gosched() {
+		if time.Now().After(deadline) {
+			t.Fatal("readiness check never waited for a connection")
+		}
+	}
 	probes.Shutdown.Store(true)
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	<-done
 	check(http.StatusOK, http.StatusOK, http.StatusServiceUnavailable) // draining
 	probes.Shutdown.Store(false)
 	if err := db.Close(); err != nil {

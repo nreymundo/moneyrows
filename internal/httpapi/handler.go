@@ -172,7 +172,8 @@ func (p *Probes) ready(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
 	var one int
-	status(w, db.QueryRowContext(ctx, "SELECT 1").Scan(&one) == nil)
+	// Recheck Shutdown after the query: shutdown may begin while the query waits for a connection.
+	status(w, db.QueryRowContext(ctx, "SELECT 1").Scan(&one) == nil && !p.Shutdown.Load())
 }
 
 // status writes 503 when ok is false, leaving the default empty 200 otherwise.
