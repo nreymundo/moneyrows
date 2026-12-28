@@ -1,4 +1,3 @@
-// Command dev-database initializes or resets marker-owned development storage.
 package main
 
 import (
@@ -26,7 +25,6 @@ func run(ctx context.Context, dataDir, worktreeID, worktreeRoot, command string)
 	if (command != "init" && command != "reset") || worktreeID == "" || worktreeRoot == "" {
 		return errors.New("expected init or reset with worktree identity")
 	}
-	// Markers must be regular files, never symlinks, matching this worktree.
 	if info, err := os.Lstat(dataDir); err != nil || !info.IsDir() {
 		return errors.New("invalid storage markers")
 	}
@@ -51,7 +49,6 @@ func run(ctx context.Context, dataDir, worktreeID, worktreeRoot, command string)
 		if errors.Is(err, database.ErrNotFound) {
 			db, err = database.Init(ctx, path)
 		} else if errors.Is(err, database.ErrLockContended) {
-			// Initialized storage held by a live lock holder is left in use.
 			if info, e := os.Lstat(path); e == nil && info.Mode().IsRegular() && info.Size() > 0 {
 				return nil
 			}

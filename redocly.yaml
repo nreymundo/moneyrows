@@ -1,7 +1,2 @@
-# Redocly CLI lint rules for the OpenAPI contract. The contract source
-# (api/openapi.yaml) and any rule adjustments are owned by the API contract
-# slice (#11); until it lands, these rules are exercised against the synthetic
-# fixtures in scripts/test-generation.sh. scripts/check-generated.sh lints the
-# contract with this configuration whenever api/openapi.yaml exists.
 extends:
   - recommended

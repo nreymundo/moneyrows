@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# Canonical per-checkout identity and Docker-assigned development addresses.
-# Source this file for shell variables, or execute it with --make, --write-env,
-# --assign, or --urls. No host Go, Node.js, or pnpm installation is required.
 
 set -euo pipefail
 
@@ -40,8 +37,7 @@ _wt_compose() {
 }
 
 _wt_load_saved_assignments() {
-  local file="$WORKTREE_ROOT/.run/ports.env"
-  local key value
+  local file="$WORKTREE_ROOT/.run/ports.env" key value
   [[ -f "$file" ]] || return 0
   while IFS='=' read -r key value; do
     case "$key" in
@@ -55,15 +51,10 @@ _wt_load_saved_assignments() {
 }
 
 _wt_env_content() {
-  printf '%s\n' \
-    "COMPOSE_PROJECT_NAME=$COMPOSE_PROJECT_NAME" \
-    "WORKTREE_ROOT=$WORKTREE_ROOT" \
-    "WORKTREE_ID=$WORKTREE_ID" \
-    "APP_HOST=$APP_HOST" \
-    "OIDC_HOST=$OIDC_HOST" \
-    "DEV_UID=$DEV_UID" \
-    "DEV_GID=$DEV_GID" \
-    "PNPM_STORE_VOLUME=$PNPM_STORE_VOLUME"
+  local var
+  for var in COMPOSE_PROJECT_NAME WORKTREE_ROOT WORKTREE_ID APP_HOST OIDC_HOST DEV_UID DEV_GID PNPM_STORE_VOLUME; do
+    printf '%s=%s\n' "$var" "${!var}"
+  done
 }
 
 _wt_env_owned() {
@@ -72,26 +63,30 @@ _wt_env_owned() {
   cmp -s "$file" <(_wt_env_content)
 }
 
+_wt_atomic_write() {
+  local prefix="$1" target="$2" tmp
+  shift 2
+  tmp="$(mktemp "$WORKTREE_ROOT/.run/$prefix.tmp.XXXXXX")"
+  trap 'rm -f -- "$tmp"' RETURN
+  "$@" > "$tmp"
+  mv -f -- "$tmp" "$target"
+  trap - RETURN
+}
+
 _wt_write_env() {
-  local tmp file="$WORKTREE_ROOT/.env"
+  local file="$WORKTREE_ROOT/.env"
   _wt_validate_identity
   [[ ! -L "$WORKTREE_ROOT/.run" ]] || _wt_error "refusing symlinked .run directory"
   if [[ -e "$file" || -L "$file" ]]; then
     _wt_env_owned || _wt_error "refusing to overwrite non-owned $file"
   fi
   mkdir -p "$WORKTREE_ROOT/.run"
-  tmp="$(mktemp "$WORKTREE_ROOT/.run/env.tmp.XXXXXX")"
-  trap 'rm -f -- "$tmp"' RETURN
-  _wt_env_content > "$tmp"
-  mv -f -- "$tmp" "$file"
-  trap - RETURN
+  _wt_atomic_write env "$file" _wt_env_content
   printf 'Wrote %s\n' "$file"
 }
 
 _wt_port_for() {
-  local service="$1"
-  local container_port="$2"
-  local output
+  local service="$1" container_port="$2" output
   if ! output="$(_wt_compose port "$service" "$container_port" 2>/dev/null | tr -d '\r' | head -n 1)"; then
     _wt_error "could not read the Docker port assignment for $service/$container_port; run make dev"
   fi
@@ -102,7 +97,6 @@ _wt_port_for() {
 }
 
 _wt_assign() {
-  local tmp
   _wt_validate_identity
   [[ ! -L "$WORKTREE_ROOT/.run" ]] || _wt_error "refusing symlinked .run directory"
   APP_PORT="$(_wt_port_for dev 5173)"
@@ -112,21 +106,13 @@ _wt_assign() {
     _wt_error "Docker returned duplicate development port assignments"
   fi
   mkdir -p "$WORKTREE_ROOT/.run"
-  tmp="$(mktemp "$WORKTREE_ROOT/.run/ports.env.tmp.XXXXXX")"
-  trap 'rm -f -- "$tmp"' RETURN
-  printf '%s\n' \
-    "APP_PORT=$APP_PORT" \
-    "GO_PORT=$GO_PORT" \
-    "OIDC_PORT=$OIDC_PORT" > "$tmp"
-  mv -f -- "$tmp" "$WORKTREE_ROOT/.run/ports.env"
-  trap - RETURN
+  _wt_atomic_write ports.env "$WORKTREE_ROOT/.run/ports.env" printf '%s\n' \
+    "APP_PORT=$APP_PORT" "GO_PORT=$GO_PORT" "OIDC_PORT=$OIDC_PORT"
   printf 'Assigned app=%s backend=%s oidc=%s\n' "$APP_PORT" "$GO_PORT" "$OIDC_PORT"
 }
 
 _wt_urls() {
   _wt_validate_identity
-  # Refresh assignments whenever services are running: recreate can assign
-  # different host ports even though an older ports.env is still present.
   if _wt_compose ps -q 2>/dev/null | grep -q .; then
     _wt_assign >/dev/null
   elif [[ ! -f "$WORKTREE_ROOT/.run/ports.env" ]]; then
@@ -143,14 +129,10 @@ _wt_urls() {
 }
 
 _wt_make_assignments() {
-  printf 'override WORKTREE_ROOT := %s\n' "$WORKTREE_ROOT"
-  printf 'override WORKTREE_ID := %s\n' "$WORKTREE_ID"
-  printf 'override COMPOSE_PROJECT_NAME := %s\n' "$COMPOSE_PROJECT_NAME"
-  printf 'override APP_HOST := %s\n' "$APP_HOST"
-  printf 'override OIDC_HOST := %s\n' "$OIDC_HOST"
-  printf 'override DEV_UID := %s\n' "$DEV_UID"
-  printf 'override DEV_GID := %s\n' "$DEV_GID"
-  printf 'override PNPM_STORE_VOLUME := %s\n' "$PNPM_STORE_VOLUME"
+  local var
+  for var in WORKTREE_ROOT WORKTREE_ID COMPOSE_PROJECT_NAME APP_HOST OIDC_HOST DEV_UID DEV_GID PNPM_STORE_VOLUME; do
+    printf 'override %s := %s\n' "$var" "${!var}"
+  done
 }
 
 _wt_make() {
@@ -159,15 +141,10 @@ _wt_make() {
 }
 
 _wt_write_make() {
-  local tmp
   _wt_validate_identity
   [[ ! -L "$WORKTREE_ROOT/.run" ]] || _wt_error "refusing symlinked .run directory"
   mkdir -p "$WORKTREE_ROOT/.run"
-  tmp="$(mktemp "$WORKTREE_ROOT/.run/identity.mk.tmp.XXXXXX")"
-  trap 'rm -f -- "$tmp"' RETURN
-  _wt_make_assignments > "$tmp"
-  mv -f -- "$tmp" "$WORKTREE_ROOT/.run/identity.mk"
-  trap - RETURN
+  _wt_atomic_write identity.mk "$WORKTREE_ROOT/.run/identity.mk" _wt_make_assignments
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then

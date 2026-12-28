@@ -1,4 +1,1 @@
-# Generated API types are committed but never hand-edited; formatting and
-# style checks exempt them while tsc still type-checks them (see
-# .gitattributes and scripts/generated-paths.conf).
 src/api/generated

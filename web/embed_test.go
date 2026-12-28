@@ -27,12 +27,9 @@ func TestDistContainsBuiltShellAssets(t *testing.T) {
 		if readErr != nil {
 			return readErr
 		}
-		switch {
-		case strings.HasSuffix(path, ".js"):
-			jsFound = len(data) > 0 && !strings.Contains(string(data), "<!doctype html>")
-		case strings.HasSuffix(path, ".css"):
-			cssFound = len(data) > 0 && !strings.Contains(string(data), "<!doctype html>")
-		}
+		real := len(data) > 0 && !strings.Contains(string(data), "<!doctype html>")
+		jsFound = jsFound || strings.HasSuffix(path, ".js") && real
+		cssFound = cssFound || strings.HasSuffix(path, ".css") && real
 		return nil
 	})
 	if err != nil {

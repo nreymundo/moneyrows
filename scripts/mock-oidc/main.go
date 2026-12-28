@@ -1,10 +1,7 @@
-// Command mock-oidc runs a lightweight local OIDC provider for development.
-// It auto-approves a synthetic identity, supports logout and failure scenarios,
-// and exercises real OIDC discovery, authorization code flow with PKCE, token
-// exchange and userinfo. It is never included in the production image.
 package main
 
 import (
+	"cmp"
 	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
@@ -36,7 +33,6 @@ type provider struct {
 }
 
 type authRequest struct {
-	clientID            string
 	redirectURI         string
 	codeChallenge       string
 	codeChallengeMethod string
@@ -46,9 +42,8 @@ type authRequest struct {
 }
 
 func main() {
-	addr := getenv("MOCK_OIDC_ADDR", ":9099")
-	certFile := os.Getenv("MOCK_OIDC_TLS_CERT")
-	keyFile := os.Getenv("MOCK_OIDC_TLS_KEY")
+	addr := cmp.Or(os.Getenv("MOCK_OIDC_ADDR"), ":9099")
+	certFile, keyFile := os.Getenv("MOCK_OIDC_TLS_CERT"), os.Getenv("MOCK_OIDC_TLS_KEY")
 	if (certFile == "") != (keyFile == "") {
 		slog.Error("both MOCK_OIDC_TLS_CERT and MOCK_OIDC_TLS_KEY are required for HTTPS")
 		os.Exit(1)
@@ -60,10 +55,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	p := &provider{
-		key:       key,
-		authCodes: make(map[string]authRequest),
-	}
+	p := &provider{key: key, authCodes: map[string]authRequest{}}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /.well-known/openid-configuration", p.handleDiscovery)
@@ -124,7 +116,6 @@ func (p *provider) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 	code := randomString(32)
 	p.mu.Lock()
 	p.authCodes[code] = authRequest{
-		clientID:            q.Get("client_id"),
 		redirectURI:         redirectURI,
 		codeChallenge:       q.Get("code_challenge"),
 		codeChallengeMethod: q.Get("code_challenge_method"),
@@ -134,7 +125,6 @@ func (p *provider) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 	}
 	p.mu.Unlock()
 
-	// Auto-approve: redirect immediately with the authorization code.
 	separator := "?"
 	if strings.Contains(redirectURI, "?") {
 		separator = "&"
@@ -176,7 +166,6 @@ func (p *provider) handleToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Verify PKCE if a challenge was provided.
 	if req.codeChallenge != "" {
 		verifier := r.Form.Get("code_verifier")
 		if !verifyPKCE(req.codeChallenge, req.codeChallengeMethod, verifier) {
@@ -219,18 +208,8 @@ func (p *provider) handleUserinfo(w http.ResponseWriter, r *http.Request) {
 func (p *provider) handleJWKS(w http.ResponseWriter, r *http.Request) {
 	n := base64.RawURLEncoding.EncodeToString(p.key.N.Bytes())
 	e := base64.RawURLEncoding.EncodeToString(big.NewInt(int64(p.key.E)).Bytes())
-	writeJSON(w, map[string]any{
-		"keys": []map[string]string{
-			{
-				"kty": "RSA",
-				"use": "sig",
-				"kid": "mock-key-1",
-				"alg": "RS256",
-				"n":   n,
-				"e":   e,
-			},
-		},
-	})
+	key := map[string]string{"kty": "RSA", "use": "sig", "kid": "mock-key-1", "alg": "RS256", "n": n, "e": e}
+	writeJSON(w, map[string]any{"keys": []map[string]string{key}})
 }
 
 func (p *provider) handleLogout(w http.ResponseWriter, r *http.Request) {
@@ -251,8 +230,6 @@ func (p *provider) handleFailNext(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprint(w, "next token request will fail")
 }
 
-// requestIssuer derives discovery and token issuers from the actual request
-// origin, including Docker's dynamically assigned host port.
 func requestIssuer(r *http.Request) string {
 	scheme := "http"
 	if r.TLS != nil {
@@ -261,7 +238,6 @@ func requestIssuer(r *http.Request) string {
 	return scheme + "://" + r.Host
 }
 
-// signIDToken creates a signed RS256 JWT ID token.
 func (p *provider) signIDToken(issuer, nonce string, now time.Time) (string, error) {
 	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256","typ":"JWT","kid":"mock-key-1"}`))
 	claims := map[string]any{
@@ -296,7 +272,6 @@ func verifyPKCE(challenge, method, verifier string) bool {
 	if method == "plain" {
 		return challenge == verifier
 	}
-	// S256
 	digest := sha256.Sum256([]byte(verifier))
 	computed := base64.RawURLEncoding.EncodeToString(digest[:])
 	return challenge == computed
@@ -324,11 +299,4 @@ func randomString(n int) string {
 	b := make([]byte, n)
 	rand.Read(b)
 	return base64.RawURLEncoding.EncodeToString(b)
-}
-
-func getenv(key, fallback string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
-	}
-	return fallback
 }

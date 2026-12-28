@@ -1,5 +1,3 @@
-// Package database owns SQLite connections, the exclusive storage lock and the
-// embedded migration history for Moneyrows.
 package database
 
 import (
@@ -168,7 +166,6 @@ func IsBusy(err error) bool {
 func (db *DB) Writer() *sql.DB { return db.writer }
 func (db *DB) Reader() *sql.DB { return db.reader }
 
-// Close retains the lock while any physical connection remains outstanding.
 func (db *DB) Close() error {
 	err := errors.Join(db.writer.Close(), db.reader.Close())
 	if open := db.writer.Stats().OpenConnections + db.reader.Stats().OpenConnections; open > 0 {

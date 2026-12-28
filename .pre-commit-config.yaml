@@ -1,0 +1,11 @@
+repos:
+  - repo: local
+    hooks:
+      - id: comment-lint
+        name: comment-lint
+        entry: python scripts/comment-lint.py
+        language: python
+        types: [text]
+        additional_dependencies:
+          - tree-sitter==0.25.2
+          - tree-sitter-language-pack==0.13.0

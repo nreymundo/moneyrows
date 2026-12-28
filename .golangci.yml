@@ -1,11 +1,3 @@
-# golangci-lint configuration (#15): the standard default set (errcheck,
-# govet, ineffassign, staticcheck, unused) with the recommended correctness
-# presets and no arbitrary complexity or length limits. Generated sources
-# stay compiled and vetted but are exempt from style linting: the pinned
-# generators (sqlc, oapi-codegen) mark every output file with a
-# "Code generated ... DO NOT EDIT." header, which exclusions.generated: strict
-# detects without blanket directory suppressions (see .gitattributes and
-# scripts/generated-paths.conf).
 version: "2"
 linters:
   default: standard

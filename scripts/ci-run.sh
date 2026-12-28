@@ -1,11 +1,4 @@
 #!/usr/bin/env bash
-# Run inner Make targets in the pinned development image with the same injected
-# identity Compose uses locally, but with synthetic CI values. The workflow uses
-# this so CI executes the exact commands contributors run through `make` on the
-# host. When CI_CACHE_DIR is set, persistent Go and pnpm caches from the runner
-# are mounted into the container.
-#
-# Usage: ci-run.sh <image> <make-target>...
 
 set -euo pipefail
 
