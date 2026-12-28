@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"log"
 	"log/slog"
 	"net"
 	"net/http"
@@ -15,18 +16,28 @@ import (
 
 	"github.com/nreymundo/moneyrows/internal/auth"
 	"github.com/nreymundo/moneyrows/internal/database"
+	"github.com/nreymundo/moneyrows/internal/diagnostics"
 	"github.com/nreymundo/moneyrows/internal/httpapi"
 	"github.com/nreymundo/moneyrows/web"
 )
 
 const (
 	shutdownTimeout   = 30 * time.Second
+	rollbackTimeout   = 5 * time.Second
 	readHeaderTimeout = 5 * time.Second
 )
 
+var version = "unknown"
+
 func main() {
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	level, levelErr := logLevel()
+	logger := diagnostics.NewLogger(os.Stdout, level, version)
 	slog.SetDefault(logger)
+	log.SetOutput(diagnostics.SanitizingWriter(logger))
+	if levelErr != nil {
+		logger.Error("moneyrows failed", "code", "invalid_config", "message", levelErr.Error())
+		os.Exit(1)
+	}
 
 	dbPath := cmp.Or(os.Getenv("MONEYROWS_DATABASE_PATH"), "/data/moneyrows.db")
 	command := "serve"
@@ -49,10 +60,15 @@ func main() {
 			logger.Error("moneyrows failed", "code", "startup_failed", "message", configErr.Error())
 			os.Exit(1)
 		}
-		var probesListener net.Listener
+		var probesListener, appListener net.Listener
 		probesListener, err = net.Listen("tcp", cmp.Or(os.Getenv("MONEYROWS_PROBES_ADDR"), ":9090"))
 		if err == nil {
-			err = run(ctx, dbPath, cmp.Or(os.Getenv("MONEYROWS_ADDR"), ":8080"), probesListener, authConfig, nil)
+			appListener, err = net.Listen("tcp", cmp.Or(os.Getenv("MONEYROWS_ADDR"), ":8080"))
+		}
+		if err == nil {
+			metrics := diagnostics.NewMetrics()
+			metrics.SetVersion(version)
+			err = run(ctx, dbPath, appListener, probesListener, authConfig, metrics, nil)
 		}
 	default:
 		logger.Error("moneyrows failed", "code", "invalid_command", "message", "use the init or serve command")
@@ -61,6 +77,21 @@ func main() {
 	if err != nil {
 		logFailure(logger, err)
 		os.Exit(1)
+	}
+}
+
+func logLevel() (slog.Level, error) {
+	switch strings.ToUpper(os.Getenv("MONEYROWS_LOG_LEVEL")) {
+	case "", "INFO":
+		return slog.LevelInfo, nil
+	case "DEBUG":
+		return slog.LevelDebug, nil
+	case "WARN":
+		return slog.LevelWarn, nil
+	case "ERROR":
+		return slog.LevelError, nil
+	default:
+		return slog.LevelInfo, errors.New("MONEYROWS_LOG_LEVEL must be one of DEBUG, INFO, WARN or ERROR")
 	}
 }
 
@@ -73,11 +104,15 @@ func loadAuthConfig() (auth.Config, error) {
 	return config, config.Validate()
 }
 
-func run(ctx context.Context, dbPath, addr string, probesListener net.Listener, authConfig auth.Config, ready chan<- struct{}) (err error) {
+func run(ctx context.Context, dbPath string, appListener, probesListener net.Listener, authConfig auth.Config, metrics *diagnostics.Metrics, ready chan<- struct{}) (err error) {
 	defer probesListener.Close()
+	defer appListener.Close()
 
-	probes := &httpapi.Probes{}
-	probesServer := &http.Server{Handler: probes.Handler(), ReadHeaderTimeout: readHeaderTimeout}
+	probes := &httpapi.Probes{Metrics: metrics}
+	probesServer := &http.Server{
+		Handler:           probes.Handler(),
+		ReadHeaderTimeout: readHeaderTimeout,
+	}
 	defer probesServer.Close()
 	errCh := make(chan error, 2)
 	go func() { errCh <- probesServer.Serve(probesListener) }()
@@ -87,23 +122,24 @@ func run(ctx context.Context, dbPath, addr string, probesListener net.Listener, 
 		return err
 	}
 	defer func() { err = errors.Join(err, db.Close()) }()
-
-	appListener, err := net.Listen("tcp", addr)
-	if err != nil {
-		return err
-	}
-	defer appListener.Close()
+	metrics.RegisterPools(db.Writer(), db.Reader())
 
 	probes.Reader.Store(db.Reader())
 	if ready != nil {
 		close(ready)
 	}
 
-	authenticator := auth.NewAuthenticator(authConfig, db.Writer(), time.Now)
+	authenticator := auth.NewAuthenticator(authConfig, db.Writer(), time.Now, metrics)
 	cleanup := time.NewTicker(time.Hour)
 	defer cleanup.Stop()
 
-	appServer := &http.Server{Handler: httpapi.NewHandler(web.Dist, authenticator), ReadHeaderTimeout: readHeaderTimeout}
+	requestCtx, cancelRequests := context.WithCancel(context.Background())
+	defer cancelRequests()
+	appServer := &http.Server{
+		Handler:           metrics.Instrument(slog.Default(), httpapi.NewHandler(web.Dist, authenticator)),
+		ReadHeaderTimeout: readHeaderTimeout,
+		BaseContext:       func(net.Listener) context.Context { return requestCtx },
+	}
 	go func() { errCh <- appServer.Serve(appListener) }()
 	slog.Info("serving")
 
@@ -118,7 +154,7 @@ func run(ctx context.Context, dbPath, addr string, probesListener net.Listener, 
 			}
 		case <-cleanup.C:
 			if err := authenticator.CleanupExpired(ctx); err != nil && !errors.Is(err, context.Canceled) {
-				slog.Error("periodic cleanup failed")
+				slog.Error("periodic cleanup failed", "code", "cleanup_failed")
 			}
 			continue
 		case <-ctx.Done():
@@ -128,9 +164,10 @@ func run(ctx context.Context, dbPath, addr string, probesListener net.Listener, 
 	probes.Shutdown.Store(true)
 	slog.Info("shutdown")
 
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
-	defer cancel()
-	failed = errors.Join(failed, appServer.Shutdown(shutdownCtx), probesServer.Shutdown(shutdownCtx), appServer.Close(), probesServer.Close())
+	graceCtx, graceCancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer graceCancel()
+	failed = errors.Join(failed, shutdown(appServer, probesServer, cancelRequests, graceCtx))
+
 	for range 2 - served {
 		if err := <-errCh; !errors.Is(err, http.ErrServerClosed) {
 			failed = errors.Join(failed, err)
@@ -139,9 +176,23 @@ func run(ctx context.Context, dbPath, addr string, probesListener net.Listener, 
 	return failed
 }
 
+func shutdown(appServer, probesServer *http.Server, cancelRequests context.CancelFunc, graceCtx context.Context) error {
+	err := errors.Join(appServer.Shutdown(graceCtx), probesServer.Shutdown(graceCtx))
+	cancelRequests()
+	if err == nil {
+		return nil
+	}
+	rollbackCtx, rollbackCancel := context.WithTimeout(context.Background(), rollbackTimeout)
+	defer rollbackCancel()
+	err = errors.Join(err, appServer.Shutdown(rollbackCtx), probesServer.Shutdown(rollbackCtx))
+	return errors.Join(err, appServer.Close(), probesServer.Close())
+}
+
 func logFailure(logger *slog.Logger, err error) {
 	code, message := "startup_failed", "check Moneyrows configuration and storage, then retry"
 	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		code, message = "shutdown_incomplete", "requests did not finish during shutdown; verify storage state before restarting"
 	case errors.Is(err, database.ErrNotFound):
 		code, message = "database_missing", "run moneyrows init with operator-provisioned writable storage before serving"
 	case errors.Is(err, database.ErrExists):

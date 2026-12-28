@@ -10,11 +10,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/nreymundo/moneyrows/internal/auth"
 	"github.com/nreymundo/moneyrows/internal/database"
+	"github.com/nreymundo/moneyrows/internal/diagnostics"
 	"github.com/nreymundo/moneyrows/internal/httpapi"
 )
 
@@ -29,7 +31,15 @@ func TestIntegration(t *testing.T) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	must(err)
 	p := &provider{key: key, authCodes: map[string]authRequest{}}
-	srv := httptest.NewServer(newMux(p))
+	var providerDown atomic.Bool
+	mux := newMux(p)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if providerDown.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	}))
 	t.Cleanup(srv.Close)
 	dbPath := t.TempDir() + "/moneyrows.db"
 	db, err := database.Init(t.Context(), dbPath)
@@ -43,7 +53,8 @@ func TestIntegration(t *testing.T) {
 	}
 	now := time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC)
 	clock := func() time.Time { return now }
-	a := auth.NewAuthenticator(config, db.Writer(), clock)
+	metrics := diagnostics.NewMetrics()
+	a := auth.NewAuthenticator(config, db.Writer(), clock, metrics)
 	handler := httpapi.NewHandler(nil, a)
 	request := func(method, path string, cookie *http.Cookie, headers http.Header, want int) *httptest.ResponseRecorder {
 		t.Helper()
@@ -60,7 +71,8 @@ func TestIntegration(t *testing.T) {
 	}
 	login := func(returnTo, bad string) (string, *http.Cookie) {
 		t.Helper()
-		rec := request(http.MethodGet, "/auth/login?return_to="+returnTo, nil, nil, http.StatusFound)
+		forwarded := http.Header{"X-Forwarded-Host": {"evil.example"}, "X-Forwarded-Proto": {"http"}}
+		rec := request(http.MethodGet, "/auth/login?return_to="+returnTo, nil, forwarded, http.StatusFound)
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, rec.Header().Get("Location"), nil)
 		query := req.URL.Query()
 		require(query.Get("state") != "" && query.Get("nonce") != "" && query.Get("code_challenge") != "" && query.Get("code_challenge_method") == "S256" && query.Get("redirect_uri") == canonical+"/auth/callback", "bad authorize request: %v", query)
@@ -138,7 +150,7 @@ func TestIntegration(t *testing.T) {
 	csrfA := csrf(sessionA)
 	request(http.MethodPost, "/api/v1/logout", sessionA, http.Header{"X-Csrf-Token": {csrfA}}, http.StatusBadRequest)
 	request(http.MethodPost, "/api/v1/logout", sessionA, http.Header{"Origin": {canonical}}, http.StatusBadRequest)
-	request(http.MethodPost, "/api/v1/logout", sessionA, http.Header{"Origin": {"https://evil.example"}, "X-Csrf-Token": {csrfA}}, http.StatusForbidden)
+	request(http.MethodPost, "/api/v1/logout", sessionA, http.Header{"Origin": {"https://evil.example"}, "X-Csrf-Token": {csrfA}, "X-Forwarded-Host": {"evil.example"}, "X-Forwarded-Proto": {"https"}}, http.StatusForbidden)
 	request(http.MethodPost, "/api/v1/logout", sessionA, http.Header{"Origin": {canonical}, "X-Csrf-Token": {csrf(sessionB)}}, http.StatusForbidden)
 	request(http.MethodPost, "/api/v1/logout", sessionA, http.Header{"Origin": {canonical}, "X-Csrf-Token": {csrfA}, "Authorization": {"Bearer token"}}, http.StatusUnauthorized)
 	request(http.MethodPost, "/api/v1/logout", nil, http.Header{"Authorization": {"Bearer token"}}, http.StatusUnauthorized)
@@ -157,12 +169,17 @@ func TestIntegration(t *testing.T) {
 	now = base.Add(35 * time.Minute)
 	request(http.MethodGet, "/api/v1/session", sessionB, nil, http.StatusOK)
 	require(scalar("SELECT last_activity_at FROM browser_sessions") == base.Add(15*time.Minute).UnixMilli(), "passive request updated activity")
+	providerDown.Store(true)
+	request(http.MethodGet, "/api/v1/session", sessionB, nil, http.StatusOK)
+	loginRec := request(http.MethodGet, "/auth/login?return_to=%2Fentry", nil, nil, http.StatusFound)
+	require(strings.HasPrefix(loginRec.Header().Get("Location"), "/sign-in-failed"), "outage login did not fail safely to manual retry: %s", loginRec.Header().Get("Location"))
 	must(db.Close())
 	db, err = database.Open(t.Context(), dbPath)
 	must(err)
-	a = auth.NewAuthenticator(config, db.Writer(), clock)
+	a = auth.NewAuthenticator(config, db.Writer(), clock, metrics)
 	handler = httpapi.NewHandler(nil, a)
 	request(http.MethodGet, "/api/v1/session", sessionB, nil, http.StatusOK)
+	providerDown.Store(false)
 	now = base.Add(15*time.Minute + 7*24*time.Hour)
 	request(http.MethodGet, "/api/v1/session", sessionB, nil, http.StatusUnauthorized)
 	callback, binding = login("/", "")
@@ -176,4 +193,13 @@ func TestIntegration(t *testing.T) {
 	request(http.MethodGet, "/api/v1/session", sessionC, nil, http.StatusUnauthorized)
 	must(a.CleanupExpired(t.Context()))
 	require(scalar("SELECT count(*) FROM login_attempts") == 0 && scalar("SELECT count(*) FROM browser_sessions") == 0, "expired rows survived cleanup")
+	metricsRec := httptest.NewRecorder()
+	metrics.Handler().ServeHTTP(metricsRec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	body := metricsRec.Body.String()
+	require(strings.Contains(body, `operation="get_session"`), "sqlite operation metrics missing")
+	require(strings.Contains(body, `reason="unauthorized"`), "auth rejection metrics missing")
+	require(strings.Contains(body, "moneyrows_auth_sign_in_failures_total") && !strings.Contains(body, "moneyrows_auth_sign_in_failures_total 0"), "sign-in failure counter not incremented")
+	for _, secret := range []string{sessionB.Value, sessionC.Value, csrfA, syntheticSubject} {
+		require(!strings.Contains(body, secret), "sensitive value leaked into metrics")
+	}
 }

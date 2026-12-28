@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"errors"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -18,6 +19,7 @@ import (
 	"golang.org/x/oauth2"
 
 	sqlcdb "github.com/nreymundo/moneyrows/internal/auth/internal/db"
+	"github.com/nreymundo/moneyrows/internal/diagnostics"
 )
 
 const (
@@ -66,12 +68,13 @@ type Authenticator struct {
 	Config
 	queries *sqlcdb.Queries
 	now     func() time.Time
+	metrics *diagnostics.Metrics
 }
 
-func NewAuthenticator(config Config, writer *sql.DB, now func() time.Time) *Authenticator {
+func NewAuthenticator(config Config, writer *sql.DB, now func() time.Time, metrics *diagnostics.Metrics) *Authenticator {
 	origin := strings.TrimSuffix(strings.ToLower(config.PublicURL), "/")
 	config.PublicURL = strings.TrimSuffix(origin, ":443")
-	return &Authenticator{Config: config, queries: sqlcdb.New(writer), now: now}
+	return &Authenticator{Config: config, queries: sqlcdb.New(writer), now: now, metrics: metrics}
 }
 
 func hashToken(token string) string {
@@ -90,7 +93,12 @@ func (a *Authenticator) HandleAuth(w http.ResponseWriter, r *http.Request) {
 		returnTo = "/entry"
 	}
 	var location string
+	reason := "signin_failed"
 	defer func() {
+		if location == "" {
+			a.metrics.ObserveSignInFailure()
+			slog.Warn("sign-in failed", "code", reason)
+		}
 		http.Redirect(w, r, cmp.Or(location, "/sign-in-failed?return_to="+url.QueryEscape(returnTo)), http.StatusFound)
 	}()
 	ctx, cancel := context.WithTimeout(r.Context(), oidcHTTPTimeout)
@@ -102,20 +110,26 @@ func (a *Authenticator) HandleAuth(w http.ResponseWriter, r *http.Request) {
 		query, err := url.ParseQuery(r.URL.RawQuery)
 		states, binding := query["state"], r.CookiesNamed(OIDCCookieName)
 		if err != nil || len(states) != 1 || states[0] == "" || len(binding) != 1 || binding[0].Value == "" {
+			reason = "signin_request_invalid"
 			return
 		}
 		setCookie(w, OIDCCookieName, "", -1)
+		start := time.Now()
 		attempt, err = a.queries.ConsumeLoginAttempt(ctx, hashToken(states[0]), hashToken(binding[0].Value))
+		a.metrics.ObserveSQLOperation("consume_login_attempt", start, err)
 		if err != nil {
+			reason = "signin_attempt_invalid"
 			return
 		}
 		returnTo, code = attempt.ReturnTo, query.Get("code")
 		if len(query["code"]) != 1 || code == "" || query.Has("error") || now.UnixMilli() >= attempt.ExpiresAt {
+			reason = "signin_attempt_invalid"
 			return
 		}
 	}
 	provider, err := oidc.NewProvider(ctx, a.OIDCIssuer)
 	if err != nil {
+		reason = "signin_provider_unreachable"
 		return
 	}
 	config := &oauth2.Config{
@@ -125,25 +139,38 @@ func (a *Authenticator) HandleAuth(w http.ResponseWriter, r *http.Request) {
 	}
 	if login {
 		state, nonce, verifier, binding := rand.Text(), rand.Text(), oauth2.GenerateVerifier(), rand.Text()
-		if err := a.queries.CreateLoginAttempt(ctx, hashToken(state), hashToken(binding), nonce, verifier, returnTo, now.Add(loginAttemptTTL).UnixMilli()); err == nil {
+		start := time.Now()
+		createErr := a.queries.CreateLoginAttempt(ctx, hashToken(state), hashToken(binding), nonce, verifier, returnTo, now.Add(loginAttemptTTL).UnixMilli())
+		a.metrics.ObserveSQLOperation("create_login_attempt", start, createErr)
+		if createErr == nil {
 			setCookie(w, OIDCCookieName, binding, int(loginAttemptTTL.Seconds()))
 			location = config.AuthCodeURL(state, oidc.Nonce(nonce), oauth2.S256ChallengeOption(verifier))
+		} else {
+			reason = "signin_storage_failed"
 		}
 		return
 	}
 	token, err := config.Exchange(ctx, code, oauth2.VerifierOption(attempt.PkceVerifier))
 	if err != nil {
+		reason = "signin_token_rejected"
 		return
 	}
 	rawIDToken, _ := token.Extra("id_token").(string)
 	idToken, err := provider.Verifier(&oidc.Config{ClientID: a.OIDCClientID}).Verify(ctx, rawIDToken)
 	if err != nil || idToken.Nonce != attempt.Nonce || idToken.Subject == "" {
+		reason = "signin_token_rejected"
 		return
 	}
 	sessionID, csrfToken := rand.Text(), rand.Text()
-	if err := a.queries.CreateSession(ctx, hashToken(sessionID), idToken.Issuer, idToken.Subject, csrfToken, now.UnixMilli()); err == nil {
+	start := time.Now()
+	sessionErr := a.queries.CreateSession(ctx, hashToken(sessionID), idToken.Issuer, idToken.Subject, csrfToken, now.UnixMilli())
+	a.metrics.ObserveSQLOperation("create_session", start, sessionErr)
+	if sessionErr == nil {
 		setCookie(w, SessionCookieName, sessionID, int(sessionAbsTimeout.Seconds()))
 		location = returnTo
+		slog.Info("session created")
+	} else {
+		reason = "signin_storage_failed"
 	}
 }
 
@@ -154,17 +181,24 @@ func expiryCutoffs(now time.Time) (int64, int64) {
 func (a *Authenticator) session(ctx context.Context, r *http.Request) (string, string, error) {
 	cookies := r.CookiesNamed(SessionCookieName)
 	if len(r.Header.Values("Authorization")) != 0 || len(cookies) != 1 || cookies[0].Value == "" {
+		a.metrics.ObserveAuthRejected("unauthorized")
 		return "", "", ErrUnauthorized
 	}
 	idleCutoff, absoluteCutoff := expiryCutoffs(a.now())
 	idHash := hashToken(cookies[0].Value)
+	start := time.Now()
 	csrfToken, err := a.queries.GetSession(ctx, idHash, idleCutoff, absoluteCutoff)
+	a.metrics.ObserveSQLOperation("get_session", start, err)
+	if errors.Is(err, ErrUnauthorized) {
+		a.metrics.ObserveAuthRejected("unauthorized")
+	}
 	return idHash, csrfToken, err
 }
 
 func (a *Authenticator) Session(r *http.Request) (string, error) {
 	activity := r.Header.Values("X-Moneyrows-Activity")
 	if len(activity) > 0 && (len(activity) != 1 || activity[0] != "1") {
+		a.metrics.ObserveAuthRejected("malformed")
 		return "", ErrMalformedHeader
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), dbTimeout)
@@ -174,7 +208,10 @@ func (a *Authenticator) Session(r *http.Request) (string, error) {
 		return csrfToken, err
 	}
 	now := a.now()
-	return csrfToken, a.queries.UpdateSessionActivity(ctx, now.UnixMilli(), idHash, now.UnixMilli()-activityThrottle.Milliseconds())
+	start := time.Now()
+	err = a.queries.UpdateSessionActivity(ctx, now.UnixMilli(), idHash, now.UnixMilli()-activityThrottle.Milliseconds())
+	a.metrics.ObserveSQLOperation("update_session_activity", start, err)
+	return csrfToken, err
 }
 
 func (a *Authenticator) Logout(w http.ResponseWriter, r *http.Request) error {
@@ -186,14 +223,20 @@ func (a *Authenticator) Logout(w http.ResponseWriter, r *http.Request) error {
 	case err != nil:
 		return err
 	case len(origin) != 1 || len(header) != 1:
+		a.metrics.ObserveAuthRejected("malformed")
 		return ErrMalformedHeader
 	case origin[0] != a.PublicURL || header[0] != csrfToken:
+		a.metrics.ObserveAuthRejected("forbidden")
 		return ErrForbidden
 	}
-	if err := a.queries.DeleteSession(ctx, idHash); err != nil {
+	start := time.Now()
+	err = a.queries.DeleteSession(ctx, idHash)
+	a.metrics.ObserveSQLOperation("delete_session", start, err)
+	if err != nil {
 		return err
 	}
 	setCookie(w, SessionCookieName, "", -1)
+	slog.Info("session revoked")
 	return nil
 }
 
@@ -202,8 +245,14 @@ func (a *Authenticator) CleanupExpired(ctx context.Context) error {
 	defer cancel()
 	now := a.now()
 	idleCutoff, absoluteCutoff := expiryCutoffs(now)
-	if err := a.queries.DeleteExpiredLoginAttempts(ctx, now.UnixMilli()); err != nil {
+	start := time.Now()
+	err := a.queries.DeleteExpiredLoginAttempts(ctx, now.UnixMilli())
+	a.metrics.ObserveSQLOperation("delete_expired_login_attempts", start, err)
+	if err != nil {
 		return err
 	}
-	return a.queries.DeleteExpiredSessions(ctx, idleCutoff, absoluteCutoff)
+	start = time.Now()
+	err = a.queries.DeleteExpiredSessions(ctx, idleCutoff, absoluteCutoff)
+	a.metrics.ObserveSQLOperation("delete_expired_sessions", start, err)
+	return err
 }

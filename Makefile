@@ -138,7 +138,7 @@ web-build fmt lint generate check-generated _check-format test test-go test-web 
 	@$(_RUN_DEV) $@
 
 image: ## Build the production OCI image from the host.
-	@docker build --target production --tag "moneyrows:local-$(WORKTREE_ID)" "$(WORKTREE_ROOT)"
+	@docker build --target production --build-arg VERSION="$(shell git -C "$(WORKTREE_ROOT)" rev-parse --short HEAD 2>/dev/null || echo unknown)" --tag "moneyrows:local-$(WORKTREE_ID)" "$(WORKTREE_ROOT)"
 	@echo "Built moneyrows:local-$(WORKTREE_ID)"
 
 ##@ Cleanup
