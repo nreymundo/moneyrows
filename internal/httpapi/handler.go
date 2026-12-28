@@ -13,6 +13,11 @@ import (
 // Requests under these prefixes are never served by the SPA fallback.
 var reservedPrefixes = []string{"/api/", "/auth/"}
 
+// Health probe paths are served only on the private probes listener, never on
+// the main application listener. They are blocked here so the SPA fallback
+// cannot mask a misconfigured probes port.
+var healthPaths = []string{"/health", "/health/"}
+
 // Handler serves the embedded Vite build with SPA fallback and reserved path guards.
 type Handler struct {
 	dist fs.FS
@@ -41,6 +46,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	for _, prefix := range reservedPrefixes {
 		if strings.HasPrefix(path, prefix) {
 			http.Error(w, "not implemented", http.StatusNotImplemented)
+			return
+		}
+	}
+	for _, health := range healthPaths {
+		if path == health || strings.HasPrefix(path, health) {
+			http.NotFound(w, r)
 			return
 		}
 	}

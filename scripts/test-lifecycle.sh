@@ -443,6 +443,73 @@ else
   cat "$fixture/inner-guard/output" >&2
 fi
 
+# Direct inner setup and reset use the dev database helper without building
+# frontend assets or regenerating sources first.
+: > "$fixture/inner/go.log"
+: > "$fixture/inner/pnpm.log"
+set +e
+(
+  cd "$fixture/inner" && \
+    PATH="$fixture/inner/bin:$PATH" \
+    FAKE_DOCKER_LOG="$fixture/inner/docker.log" \
+    FAKE_PNPM_LOG="$fixture/inner/pnpm.log" \
+    FAKE_GO_LOG="$fixture/inner/go.log" \
+    MONEYROWS_IN_CONTAINER=1 \
+    WORKTREE_ROOT=/host/checkout \
+    WORKTREE_ID=abc123def456 \
+    COMPOSE_PROJECT_NAME=moneyrows-abc123def456 \
+    APP_HOST=moneyrows-abc123def456.localhost \
+    OIDC_HOST=moneyrows-abc123def456-oidc.localhost \
+    DEV_UID=1000 DEV_GID=1000 \
+    PNPM_STORE_VOLUME=moneyrows-pnpm-store \
+    PNPM_STORE_DIR=/pnpm/store/1000 \
+    make setup
+) >"$fixture/inner/setup-output" 2>&1
+status=$?
+set -e
+if [[ "$status" -eq 0 ]] && \
+   grep -q 'run ./scripts/dev-database init' "$fixture/inner/go.log" && \
+   ! grep -q 'build' "$fixture/inner/pnpm.log" && \
+   ! grep -q 'sqlc generate' "$fixture/inner/go.log"; then
+  pass 'inner setup initializes storage without web build or generation'
+else
+  fail 'inner setup did not initialize through the dev helper independently'
+  cat "$fixture/inner/setup-output" >&2
+  cat "$fixture/inner/go.log" >&2
+fi
+
+: > "$fixture/inner/go.log"
+: > "$fixture/inner/pnpm.log"
+set +e
+(
+  cd "$fixture/inner" && \
+    PATH="$fixture/inner/bin:$PATH" \
+    FAKE_DOCKER_LOG="$fixture/inner/docker.log" \
+    FAKE_PNPM_LOG="$fixture/inner/pnpm.log" \
+    FAKE_GO_LOG="$fixture/inner/go.log" \
+    MONEYROWS_IN_CONTAINER=1 \
+    WORKTREE_ROOT=/host/checkout \
+    WORKTREE_ID=abc123def456 \
+    COMPOSE_PROJECT_NAME=moneyrows-abc123def456 \
+    APP_HOST=moneyrows-abc123def456.localhost \
+    OIDC_HOST=moneyrows-abc123def456-oidc.localhost \
+    DEV_UID=1000 DEV_GID=1000 \
+    PNPM_STORE_VOLUME=moneyrows-pnpm-store \
+    PNPM_STORE_DIR=/pnpm/store/1000 \
+    make reset
+) >"$fixture/inner/reset-output" 2>&1
+status=$?
+set -e
+if [[ "$status" -eq 0 ]] && \
+   grep -q 'run ./scripts/dev-database reset' "$fixture/inner/go.log" && \
+   ! grep -q 'build' "$fixture/inner/pnpm.log"; then
+  pass 'inner reset uses the locked dev helper without a web build'
+else
+  fail 'inner reset did not use the dev helper independently'
+  cat "$fixture/inner/reset-output" >&2
+  cat "$fixture/inner/go.log" >&2
+fi
+
 if [[ "$failures" -ne 0 ]]; then
   printf '%s lifecycle regression(s) failed\n' "$failures" >&2
   exit 1

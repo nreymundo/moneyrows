@@ -77,6 +77,22 @@ setup: ## Install frozen dependencies and initialize isolated development storag
 web-build: setup ## Build ignored Vite assets before Go embedding or tests.
 	@$(_RUN_DEV) web-build
 
+##@ Database
+
+.PHONY: reset
+reset: setup ## Destroy and reinitialize this worktree's development database (dev-only, destructive).
+	@$(_RUN_DEV) reset
+
+##@ Generation
+
+.PHONY: generate
+generate: setup ## Regenerate committed sqlc sources.
+	@$(_RUN_DEV) generate
+
+.PHONY: sqlc-vet
+sqlc-vet: setup ## Validate SQL queries against the schema with sqlc vet.
+	@$(_RUN_DEV) sqlc-vet
+
 ##@ Development
 
 .PHONY: dev

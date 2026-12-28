@@ -181,3 +181,16 @@ func TestInvalidPathReturns400(t *testing.T) {
 		t.Fatalf("GET invalid path status = %d, want %d", rec.Code, http.StatusBadRequest)
 	}
 }
+
+func TestHealthPathsReturn404OnMainListener(t *testing.T) {
+	t.Parallel()
+	h := httpapi.NewHandler(testFS())
+	for _, path := range []string{"/health", "/health/", "/health/startup", "/health/live", "/health/ready"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("GET %s status = %d, want %d (health probes are private-listener only)", path, rec.Code, http.StatusNotFound)
+		}
+	}
+}
