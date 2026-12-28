@@ -96,6 +96,14 @@ EOF
 -- name: ListWidgets :many
 SELECT id, name FROM widgets ORDER BY name;
 EOF
+  # A tiny module so the Go toolchain can list which generated sources it
+  # actually compiles (scripts/check-generated.sh verifies that every
+  # regenerated Go source participates in a package build).
+  cat > "$dir/go.mod" <<'EOF'
+module fixture.invalid/moneyrows-generation
+
+go 1.27.0
+EOF
 }
 
 run_script() {
@@ -694,6 +702,37 @@ if [[ "$status" -ne 0 ]] && grep -qi 'codegen' "$fixture/output"; then
 else
   fail 'generate accepted entry.codegen in sqlc.yaml'
   cat "$fixture/output" >&2
+fi
+
+# 33. Spec (Medium): a regenerated Go source the toolchain never compiles
+# must fail the drift check even when regeneration is byte-identical to the
+# committed outputs. The oapi-codegen output is renamed to a GOOS-suffixed
+# filename (types_windows.go): the config validator accepts it (the directory
+# is declared and its components are compilable), but the Linux toolchain
+# excludes the file from every package build, so the generated types would
+# silently never compile. Explicit generation succeeds; only the drift check
+# catches it.
+make_fixture "$fixture/f33"
+cat > "$fixture/f33/api/oapi-codegen.yaml" <<'EOF'
+package: generated
+output: internal/httpapi/generated/types_windows.go
+generate:
+  - types
+EOF
+run_script "$fixture/f33" generate.sh
+if [[ "$status" -ne 0 || ! -f "$fixture/f33/internal/httpapi/generated/types_windows.go" ]]; then
+  fail 'generate did not produce the GOOS-suffixed output'
+  cat "$fixture/output" >&2
+else
+  run_script "$fixture/f33" check-generated.sh
+  if [[ "$status" -ne 0 ]] && grep -qi 'not compiled' "$fixture/output" && \
+     grep -q 'types_windows.go' "$fixture/output" && \
+     ! grep -qiE 'changed generated|missing generated|new generated' "$fixture/output"; then
+    pass 'check-generated fails on a regenerated Go source excluded from the build'
+  else
+    fail 'check-generated accepted a regenerated Go source excluded from the build'
+    cat "$fixture/output" >&2
+  fi
 fi
 
 if [[ "$failures" -ne 0 ]]; then

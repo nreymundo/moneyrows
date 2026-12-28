@@ -28,6 +28,14 @@
 # scripts/generated-paths.conf. Absolute paths, ".." escapes, missing outputs
 # and undeclared directories are rejected before generation, so regeneration
 # cannot write outside the declared generated paths.
+#
+# Compile participation: when regeneration produced Go sources, the check asks
+# the Go toolchain which files it actually compiles (go list -e GoFiles for
+# ./internal/... inside the disposable copy) and fails if any regenerated Go
+# source is not selected — whether excluded by filename (GOOS/GOARCH suffix),
+# build tags, an ignored package or a nested module — so generated code cannot
+# silently never build. -e tolerates dependency resolution errors, which the
+# tests and builds check separately; file selection does not depend on them.
 
 set -euo pipefail
 # Generated path patterns use ** like the .gitattributes patterns they mirror.
@@ -35,6 +43,9 @@ shopt -s globstar nullglob
 
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 tmp="$(mktemp -d /tmp/moneyrows-check-generated.XXXXXX)"
+# Canonicalize the copy root so path strings compare exactly with the absolute
+# paths go list reports ($.Dir) even when a temp ancestor is a symlink.
+tmp="$(realpath "$tmp")"
 work="$(mktemp -d /tmp/moneyrows-check-generated-work.XXXXXX)"
 trap 'rm -rf -- "$tmp" "$work"' EXIT
 failures=0
@@ -196,6 +207,29 @@ if [[ "$regenerated" -eq 1 ]]; then
       fail "new generated source (not committed; run make generate): $rel"
     fi
   done < "$collect_tmp"
+
+  # Compile participation: every regenerated Go source must be selected by
+  # the Go toolchain for a package build. go list reports the GoFiles each
+  # package under internal actually compiles, so a generated source excluded
+  # by filename (GOOS/GOARCH suffix), build tags, an ignored package or a
+  # nested module fails here instead of silently never building. -e tolerates
+  # dependency errors (tests and builds check those separately); file
+  # selection does not depend on them.
+  regenerated_go="$work/regenerated-go"
+  grep '\.go$' "$collect_tmp" > "$regenerated_go" || true
+  if [[ -s "$regenerated_go" ]]; then
+    selected_go="$work/selected-go"
+    if ! (cd "$tmp" && go list -e -f '{{range .GoFiles}}{{$.Dir}}/{{.}}{{"\n"}}{{end}}' ./internal/...) \
+      > "$selected_go" 2> "$work/go-list.stderr"; then
+      printf 'note: go list reported errors while listing compiled Go files (dependency errors are checked by tests and builds):\n' >&2
+      cat "$work/go-list.stderr" >&2
+    fi
+    while IFS= read -r file; do
+      if ! grep -qxF -- "$file" "$selected_go"; then
+        fail "regenerated Go source is not compiled by any package (excluded by filename, build tags, an ignored package or a nested module): ${file#"$tmp"/}"
+      fi
+    done < "$regenerated_go"
+  fi
 fi
 
 if [[ "$failures" -ne 0 ]]; then
