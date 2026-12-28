@@ -25,10 +25,7 @@ func TestIntegration(t *testing.T) {
 			t.Fatalf(format, args...)
 		}
 	}
-	must := func(err error) {
-		t.Helper()
-		require(err == nil, "%v", err)
-	}
+	must := func(err error) { t.Helper(); require(err == nil, "%v", err) }
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	must(err)
 	p := &provider{key: key, authCodes: map[string]authRequest{}}
@@ -38,12 +35,14 @@ func TestIntegration(t *testing.T) {
 	db, err := database.Init(t.Context(), dbPath)
 	must(err)
 	t.Cleanup(func() { _ = db.Close() })
-	config := auth.Config{PublicURL: "https://app.example.com", OIDCIssuer: srv.URL,
+	config := auth.Config{PublicURL: "https://APP.EXAMPLE.COM:443/", OIDCIssuer: srv.URL,
 		OIDCClientID: clientID, OIDCSecret: strings.TrimSpace(syntheticClientSecret)}
-	now := time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC)
-	clock := func() time.Time {
-		return now
+	canonical := "https://app.example.com"
+	for _, raw := range []string{"http://app.example.com", "https://app.example.com/path", "https://user@app.example.com", "https://app.example.com:"} {
+		require((auth.Config{PublicURL: raw, OIDCIssuer: "https://oidc.example.com", OIDCClientID: "client", OIDCSecret: "secret"}).Validate() != nil, "PublicURL %q accepted", raw)
 	}
+	now := time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC)
+	clock := func() time.Time { return now }
 	a := auth.NewAuthenticator(config, db.Writer(), clock)
 	handler := httpapi.NewHandler(nil, a)
 	request := func(method, path string, cookie *http.Cookie, headers http.Header, want int) *httptest.ResponseRecorder {
@@ -64,8 +63,10 @@ func TestIntegration(t *testing.T) {
 		rec := request(http.MethodGet, "/auth/login?return_to="+returnTo, nil, nil, http.StatusFound)
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, rec.Header().Get("Location"), nil)
 		query := req.URL.Query()
-		require(query.Get("state") != "" && query.Get("nonce") != "" && query.Get("code_challenge") != "" && query.Get("code_challenge_method") == "S256", "incomplete authorize request: %v", query)
-		if bad != "" {
+		require(query.Get("state") != "" && query.Get("nonce") != "" && query.Get("code_challenge") != "" && query.Get("code_challenge_method") == "S256" && query.Get("redirect_uri") == canonical+"/auth/callback", "bad authorize request: %v", query)
+		if bad == "issuer" {
+			req.Host = "wrong.example.com"
+		} else if bad != "" {
 			query.Set(bad, "wrong")
 			req.URL.RawQuery = query.Encode()
 		}
@@ -107,21 +108,22 @@ func TestIntegration(t *testing.T) {
 		return value
 	}
 
-	failure := "/sign-in-failed?return_to="
+	failure := "/sign-in-failed?return_to=%2Fentry"
 	callback, binding := login("/entry", "")
-	finish(strings.Replace(callback, "&state=", "&state=wrong", 1), binding, failure+"%2F")
-	finish(callback, &http.Cookie{Name: auth.OIDCCookieName, Value: "wrong"}, failure+"%2F")
-	finish(strings.Replace(callback, "code=", "error=access_denied&ignored=", 1), binding, failure+"%2Fentry")
+	finish(strings.Replace(callback, "&state=", "&state=wrong", 1), binding, failure)
+	finish(callback, &http.Cookie{Name: auth.OIDCCookieName, Value: "wrong"}, failure)
+	finish(strings.Replace(callback, "code=", "error=access_denied&ignored=", 1), binding, failure)
 	callback, binding = login("/entry", "")
 	now = now.Add(11 * time.Minute)
-	finish(callback, binding, failure+"%2Fentry")
-	for _, bad := range []string{"nonce", "code_challenge"} {
+	finish(callback, nil, failure)
+	finish(callback, binding, failure)
+	for _, bad := range []string{"nonce", "code_challenge", "issuer"} {
 		callback, binding = login("/entry", bad)
-		finish(callback, binding, failure+"%2Fentry")
+		finish(callback, binding, failure)
 	}
 	callback, binding = login("/entry", "")
 	sessionA := finish(callback, binding, "/entry")
-	finish(callback, binding, failure+"%2F")
+	finish(callback, binding, failure)
 	callback, binding = login("https://external.example", "")
 	sessionB := finish(callback, binding, "/")
 	login("/", "")
@@ -132,14 +134,13 @@ func TestIntegration(t *testing.T) {
 	must(db.Writer().QueryRowContext(t.Context(), "SELECT issuer, subject FROM browser_sessions WHERE id_hash = ?", base64.RawURLEncoding.EncodeToString(digest[:])).Scan(&issuer, &subject))
 	require(issuer == srv.URL && subject == syntheticSubject, "stored identity = %q, %q", issuer, subject)
 	csrfA := csrf(sessionA)
-	valid := http.Header{"Origin": {config.PublicURL}, "X-Csrf-Token": {csrfA}}
 	request(http.MethodPost, "/api/v1/logout", sessionA, http.Header{"X-Csrf-Token": {csrfA}}, http.StatusBadRequest)
-	request(http.MethodPost, "/api/v1/logout", sessionA, http.Header{"Origin": {config.PublicURL}}, http.StatusBadRequest)
+	request(http.MethodPost, "/api/v1/logout", sessionA, http.Header{"Origin": {canonical}}, http.StatusBadRequest)
 	request(http.MethodPost, "/api/v1/logout", sessionA, http.Header{"Origin": {"https://evil.example"}, "X-Csrf-Token": {csrfA}}, http.StatusForbidden)
-	request(http.MethodPost, "/api/v1/logout", sessionA, http.Header{"Origin": {config.PublicURL}, "X-Csrf-Token": {csrf(sessionB)}}, http.StatusForbidden)
-	request(http.MethodPost, "/api/v1/logout", sessionA, http.Header{"Origin": {config.PublicURL}, "X-Csrf-Token": {csrfA}, "Authorization": {"Bearer token"}}, http.StatusUnauthorized)
+	request(http.MethodPost, "/api/v1/logout", sessionA, http.Header{"Origin": {canonical}, "X-Csrf-Token": {csrf(sessionB)}}, http.StatusForbidden)
+	request(http.MethodPost, "/api/v1/logout", sessionA, http.Header{"Origin": {canonical}, "X-Csrf-Token": {csrfA}, "Authorization": {"Bearer token"}}, http.StatusUnauthorized)
 	request(http.MethodPost, "/api/v1/logout", nil, http.Header{"Authorization": {"Bearer token"}}, http.StatusUnauthorized)
-	rec := request(http.MethodPost, "/api/v1/logout", sessionA, valid, http.StatusNoContent)
+	rec := request(http.MethodPost, "/api/v1/logout", sessionA, http.Header{"Origin": {canonical}, "X-Csrf-Token": {csrfA}}, http.StatusNoContent)
 	cookies := rec.Result().Cookies()
 	require(len(cookies) == 1 && cookies[0].Name == auth.SessionCookieName && cookies[0].MaxAge < 0, "logout cookies = %v", cookies)
 	request(http.MethodGet, "/api/v1/session", sessionA, nil, http.StatusUnauthorized)

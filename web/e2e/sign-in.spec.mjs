@@ -1,8 +1,6 @@
 import { expect, test as base } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 
-const artifacts = process.env.MONEYROWS_E2E_ARTIFACTS;
-
 const test = base.extend({
   context: async ({ browser, playwright }, use, testInfo) => {
     const context =
@@ -23,7 +21,7 @@ test("sign-in and logout journey", async ({ page, request }, testInfo) => {
     const accessibility = await new AxeBuilder({ page }).analyze();
     expect(accessibility.violations).toEqual([]);
     await page.screenshot({
-      path: `${artifacts}/${name}-${testInfo.project.name}.png`,
+      path: `${testInfo.project.outputDir}/${name}-${testInfo.project.name}.png`,
     });
   };
 

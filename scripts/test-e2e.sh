@@ -38,6 +38,6 @@ JS
 curl -sf --retry 60 --retry-delay 1 --retry-connrefused --cacert /tls/ca.pem -o /dev/null "$app_url/" || { tail -n 20 /work/*.log >&2; exit 1; }
 curl -sf --retry 60 --retry-delay 1 --retry-connrefused --cacert /tls/ca.pem -o /dev/null "$oidc_url/.well-known/openid-configuration" || { tail -n 20 /work/*.log >&2; exit 1; }
 setpriv --reuid="$HOST_UID" --regid="$HOST_GID" --clear-groups env HOME=/tmp NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/e2e.crt MONEYROWS_E2E_FIREFOX_PROFILE=/tmp/ff-profile \
-  MONEYROWS_E2E_BASE_URL="$app_url" MONEYROWS_E2E_ARTIFACTS=/work/artifacts PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
+  MONEYROWS_E2E_BASE_URL="$app_url" PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
   node /app/web/node_modules/@playwright/test/cli.js test --config /app/web/e2e/playwright.config.mjs
 EOF

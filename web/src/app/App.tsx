@@ -17,6 +17,11 @@ async function fetchSession(activity: boolean): Promise<string | null> {
   throw new Error("Session check failed");
 }
 
+const passiveSession = (path: string) => ({
+  queryKey: ["session", path],
+  queryFn: () => fetchSession(false),
+});
+
 export default function App() {
   const queryClient = useQueryClient();
   const location = useLocation();
@@ -35,7 +40,7 @@ export default function App() {
     enabled: !isAuth,
   });
 
-  const logout = useMutation({
+  const { status, mutate, reset } = useMutation({
     mutationFn: async () => {
       const { response } = await api.POST("/logout", {
         headers: { "X-CSRF-Token": session.data },
@@ -43,31 +48,28 @@ export default function App() {
       if (response.status !== 204 && response.status !== 401)
         throw new Error("Logout failed");
     },
-    onSuccess: () => {
-      queryClient.clear();
-      void navigate("/signed-out", { replace: true });
-    },
+    onError: () => queryClient.prefetchQuery(passiveSession(path)),
   });
 
-  const { isPending: logoutPending } = logout;
-  const logOut = () => logout.mutate();
-
   useEffect(() => {
-    if (isAuth || logoutPending) return;
-    if (session.status === "success" && session.data === null) {
+    if (isAuth || status === "pending") return;
+    if (status === "success" || (status === "error" && session.data === null)) {
+      queryClient.clear();
+      reset();
+      void navigate("/signed-out", { replace: true });
+      return;
+    }
+    if (session.data === null) {
       window.location.assign(loginPath(path));
       return;
     }
-    if (session.status === "success") headingRef.current?.focus();
+    if (session.data) headingRef.current?.focus();
     const onFocus = () => {
-      void queryClient.prefetchQuery({
-        queryKey: ["session", path],
-        queryFn: () => fetchSession(false),
-      });
+      void queryClient.prefetchQuery(passiveSession(path));
     };
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
-  }, [isAuth, logoutPending, session.status, session.data, path, queryClient]);
+  }, [isAuth, status, session.data, path, queryClient, navigate, reset]);
 
   if (isAuth) {
     const failed = path === "/sign-in-failed";
@@ -106,14 +108,14 @@ export default function App() {
             <Button variant="subtle">More</Button>
           </Menu.Target>
           <Menu.Dropdown>
-            <Menu.Item onClick={logOut} disabled={logout.isPending}>
+            <Menu.Item onClick={() => mutate()} disabled={status === "pending"}>
               Log out
             </Menu.Item>
           </Menu.Dropdown>
         </Menu>
       </Flex>
       <Flex component="main" direction="column" flex={1} p="md">
-        {logout.isError && <p role="alert">Sign-out failed. Try again.</p>}
+        {status === "error" && <p role="alert">Sign-out failed. Try again.</p>}
         <h1 ref={headingRef} tabIndex={-1}>
           {path === "/entry" ? "New transaction" : "Dashboard"}
         </h1>

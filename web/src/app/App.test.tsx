@@ -32,7 +32,9 @@ it("journey: open, navigate, focus, logout", async () => {
     fetchMock.mockResolvedValueOnce(Response.json({ csrf_token: t }));
   fetchMock
     .mockResolvedValueOnce(Response.json({ code: "csrf" }, { status: 403 }))
-    .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    .mockResolvedValueOnce(Response.json({ csrf_token: "csrf-4" }))
+    .mockRejectedValueOnce(new Error("connection lost"))
+    .mockResolvedValueOnce(new Response(null, { status: 401 }));
 
   const clickLogout = async () => {
     await userEvent.click(screen.getByRole("button", { name: "More" }));
@@ -49,19 +51,18 @@ it("journey: open, navigate, focus, logout", async () => {
   window.dispatchEvent(new Event("focus"));
   await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
 
-  const activity = fetchMock.mock.calls.map(([r]) =>
-    r.headers.get("x-moneyrows-activity"),
-  );
-  expect(activity).toEqual(["1", "1", null]);
-
   await clickLogout();
   await screen.findByRole("alert");
 
   await clickLogout();
   await screen.findByRole("heading", { name: "Signed out" });
 
-  const post = fetchMock.mock.calls.find(([r]) => r.method === "POST");
-  expect(post?.[0].headers.get("x-csrf-token")).toBe("csrf-3");
+  const headers = fetchMock.mock.calls.map(([r]) =>
+    r.headers.get(
+      r.method === "POST" ? "x-csrf-token" : "x-moneyrows-activity",
+    ),
+  );
+  expect(headers).toEqual(["1", "1", null, "csrf-3", null, "csrf-4", null]);
   expect(qc.getQueryData(["transactions"])).toBeUndefined();
 });
 

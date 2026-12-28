@@ -36,12 +36,12 @@ _INNER_GO_SOURCES = $$(find cmd internal scripts -name '*.go' -not -path '*/gene
 fmt: web-build ## Apply formatting and safe fixes inside the development image.
 	@cd "$(INNER_ROOT)" && gofmt -w $(_INNER_GO_SOURCES)
 	@cd "$(INNER_ROOT)" && golangci-lint run --fix ./...
-	@cd "$(INNER_ROOT)/web" && pnpm exec prettier --write "src/**/*.{ts,tsx,css}" "*.{json,ts,html,mjs}" "scripts/*.mjs"
+	@cd "$(INNER_ROOT)/web" && pnpm exec prettier --write "src/**/*.{ts,tsx,css}" "*.{json,ts,html,mjs}" "{scripts,e2e}/*.mjs"
 	@cd "$(INNER_ROOT)/web" && pnpm lint:fix
 
 _check-format: dependencies ## Verify formatting without changing tracked sources.
 	@cd "$(INNER_ROOT)" && unformatted="$$(gofmt -l $(_INNER_GO_SOURCES))"; if [ -n "$$unformatted" ]; then printf "Unformatted Go files:\n%s\n" "$$unformatted" >&2; exit 1; fi
-	@cd "$(INNER_ROOT)/web" && pnpm exec prettier --check "src/**/*.{ts,tsx,css}" "*.{json,ts,html,mjs}" "scripts/*.mjs"
+	@cd "$(INNER_ROOT)/web" && pnpm exec prettier --check "src/**/*.{ts,tsx,css}" "*.{json,ts,html,mjs}" "{scripts,e2e}/*.mjs"
 
 lint: web-build ## Run Go and frontend lint without modifying tracked sources.
 	@cd "$(INNER_ROOT)" && golangci-lint run ./...

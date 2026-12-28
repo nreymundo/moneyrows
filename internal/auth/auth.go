@@ -69,7 +69,10 @@ type Authenticator struct {
 }
 
 func NewAuthenticator(config Config, writer *sql.DB, now func() time.Time) *Authenticator {
-	config.PublicURL = strings.TrimSuffix(config.PublicURL, "/")
+	if u, err := url.Parse(config.PublicURL); err == nil {
+		u.Host, u.Path = strings.TrimSuffix(strings.ToLower(u.Host), ":443"), strings.TrimSuffix(u.Path, "/")
+		config.PublicURL = u.String()
+	}
 	return &Authenticator{Config: config, queries: sqlcdb.New(writer), now: now}
 }
 
@@ -85,7 +88,7 @@ func setCookie(w http.ResponseWriter, name, value string, maxAge int) {
 func (a *Authenticator) HandleAuth(w http.ResponseWriter, r *http.Request) {
 	login := r.URL.Path == "/auth/login"
 	returnTo := "/"
-	if login && r.URL.Query().Get("return_to") == "/entry" {
+	if !login || r.URL.Query().Get("return_to") == "/entry" {
 		returnTo = "/entry"
 	}
 	var location string
