@@ -1,0 +1,56 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Hosted Renovate GitHub App configuration per #14. Activation (installing the hosted app on this repository) is the owner step tracked in #32; until then this file has no effect. Generator updates regenerate committed sources: run `make generate` and commit the regenerated outputs as a separate commit in the same PR (see AGENTS.md). The golangci-lint pin in the Dockerfile is updated by deliberate PRs; Renovate does not track it yet.",
+  "extends": ["config:recommended"],
+  "timezone": "UTC",
+  "schedule": ["before 6am on Monday"],
+  "labels": ["dependencies"],
+  "dependencyDashboard": true,
+  "prConcurrentLimit": 3,
+  "automerge": false,
+  "vulnerabilityAlerts": {
+    "enabled": true,
+    "schedule": ["at any time"],
+    "automerge": false
+  },
+  "lockFileMaintenance": {
+    "enabled": true,
+    "schedule": ["before 6am on the first day of the month"]
+  },
+  "packageRules": [
+    {
+      "description": "Group weekly patch and minor npm updates; major updates stay in separate PRs.",
+      "matchDatasources": ["npm"],
+      "matchUpdateTypes": ["patch", "minor"],
+      "groupName": "npm dependencies (patch/minor)"
+    },
+    {
+      "description": "Group weekly patch and minor Go module updates; major updates stay in separate PRs.",
+      "matchDatasources": ["go"],
+      "matchUpdateTypes": ["patch", "minor"],
+      "groupName": "Go dependencies (patch/minor)"
+    },
+    {
+      "description": "Group weekly patch and minor GitHub Actions updates; major updates stay in separate PRs. GitHub Actions is a manager, not a datasource: the manager resolves each action's tags or releases through the github-tags/github-releases datasources.",
+      "matchManagers": ["github-actions"],
+      "matchUpdateTypes": ["patch", "minor"],
+      "groupName": "GitHub Actions (patch/minor)"
+    },
+    {
+      "description": "Group weekly container image digest, patch and minor updates; major updates stay in separate PRs.",
+      "matchDatasources": ["docker"],
+      "matchUpdateTypes": ["digest", "patch", "minor"],
+      "groupName": "container images (digest/patch/minor)"
+    },
+    {
+      "description": "Generator patch and minor updates regenerate committed sources; keep them in a dedicated group (this rule wins over the ecosystem groups above) so the `make generate` output is committed as a separate, reviewable commit in the same PR. Generator major updates stay in separate PRs because they can change output shape.",
+      "matchPackageNames": [
+        "github.com/sqlc-dev/sqlc",
+        "github.com/oapi-codegen/oapi-codegen/v2",
+        "openapi-typescript"
+      ],
+      "matchUpdateTypes": ["patch", "minor"],
+      "groupName": "code generators (patch/minor)"
+    }
+  ]
+}
