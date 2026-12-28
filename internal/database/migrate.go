@@ -20,6 +20,7 @@ var (
 	ErrSchemaNewer      = errors.New("database schema is newer than this binary")
 	ErrChecksumMismatch = errors.New("migration checksum mismatch")
 	ErrNonSequential    = errors.New("migration versions are not sequential")
+	ErrNoMigrations     = errors.New("no embedded migrations found")
 	ErrInvalidHistory   = errors.New("invalid migration history")
 	ErrMigrationFailed  = errors.New("migration failed")
 	ErrIntegrityCheck   = errors.New("database integrity check failed")
@@ -55,6 +56,9 @@ func migrateFS(ctx context.Context, writer *sql.DB, fsys fs.FS, initialize bool)
 	}
 	var applied []sqlcdb.SchemaMigration
 	if exists {
+		if err := validateHistoryStructure(ctx, writer); err != nil {
+			return err
+		}
 		applied, err = sqlcdb.New(writer).ListAppliedMigrations(ctx)
 		if err != nil {
 			return classifyError(err, ErrInvalidHistory)
@@ -102,7 +106,7 @@ func loadMigrations(fsys fs.FS) ([]migration, error) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].version < out[j].version })
 	if len(out) == 0 {
-		return nil, ErrNonSequential
+		return nil, ErrNoMigrations
 	}
 	for i, m := range out {
 		if m.version != int64(i+1) {
@@ -131,6 +135,64 @@ func tableExists(ctx context.Context, db *sql.DB, name string) (bool, error) {
 		`SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?`, name,
 	).Scan(&count)
 	return count > 0, err
+}
+
+// validateHistoryStructure proves schema_migrations is still the STRICT table
+// the migrations created, with its primary key and required columns intact,
+// before any history row is trusted. A plain CREATE TABLE AS copy preserves
+// rows and column names but drops STRICT, the primary key and NOT NULL.
+func validateHistoryStructure(ctx context.Context, writer *sql.DB) error {
+	var strict int
+	if err := writer.QueryRowContext(ctx,
+		`SELECT "strict" FROM pragma_table_list WHERE schema = 'main' AND name = 'schema_migrations'`).
+		Scan(&strict); err != nil {
+		return classifyError(err, ErrInvalidHistory)
+	}
+	if strict != 1 {
+		return fmt.Errorf("%w: schema_migrations is not a STRICT table", ErrInvalidHistory)
+	}
+
+	rows, err := writer.QueryContext(ctx, `PRAGMA table_info(schema_migrations)`)
+	if err != nil {
+		return classifyError(err, ErrInvalidHistory)
+	}
+	defer rows.Close()
+	type column struct {
+		name    string
+		typ     string
+		notNull int
+		pk      int
+	}
+	var columns []column
+	for rows.Next() {
+		var cid int
+		var c column
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &c.name, &c.typ, &c.notNull, &dflt, &c.pk); err != nil {
+			return classifyError(err, ErrInvalidHistory)
+		}
+		columns = append(columns, c)
+	}
+	if err := rows.Err(); err != nil {
+		return classifyError(err, ErrInvalidHistory)
+	}
+
+	expected := []column{
+		{name: "version", typ: "INTEGER", pk: 1},
+		{name: "checksum", typ: "TEXT", notNull: 1},
+		{name: "applied_at", typ: "INTEGER", notNull: 1},
+	}
+	if len(columns) != len(expected) {
+		return fmt.Errorf("%w: schema_migrations has %d columns, want %d", ErrInvalidHistory, len(columns), len(expected))
+	}
+	for i, want := range expected {
+		got := columns[i]
+		if got.name != want.name || !strings.EqualFold(got.typ, want.typ) ||
+			got.notNull != want.notNull || (got.pk > 0) != (want.pk > 0) {
+			return fmt.Errorf("%w: schema_migrations column %d is %+v, want %+v", ErrInvalidHistory, i, got, want)
+		}
+	}
+	return nil
 }
 
 func verifyHistory(embedded []migration, applied []sqlcdb.SchemaMigration) error {

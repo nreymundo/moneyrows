@@ -585,3 +585,14 @@ func TestLoadMigrationsRejectsBadFilename(t *testing.T) {
 		t.Fatalf("expected invalid version error, got %v", err)
 	}
 }
+
+func TestLoadMigrationsDistinguishesEmptySetFromGap(t *testing.T) {
+	// A migrations directory without any SQL files is a packaging failure,
+	// not a version gap in an otherwise present set.
+	fsys := testMigrations(map[string]string{
+		"README.txt": `no migrations here`,
+	})
+	if _, err := loadMigrations(fsys); !errors.Is(err, ErrNoMigrations) {
+		t.Fatalf("expected ErrNoMigrations for an empty embedded set, got %v", err)
+	}
+}

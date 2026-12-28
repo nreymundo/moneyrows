@@ -83,12 +83,16 @@ func logFailure(logger *slog.Logger, err error) {
 		presentation = failurePresentation{"storage_invalid", "provision writable persistent storage and a compatible initialized database; preserve existing files"}
 	case errors.Is(err, database.ErrInvalidHistory), errors.Is(err, database.ErrNonSequential), errors.Is(err, database.ErrChecksumMismatch):
 		presentation = failurePresentation{"history_invalid", "restore a verified backup or correct the migration history before restarting"}
+	case errors.Is(err, database.ErrNoMigrations):
+		presentation = failurePresentation{"migrations_missing", "use a Moneyrows image that embeds the schema migrations"}
 	case errors.Is(err, database.ErrSchemaNewer):
 		presentation = failurePresentation{"schema_newer", "use a compatible newer Moneyrows image or restore a verified backup"}
 	case errors.Is(err, database.ErrMigrationFailed):
 		presentation = failurePresentation{"migration_failed", "restore a verified backup or apply a forward correction before restarting"}
 	case errors.Is(err, database.ErrIntegrityCheck):
 		presentation = failurePresentation{"integrity_failed", "restore a verified backup and check the operator-provisioned storage before restarting"}
+	case errors.Is(err, database.ErrConnectionsOpen):
+		presentation = failurePresentation{"connections_open", "outstanding database connections prevented a clean shutdown; verify single-replica storage before restarting"}
 	case errors.Is(err, context.DeadlineExceeded):
 		presentation = failurePresentation{"operation_timeout", "retry after storage becomes available within the operation deadline"}
 	case database.IsBusy(err):

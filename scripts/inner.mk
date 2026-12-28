@@ -30,7 +30,7 @@ help: ## Show commands available inside the development container.
 ##@ Setup
 
 .PHONY: setup
-setup: dependencies ## Install frozen dependencies and initialize missing development storage.
+setup: dependencies ## Install frozen dependencies and initialize missing development storage; idempotent while services run.
 	@cd "$(INNER_ROOT)" && go run ./scripts/dev-database init
 
 .PHONY: dependencies
@@ -39,7 +39,7 @@ dependencies:
 	@cd "$(INNER_ROOT)/web" && pnpm --store-dir "$(PNPM_STORE_DIR)" install --frozen-lockfile
 
 .PHONY: web-build
-web-build: setup ## Build ignored Vite assets before Go embedding or tests.
+web-build: dependencies ## Build ignored Vite assets before Go embedding or tests.
 	@cd "$(INNER_ROOT)/web" && pnpm build
 
 ##@ Database
@@ -53,25 +53,28 @@ reset: dependencies ## Destroy and reinitialize this worktree's development data
 
 ##@ Generation
 
+# Generation and vet read the schema and queries directly; they open no
+# database and compile no Go, so they also regenerate missing generated output.
+
 .PHONY: generate
-generate: setup ## Regenerate committed sqlc sources.
+generate: ## Regenerate committed sqlc sources.
 	@cd "$(INNER_ROOT)" && sqlc generate
 	@echo "Generated sources updated; review and commit them separately from handwritten changes."
 
 .PHONY: sqlc-vet
-sqlc-vet: setup ## Validate SQL queries against the schema with sqlc vet.
+sqlc-vet: ## Validate SQL queries against the schema with sqlc vet.
 	@cd "$(INNER_ROOT)" && sqlc vet
 
 ##@ Quality
 
 .PHONY: fmt
-fmt: setup ## Apply Go and Prettier formatting inside the development image, excluding generated Go.
+fmt: dependencies ## Apply Go and Prettier formatting inside the development image, excluding generated Go.
 	@cd "$(INNER_ROOT)" && find cmd internal scripts -type f -name '*.go' ! -path '*/internal/db/*' ! -path '*/generated/*' -print0 | xargs -0 -r gofmt -w
 	@cd "$(INNER_ROOT)" && gofmt -w tools.go web/*.go
 	@cd "$(INNER_ROOT)/web" && pnpm exec prettier --write "src/**/*.{ts,tsx,css}" "*.{json,ts,html}"
 
 .PHONY: _check-format
-_check-format: setup ## Verify formatting without changing tracked sources, excluding generated Go.
+_check-format: dependencies ## Verify formatting without changing tracked sources, excluding generated Go.
 	@cd "$(INNER_ROOT)" && unformatted="$$(find cmd internal scripts -type f -name '*.go' ! -path '*/internal/db/*' ! -path '*/generated/*' -print0 | xargs -0 -r gofmt -l; gofmt -l tools.go web/*.go)"; if [ -n "$$unformatted" ]; then printf "Unformatted Go files:\n%s\n" "$$unformatted" >&2; exit 1; fi
 	@cd "$(INNER_ROOT)/web" && pnpm exec prettier --check "src/**/*.{ts,tsx,css}" "*.{json,ts,html}"
 
@@ -83,7 +86,7 @@ test-go: web-build ## Run Go tests after building the embedded frontend.
 	@cd "$(INNER_ROOT)" && go test ./...
 
 .PHONY: test-web
-test-web: setup ## Run strict frontend type checks directly inside the container.
+test-web: dependencies ## Run strict frontend type checks directly inside the container.
 	@cd "$(INNER_ROOT)/web" && pnpm typecheck
 
 .PHONY: test-race
@@ -91,7 +94,7 @@ test-race: web-build ## Run Go tests with the race detector.
 	@cd "$(INNER_ROOT)" && go test -race ./...
 
 .PHONY: test-vite-guard
-test-vite-guard: setup ## Verify the real Vite build refuses symlinked dist output.
+test-vite-guard: dependencies ## Verify the real Vite build refuses symlinked dist output.
 	@bash "$(INNER_ROOT)/scripts/test-vite-guard.sh"
 
 .PHONY: _vet
@@ -99,7 +102,7 @@ _vet: web-build ## Run Go vet without modifying module files.
 	@cd "$(INNER_ROOT)" && go vet ./...
 
 .PHONY: check
-check: setup _check-format test test-vite-guard build _vet sqlc-vet ## Run inner formatting, tests, vet, SQL validation and production build.
+check: dependencies _check-format test test-vite-guard build _vet sqlc-vet ## Run inner formatting, tests, vet, SQL validation and production build.
 	@echo "All inner checks passed; host lifecycle regressions run through the host make check target."
 
 ##@ Build

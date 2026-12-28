@@ -17,12 +17,13 @@ import (
 )
 
 var (
-	ErrNotFound       = errors.New("database file not found")
-	ErrExists         = errors.New("database file already exists")
-	ErrLockContended  = errors.New("database lock held by another process")
-	ErrInvalidPath    = errors.New("database path must be absolute and canonical")
-	ErrInvalidStorage = errors.New("unsupported database storage")
-	ErrStaleSidecars  = errors.New("stale SQLite sidecar files exist")
+	ErrNotFound        = errors.New("database file not found")
+	ErrExists          = errors.New("database file already exists")
+	ErrLockContended   = errors.New("database lock held by another process")
+	ErrInvalidPath     = errors.New("database path must be absolute and canonical")
+	ErrInvalidStorage  = errors.New("unsupported database storage")
+	ErrStaleSidecars   = errors.New("stale SQLite sidecar files exist")
+	ErrConnectionsOpen = errors.New("database connections still open")
 )
 
 const (
@@ -30,6 +31,13 @@ const (
 	maxReaderConns = 4
 	busyTimeoutMS  = 5000
 )
+
+// sqliteSidecarSuffixes lists the SQLite sidecar files that live adjacent to
+// the database file.
+var sqliteSidecarSuffixes = []string{"-wal", "-shm", "-journal"}
+
+// sqliteFileSuffixes lists the database file itself followed by its sidecars.
+var sqliteFileSuffixes = []string{"", "-wal", "-shm", "-journal"}
 
 // DB holds both connection pools and the exclusive lock. The lock is released
 // only after every connection has closed.
@@ -66,6 +74,14 @@ func Open(ctx context.Context, path string) (*DB, error) {
 	if info.Size() == 0 {
 		lock.Release()
 		return nil, ErrInvalidStorage
+	}
+	if err := validateWritableStorage(path); err != nil {
+		lock.Release()
+		return nil, err
+	}
+	if err := validateExistingSidecars(path); err != nil {
+		lock.Release()
+		return nil, err
 	}
 
 	db, err := openWithLock(ctx, path, lock, false)
@@ -113,8 +129,7 @@ func Reset(ctx context.Context, path string) (*DB, error) {
 }
 
 func resetLocked(ctx context.Context, path string, lock *fileLock) (*DB, error) {
-	suffixes := []string{"", "-wal", "-shm", "-journal"}
-	for _, suffix := range suffixes {
+	for _, suffix := range sqliteFileSuffixes {
 		info, err := os.Lstat(path + suffix)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
@@ -126,7 +141,7 @@ func resetLocked(ctx context.Context, path string, lock *fileLock) (*DB, error) 
 			return nil, err
 		}
 	}
-	for _, suffix := range suffixes {
+	for _, suffix := range sqliteFileSuffixes {
 		if err := os.Remove(path + suffix); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return nil, fmt.Errorf("remove reset file: %w", err)
 		}
@@ -146,7 +161,7 @@ func initLocked(ctx context.Context, path string, lock *fileLock) (*DB, error) {
 	if !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("inspect database: %w", err)
 	}
-	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+	for _, suffix := range sqliteSidecarSuffixes {
 		if _, err := os.Lstat(path + suffix); err == nil {
 			return nil, ErrStaleSidecars
 		} else if !errors.Is(err, os.ErrNotExist) {
@@ -171,17 +186,25 @@ func initLocked(ctx context.Context, path string, lock *fileLock) (*DB, error) {
 	return db, nil
 }
 
-// openWithLock opens the writer, validates or initializes its history, runs
-// integrity checks, and only then opens the read-only pool.
+// openWithLock opens the writer, proves its durability mode, validates or
+// initializes its history, runs integrity checks, and only then opens the
+// read-only pool.
 func openWithLock(ctx context.Context, path string, lock *fileLock, initialize bool) (*DB, error) {
 	writer, err := openPool(ctx, path, false, maxWriterConns)
 	if err != nil {
 		return nil, fmt.Errorf("open writer: %w", classifyError(err, ErrInvalidStorage))
 	}
 	if initialize {
-		err = migrate(ctx, writer)
+		err = enableWAL(ctx, writer)
 	} else {
-		err = migrateExisting(ctx, writer)
+		err = verifyWriterSafety(ctx, writer)
+	}
+	if err == nil {
+		if initialize {
+			err = migrate(ctx, writer)
+		} else {
+			err = migrateExisting(ctx, writer)
+		}
 	}
 	if err == nil {
 		err = checkIntegrity(ctx, writer)
@@ -196,6 +219,41 @@ func openWithLock(ctx context.Context, path string, lock *fileLock, initialize b
 		return nil, fmt.Errorf("open reader: %w", classifyError(err, ErrInvalidStorage))
 	}
 	return &DB{writer: writer, reader: reader, lock: lock}, nil
+}
+
+// enableWAL switches a freshly created database to WAL journal mode and then
+// proves the writer connection keeps FULL synchronous. Initialization owns
+// the new file, so writing its header here is intended.
+func enableWAL(ctx context.Context, writer *sql.DB) error {
+	var mode string
+	if err := writer.QueryRowContext(ctx, `PRAGMA journal_mode=WAL`).Scan(&mode); err != nil {
+		return fmt.Errorf("%w: set WAL journal mode: %v", ErrInvalidStorage, err)
+	}
+	if mode != "wal" {
+		return fmt.Errorf("%w: journal mode is %q, want wal", ErrInvalidStorage, mode)
+	}
+	return verifyWriterSafety(ctx, writer)
+}
+
+// verifyWriterSafety proves the writer connection runs WAL with FULL
+// synchronous before any operation. Opening an existing database never
+// rewrites its header and never silently accepts a weaker durability mode.
+func verifyWriterSafety(ctx context.Context, writer *sql.DB) error {
+	var mode string
+	if err := writer.QueryRowContext(ctx, `PRAGMA journal_mode`).Scan(&mode); err != nil {
+		return classifyError(err, ErrInvalidStorage)
+	}
+	if mode != "wal" {
+		return fmt.Errorf("%w: journal mode is %q, want wal", ErrInvalidStorage, mode)
+	}
+	var synchronous int
+	if err := writer.QueryRowContext(ctx, `PRAGMA synchronous`).Scan(&synchronous); err != nil {
+		return classifyError(err, ErrInvalidStorage)
+	}
+	if synchronous != 2 { // FULL
+		return fmt.Errorf("%w: synchronous is %d, want FULL", ErrInvalidStorage, synchronous)
+	}
+	return nil
 }
 
 func openPool(ctx context.Context, path string, readOnly bool, maxConns int) (*sql.DB, error) {
@@ -221,8 +279,9 @@ func buildDSN(path string, readOnly bool) string {
 		q.Set("mode", "ro")
 		q.Set("_query_only", "on")
 	} else {
+		// No journal mode parameter: opening must never rewrite the database
+		// header. Initialization sets WAL explicitly; opening verifies it.
 		q.Set("mode", "rw")
-		q.Set("_journal_mode", "WAL")
 		q.Set("_synchronous", "FULL")
 		q.Set("_txlock", "immediate")
 	}
@@ -233,7 +292,12 @@ func buildDSN(path string, readOnly bool) string {
 func (db *DB) Writer() *sql.DB { return db.writer }
 func (db *DB) Reader() *sql.DB { return db.reader }
 
-// Close closes every connection before releasing the exclusive lock.
+// Close closes both pools and releases the exclusive lock only once every
+// physical connection has closed. sql.DB.Close leaves outstanding Conn and
+// Tx handles open, so while any connection remains Close returns
+// ErrConnectionsOpen and retains the lock: a competing process must not open
+// the storage underneath a live connection. Callers return outstanding
+// handles and retry Close; process shutdown fails closed with the lock held.
 func (db *DB) Close() error {
 	var errs []error
 	if err := db.writer.Close(); err != nil {
@@ -241,6 +305,11 @@ func (db *DB) Close() error {
 	}
 	if err := db.reader.Close(); err != nil {
 		errs = append(errs, fmt.Errorf("close reader: %w", err))
+	}
+	open := db.writer.Stats().OpenConnections + db.reader.Stats().OpenConnections
+	if open > 0 {
+		errs = append(errs, fmt.Errorf("%w: %d still open", ErrConnectionsOpen, open))
+		return errors.Join(errs...)
 	}
 	if err := db.lock.Release(); err != nil {
 		errs = append(errs, fmt.Errorf("release lock: %w", err))
@@ -287,11 +356,70 @@ func validateRegularFile(info os.FileInfo) error {
 	return nil
 }
 
+// validateWritableStorage proves the process can actually write the database
+// and create its sidecars before SQLite opens the file. SQLite's mode=rw
+// silently falls back to read-only on write-protected files, which would let
+// a read-only database serve traffic as if it were durable.
+func validateWritableStorage(path string) error {
+	file, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		return fmt.Errorf("%w: database file is not writable: %v", ErrInvalidStorage, err)
+	}
+	if err := file.Close(); err != nil {
+		return fmt.Errorf("%w: close database file probe: %v", ErrInvalidStorage, err)
+	}
+	probe, err := os.CreateTemp(filepath.Dir(path), ".moneyrows-write-probe-*")
+	if err != nil {
+		return fmt.Errorf("%w: database directory is not writable: %v", ErrInvalidStorage, err)
+	}
+	probeName := probe.Name()
+	if err := probe.Close(); err != nil {
+		os.Remove(probeName)
+		return fmt.Errorf("%w: close directory probe: %v", ErrInvalidStorage, err)
+	}
+	if err := os.Remove(probeName); err != nil {
+		return fmt.Errorf("%w: remove directory probe: %v", ErrInvalidStorage, err)
+	}
+	return nil
+}
+
+// validateExistingSidecars refuses sidecar files that could redirect or
+// block writes: symbolic links, non-regular or hardlinked files, and files
+// the process cannot write. A present rollback journal is always refused: a
+// WAL database never creates one, and SQLite would recover it with writes
+// before any validation could run.
+func validateExistingSidecars(path string) error {
+	for _, suffix := range sqliteSidecarSuffixes {
+		sidecar := path + suffix
+		info, err := os.Lstat(sidecar)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("inspect SQLite sidecar: %w", err)
+		}
+		if suffix == "-journal" {
+			return ErrStaleSidecars
+		}
+		if err := validateRegularFile(info); err != nil {
+			return err
+		}
+		file, err := os.OpenFile(sidecar, os.O_RDWR, 0)
+		if err != nil {
+			return fmt.Errorf("%w: sidecar %s is not writable: %v", ErrInvalidStorage, suffix, err)
+		}
+		if err := file.Close(); err != nil {
+			return fmt.Errorf("%w: close sidecar %s: %v", ErrInvalidStorage, suffix, err)
+		}
+	}
+	return nil
+}
+
 // removeCreatedFiles removes only files that Init verified absent before its
 // exclusive creation. The caller must still hold the storage lock.
 func removeCreatedFiles(path string) error {
 	var errs []error
-	for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
+	for _, suffix := range sqliteFileSuffixes {
 		if err := os.Remove(path + suffix); err != nil && !errors.Is(err, os.ErrNotExist) {
 			errs = append(errs, err)
 		}

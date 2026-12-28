@@ -47,17 +47,30 @@ func run(ctx context.Context, dataDir, worktreeID, worktreeRoot, command string)
 		db, err = database.Reset(ctx, path)
 	} else {
 		db, err = database.Open(ctx, path)
-		if errors.Is(err, database.ErrNotFound) {
+		switch {
+		case errors.Is(err, database.ErrNotFound):
 			db, err = database.Init(ctx, path)
 			if errors.Is(err, database.ErrExists) {
 				db, err = database.Open(ctx, path)
 			}
+		case errors.Is(err, database.ErrLockContended) && storageInUse(path):
+			// Setup is idempotent while development services run: the lock
+			// holder already initialized this storage and is using it.
+			return nil
 		}
 	}
 	if err != nil {
 		return err
 	}
 	return db.Close()
+}
+
+// storageInUse reports whether path is an existing non-empty regular file,
+// meaning another process holds the storage lock on initialized storage.
+// Symlinks and empty files do not count.
+func storageInUse(path string) bool {
+	info, err := os.Lstat(path)
+	return err == nil && info.Mode().IsRegular() && info.Size() > 0
 }
 
 func validateMarkers(dataDir, worktreeID, worktreeRoot string) error {

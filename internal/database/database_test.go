@@ -615,6 +615,410 @@ func TestSchemaMigrationsEnforcesStrictConstraints(t *testing.T) {
 	}
 }
 
+func TestCloseRefusesOutstandingWriterConn(t *testing.T) {
+	ctx := context.Background()
+	path := testPath(t)
+	db, err := Init(ctx, path)
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	conn, err := db.Writer().Conn(ctx)
+	if err != nil {
+		t.Fatalf("checkout writer connection: %v", err)
+	}
+
+	if err := db.Close(); !errors.Is(err, ErrConnectionsOpen) {
+		t.Fatalf("Close with outstanding connection: expected ErrConnectionsOpen, got %v", err)
+	}
+	// The lock must still be held: a competing Open is refused.
+	if other, err := Open(ctx, path); !errors.Is(err, ErrLockContended) {
+		if other != nil {
+			other.Close()
+		}
+		t.Fatalf("Open while Close retained the lock: expected ErrLockContended, got %v", err)
+	}
+	// The outstanding connection still works; retaining the lock is what
+	// prevents a second process from opening the same storage underneath it.
+	if err := conn.PingContext(ctx); err != nil {
+		t.Fatalf("outstanding connection ping: %v", err)
+	}
+	// Returning the connection and retrying Close releases the lock.
+	if err := conn.Close(); err != nil {
+		t.Fatalf("return connection: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("retry Close: %v", err)
+	}
+	reopened, err := Open(ctx, path)
+	if err != nil {
+		t.Fatalf("Open after lock release: %v", err)
+	}
+	reopened.Close()
+}
+
+func TestCloseRefusesOutstandingReaderConn(t *testing.T) {
+	ctx := context.Background()
+	path := testPath(t)
+	db, err := Init(ctx, path)
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	conn, err := db.Reader().Conn(ctx)
+	if err != nil {
+		t.Fatalf("checkout reader connection: %v", err)
+	}
+	defer conn.Close()
+
+	if err := db.Close(); !errors.Is(err, ErrConnectionsOpen) {
+		t.Fatalf("Close with outstanding reader connection: expected ErrConnectionsOpen, got %v", err)
+	}
+	if other, err := Open(ctx, path); !errors.Is(err, ErrLockContended) {
+		if other != nil {
+			other.Close()
+		}
+		t.Fatalf("Open while Close retained the lock: expected ErrLockContended, got %v", err)
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatalf("return connection: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("retry Close: %v", err)
+	}
+}
+
+func TestCloseRefusesOutstandingTransaction(t *testing.T) {
+	ctx := context.Background()
+	path := testPath(t)
+	db, err := Init(ctx, path)
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	tx, err := db.Writer().BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin transaction: %v", err)
+	}
+
+	if err := db.Close(); !errors.Is(err, ErrConnectionsOpen) {
+		t.Fatalf("Close with outstanding transaction: expected ErrConnectionsOpen, got %v", err)
+	}
+	if other, err := Open(ctx, path); !errors.Is(err, ErrLockContended) {
+		if other != nil {
+			other.Close()
+		}
+		t.Fatalf("Open while Close retained the lock: expected ErrLockContended, got %v", err)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatalf("rollback: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("retry Close: %v", err)
+	}
+	reopened, err := Open(ctx, path)
+	if err != nil {
+		t.Fatalf("Open after lock release: %v", err)
+	}
+	reopened.Close()
+}
+
+func TestOpenRefusesNonWritableFile(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses file permission bits")
+	}
+	ctx := context.Background()
+	path := testPath(t)
+	db, err := Init(ctx, path)
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read database: %v", err)
+	}
+	// Writable directory, read-only database file: SQLite mode=rw would
+	// silently fall back to read-only, so Open must prove writer capability.
+	if err := os.Chmod(path, 0o444); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	defer os.Chmod(path, 0o600)
+
+	if db, err := Open(ctx, path); !errors.Is(err, ErrInvalidStorage) {
+		if db != nil {
+			db.Close()
+		}
+		t.Fatalf("Open with read-only database file: expected ErrInvalidStorage, got %v", err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read database after refusal: %v", err)
+	}
+	if string(before) != string(after) {
+		t.Fatal("Open modified the read-only database file before refusing it")
+	}
+}
+
+func TestOpenRefusesNonWritableDirectory(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses file permission bits")
+	}
+	ctx := context.Background()
+	path := testPath(t)
+	db, err := Init(ctx, path)
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	// The lock file already exists, so lock acquisition succeeds; creating
+	// WAL sidecars in the read-only directory must still be refused.
+	if err := os.Chmod(filepath.Dir(path), 0o555); err != nil {
+		t.Fatalf("chmod directory: %v", err)
+	}
+	defer os.Chmod(filepath.Dir(path), 0o755)
+
+	if db, err := Open(ctx, path); !errors.Is(err, ErrInvalidStorage) {
+		if db != nil {
+			db.Close()
+		}
+		t.Fatalf("Open with read-only database directory: expected ErrInvalidStorage, got %v", err)
+	}
+}
+
+func TestOpenRefusesRollbackJournalModeWithoutRewriting(t *testing.T) {
+	ctx := context.Background()
+	path := testPath(t)
+	db, err := Init(ctx, path)
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	// Convert the initialized database to rollback journal mode with a plain
+	// connection, simulating a foreign tool rewriting the header.
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatalf("open raw: %v", err)
+	}
+	var mode string
+	if err := raw.QueryRow(`PRAGMA journal_mode=DELETE`).Scan(&mode); err != nil {
+		raw.Close()
+		t.Fatalf("switch to delete mode: %v", err)
+	}
+	if mode != "delete" {
+		raw.Close()
+		t.Fatalf("journal mode = %q, want delete", mode)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatalf("close raw: %v", err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read database: %v", err)
+	}
+
+	// Open must refuse the non-WAL database instead of silently rewriting
+	// its header back to WAL or accepting a weaker durability mode.
+	if db, err := Open(ctx, path); !errors.Is(err, ErrInvalidStorage) {
+		if db != nil {
+			db.Close()
+		}
+		t.Fatalf("Open with rollback journal mode: expected ErrInvalidStorage, got %v", err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read database after refusal: %v", err)
+	}
+	if string(before) != string(after) {
+		t.Fatal("Open rewrote the header of a database it refused")
+	}
+	raw, err = sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatalf("reopen raw: %v", err)
+	}
+	defer raw.Close()
+	if err := raw.QueryRow(`PRAGMA journal_mode`).Scan(&mode); err != nil {
+		t.Fatalf("read journal mode after refusal: %v", err)
+	}
+	if mode != "delete" {
+		t.Fatalf("journal mode after refusal = %q, want delete (header must be untouched)", mode)
+	}
+}
+
+func TestOpenRefusesUnsuitableSidecars(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("symlinked WAL", func(t *testing.T) {
+		path := testPath(t)
+		db, err := Init(ctx, path)
+		if err != nil {
+			t.Fatalf("Init: %v", err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		// The read-only reader connection closes last and cannot checkpoint
+		// away the WAL sidecar, so remove leftover sidecars before planting
+		// the foreign symlink.
+		for _, suffix := range sqliteSidecarSuffixes {
+			if err := os.Remove(path + suffix); err != nil && !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("remove leftover sidecar: %v", err)
+			}
+		}
+		target := filepath.Join(t.TempDir(), "foreign-wal")
+		if err := os.WriteFile(target, []byte("keep"), 0o600); err != nil {
+			t.Fatalf("write sidecar target: %v", err)
+		}
+		if err := os.Symlink(target, path+"-wal"); err != nil {
+			t.Fatalf("symlink sidecar: %v", err)
+		}
+		if db, err := Open(ctx, path); !errors.Is(err, ErrInvalidStorage) {
+			if db != nil {
+				db.Close()
+			}
+			t.Fatalf("Open with symlinked WAL sidecar: expected ErrInvalidStorage, got %v", err)
+		}
+		if got, err := os.ReadFile(target); err != nil || string(got) != "keep" {
+			t.Fatalf("symlink target changed: %q, %v", got, err)
+		}
+	})
+
+	t.Run("rollback journal present", func(t *testing.T) {
+		path := testPath(t)
+		db, err := Init(ctx, path)
+		if err != nil {
+			t.Fatalf("Init: %v", err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		// A WAL database never creates a rollback journal; its presence means
+		// a foreign tool opened the storage, and SQLite would recover it with
+		// writes before any validation could run.
+		if err := os.WriteFile(path+"-journal", []byte("foreign"), 0o600); err != nil {
+			t.Fatalf("write journal: %v", err)
+		}
+		if db, err := Open(ctx, path); !errors.Is(err, ErrStaleSidecars) {
+			if db != nil {
+				db.Close()
+			}
+			t.Fatalf("Open with rollback journal present: expected ErrStaleSidecars, got %v", err)
+		}
+	})
+}
+
+func TestInitPersistsWalInDatabaseHeader(t *testing.T) {
+	ctx := context.Background()
+	path := testPath(t)
+	db, err := Init(ctx, path)
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	// A plain connection without any journal DSN parameter must still see
+	// WAL: initialization persists the mode in the header instead of relying
+	// on every connection rewriting it.
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatalf("open raw: %v", err)
+	}
+	defer raw.Close()
+	var mode string
+	if err := raw.QueryRow(`PRAGMA journal_mode`).Scan(&mode); err != nil {
+		t.Fatalf("read journal mode: %v", err)
+	}
+	if mode != "wal" {
+		t.Fatalf("journal mode = %q, want wal persisted in the header", mode)
+	}
+}
+
+func TestOpenRefusesCopiedHistoryTable(t *testing.T) {
+	ctx := context.Background()
+
+	initAndClose := func(t *testing.T) string {
+		t.Helper()
+		path := testPath(t)
+		db, err := Init(ctx, path)
+		if err != nil {
+			t.Fatalf("Init: %v", err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		return path
+	}
+	replaceHistory := func(t *testing.T, path, createSQL string) {
+		t.Helper()
+		raw, err := sql.Open("sqlite", path)
+		if err != nil {
+			t.Fatalf("open raw: %v", err)
+		}
+		defer raw.Close()
+		if _, err := raw.Exec(`ALTER TABLE schema_migrations RENAME TO schema_migrations_original`); err != nil {
+			t.Fatalf("rename history: %v", err)
+		}
+		if _, err := raw.Exec(createSQL); err != nil {
+			t.Fatalf("create replacement history: %v", err)
+		}
+		if _, err := raw.Exec(`INSERT INTO schema_migrations SELECT version, checksum, applied_at FROM schema_migrations_original`); err != nil {
+			t.Fatalf("copy history rows: %v", err)
+		}
+		if _, err := raw.Exec(`DROP TABLE schema_migrations_original`); err != nil {
+			t.Fatalf("drop original history: %v", err)
+		}
+	}
+
+	t.Run("CREATE TABLE AS copy", func(t *testing.T) {
+		path := initAndClose(t)
+		// Rows and column names survive the copy, but STRICT, the primary
+		// key and NOT NULL constraints are lost.
+		replaceHistory(t, path, `CREATE TABLE schema_migrations AS SELECT version, checksum, applied_at FROM schema_migrations_original`)
+		if db, err := Open(ctx, path); !errors.Is(err, ErrInvalidHistory) {
+			if db != nil {
+				db.Close()
+			}
+			t.Fatalf("Open with copied history table: expected ErrInvalidHistory, got %v", err)
+		}
+	})
+
+	t.Run("STRICT without required columns", func(t *testing.T) {
+		path := initAndClose(t)
+		replaceHistory(t, path, `CREATE TABLE schema_migrations (
+			version INTEGER PRIMARY KEY,
+			checksum TEXT,
+			applied_at INTEGER
+		) STRICT`)
+		if db, err := Open(ctx, path); !errors.Is(err, ErrInvalidHistory) {
+			if db != nil {
+				db.Close()
+			}
+			t.Fatalf("Open with nullable history columns: expected ErrInvalidHistory, got %v", err)
+		}
+	})
+
+	t.Run("STRICT without primary key", func(t *testing.T) {
+		path := initAndClose(t)
+		replaceHistory(t, path, `CREATE TABLE schema_migrations (
+			version INTEGER,
+			checksum TEXT NOT NULL,
+			applied_at INTEGER NOT NULL
+		) STRICT`)
+		if db, err := Open(ctx, path); !errors.Is(err, ErrInvalidHistory) {
+			if db != nil {
+				db.Close()
+			}
+			t.Fatalf("Open with keyless history table: expected ErrInvalidHistory, got %v", err)
+		}
+	})
+}
+
 // assertPragmaString reads a string PRAGMA value and compares it.
 func assertPragmaString(t *testing.T, ctx context.Context, db *sql.DB, name, want string) {
 	t.Helper()

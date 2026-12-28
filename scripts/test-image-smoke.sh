@@ -145,6 +145,50 @@ docker rm "$extra_container_id" >/dev/null
 extra_container_id=""
 printf 'PASS: read-only storage exits nonzero with sanitized output\n'
 
+# --- Phase 4b: non-writable database file with a writable directory --------
+printf 'Phase 4b: serve refuses a non-writable database file\n'
+# SQLite mode=rw silently falls back to read-only on write-protected files, so
+# the image must prove writer capability itself. Initialize as the host user so
+# the host can restrict the file; the serve container still runs as the
+# image's non-root user 65532 with a writable directory.
+mkdir -p "$tmp/data-ro-file"
+chmod 0777 "$tmp/data-ro-file"
+docker run --rm \
+  --read-only \
+  --tmpfs /tmp \
+  --user "$(id -u):$(id -g)" \
+  --volume "$tmp/data-ro-file:/data" \
+  "$image" init >/dev/null
+[[ -f "$tmp/data-ro-file/moneyrows.db" ]] || {
+  printf 'FAIL: host-user init did not create the database file\n' >&2
+  exit 1
+}
+chmod 0444 "$tmp/data-ro-file/moneyrows.db"
+rm -f "$tmp/data-ro-file/moneyrows.db.lock"
+before="$(sha256sum "$tmp/data-ro-file/moneyrows.db")"
+extra_container_id="$(docker run -d \
+  --read-only \
+  --tmpfs /tmp \
+  --volume "$tmp/data-ro-file:/data" \
+  --publish 127.0.0.1::8080 \
+  --publish 127.0.0.1::9090 \
+  "$image" serve)"
+[[ "$extra_container_id" =~ ^[0-9a-f]{12,64}$ ]]
+if ! wait_for_exit "$extra_container_id"; then
+  printf 'FAIL: serve on a non-writable database file did not exit\n' >&2
+  exit 1
+fi
+[[ "$(docker inspect --format '{{.State.ExitCode}}' "$extra_container_id")" != "0" ]]
+assert_sanitized_failure "$extra_container_id" storage_invalid "$tmp/read-only-file.log"
+after="$(sha256sum "$tmp/data-ro-file/moneyrows.db")"
+[[ "$before" == "$after" ]] || {
+  printf 'FAIL: serve modified the non-writable database file before refusing it\n' >&2
+  exit 1
+}
+docker rm "$extra_container_id" >/dev/null
+extra_container_id=""
+printf 'PASS: non-writable database file with writable directory exits nonzero, sanitized, and unmodified\n'
+
 # --- Phase 5: serve with initialized database, probes, shutdown ------------
 printf 'Phase 5: serve, probes, and graceful shutdown\n'
 container_id="$(docker run -d \

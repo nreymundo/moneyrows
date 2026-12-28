@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 
 	"github.com/nreymundo/moneyrows/internal/database"
@@ -119,4 +120,42 @@ func TestRunResetPreservesMarkersAndUnknownFiles(t *testing.T) {
 		t.Fatalf("open reset database: %v", err)
 	}
 	reopened.Close()
+}
+
+func TestRunInitSucceedsWhileServicesHoldLock(t *testing.T) {
+	ctx := context.Background()
+	dataDir := filepath.Join(t.TempDir(), "data")
+	writeTestMarkers(t, dataDir, testWorktreeID, testRoot)
+	path := filepath.Join(dataDir, "moneyrows.db")
+	db, err := database.Init(ctx, path)
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	defer db.Close()
+
+	// Setup is idempotent while development services run: the lock holder
+	// already initialized this storage and is using it.
+	if err := run(ctx, dataDir, testWorktreeID, testRoot, "init"); err != nil {
+		t.Fatalf("init while services hold the lock: %v", err)
+	}
+}
+
+func TestRunInitFailsWhenLockHeldWithoutStorage(t *testing.T) {
+	ctx := context.Background()
+	dataDir := filepath.Join(t.TempDir(), "data")
+	writeTestMarkers(t, dataDir, testWorktreeID, testRoot)
+	lockFile, err := os.OpenFile(filepath.Join(dataDir, "moneyrows.db.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatalf("create lock file: %v", err)
+	}
+	defer lockFile.Close()
+	if err := syscall.Flock(int(lockFile.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatalf("flock: %v", err)
+	}
+
+	// A held lock without initialized storage is not an idempotent setup:
+	// something is initializing or holding foreign storage, so fail.
+	if err := run(ctx, dataDir, testWorktreeID, testRoot, "init"); !errors.Is(err, database.ErrLockContended) {
+		t.Fatalf("init with lock held and no storage: expected ErrLockContended, got %v", err)
+	}
 }

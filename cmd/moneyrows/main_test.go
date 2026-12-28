@@ -67,6 +67,39 @@ func TestRunServeFailsOnMissingDatabase(t *testing.T) {
 	}
 }
 
+func TestRunServeFailsOnNonWritableDatabase(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses file permission bits")
+	}
+	path := testDBPath(t)
+	t.Setenv("MONEYROWS_DATABASE_PATH", path)
+	t.Setenv("MONEYROWS_ADDR", "127.0.0.1:0")
+	t.Setenv("MONEYROWS_PROBES_ADDR", "127.0.0.1:0")
+
+	if err := runInit(); err != nil {
+		t.Fatalf("runInit: %v", err)
+	}
+	// A writable directory with a read-only database file must not serve:
+	// SQLite mode=rw would otherwise fall back to read-only silently.
+	if err := os.Chmod(path, 0o444); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	defer os.Chmod(path, 0o600)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- runServeContext(ctx, &probeState{}) }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, database.ErrInvalidStorage) {
+			t.Fatalf("expected ErrInvalidStorage, got %v", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("runServeContext kept serving on a non-writable database")
+	}
+}
+
 func TestProbesHandler(t *testing.T) {
 	path := testDBPath(t)
 	ctx := context.Background()

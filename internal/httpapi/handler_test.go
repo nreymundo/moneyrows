@@ -194,3 +194,22 @@ func TestHealthPathsReturn404OnMainListener(t *testing.T) {
 		}
 	}
 }
+
+func TestSimilarPrefixPathServesSPA(t *testing.T) {
+	t.Parallel()
+	h := httpapi.NewHandler(testFS())
+	// /healthy is not a health probe path; only the exact /health path and
+	// the /health/ prefix are reserved for the private probes listener.
+	for _, path := range []string{"/healthy", "/healthz"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Errorf("GET %s status = %d, want %d (SPA fallback)", path, rec.Code, http.StatusOK)
+		}
+		body, _ := io.ReadAll(rec.Result().Body)
+		if !strings.Contains(string(body), "app") {
+			t.Errorf("GET %s body = %q, want index.html content (SPA fallback)", path, body)
+		}
+	}
+}
