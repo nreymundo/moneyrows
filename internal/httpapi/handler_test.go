@@ -1,13 +1,18 @@
 package httpapi_test
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
+	"github.com/nreymundo/moneyrows/internal/database"
 	"github.com/nreymundo/moneyrows/internal/httpapi"
 )
 
@@ -60,7 +65,7 @@ func TestServeEmbeddedAsset(t *testing.T) {
 func TestSPAFallbackServesIndexForUnknownPath(t *testing.T) {
 	t.Parallel()
 	h := httpapi.NewHandler(testFS())
-	for _, path := range []string{"/entry", "/entry/"} {
+	for _, path := range []string{"/entry", "/entry/", "/healthy", "/healthz"} {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
@@ -180,4 +185,51 @@ func TestInvalidPathReturns400(t *testing.T) {
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("GET invalid path status = %d, want %d", rec.Code, http.StatusBadRequest)
 	}
+}
+
+func TestProbesStatuses(t *testing.T) {
+	t.Parallel()
+	db, err := database.Init(context.Background(), filepath.Join(t.TempDir(), "moneyrows.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	probes := &httpapi.Probes{}
+	handler := probes.Handler()
+	paths := []string{"/health/startup", "/health/live", "/health/ready"}
+	check := func(want ...int) {
+		for i, path := range paths {
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+			if rec.Code != want[i] {
+				t.Errorf("GET %s status = %d, want %d", path, rec.Code, want[i])
+			}
+		}
+	}
+	check(http.StatusServiceUnavailable, http.StatusOK, http.StatusServiceUnavailable) // before startup
+	probes.Reader.Store(db.Reader())
+	check(http.StatusOK, http.StatusOK, http.StatusOK) // serving
+	// Shutdown during the SQLite wait must still yield 503.
+	db.Reader().SetMaxOpenConns(1)
+	conn, err := db.Reader().Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { defer close(done); check(http.StatusOK, http.StatusOK, http.StatusServiceUnavailable) }()
+	for deadline := time.Now().Add(5 * time.Second); db.Reader().Stats().WaitCount == 0; runtime.Gosched() {
+		if time.Now().After(deadline) {
+			t.Fatal("readiness check never waited for a connection")
+		}
+	}
+	probes.Shutdown.Store(true)
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	check(http.StatusOK, http.StatusOK, http.StatusServiceUnavailable) // draining
+	probes.Shutdown.Store(false)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	check(http.StatusOK, http.StatusOK, http.StatusServiceUnavailable) // database closed
 }

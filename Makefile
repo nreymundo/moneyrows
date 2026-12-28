@@ -64,23 +64,35 @@ help: ## Show this help.
 
 ##@ Setup
 
-.PHONY: setup
-setup: ## Install frozen dependencies and initialize isolated development storage.
+# Host preparation never opens the development database.
+.PHONY: _host-prepare
+_host-prepare:
 	@bash "$(WORKTREE_ROOT)/scripts/worktree-env.sh" --write-env
 	@bash "$(WORKTREE_ROOT)/scripts/tls-cert.sh" "$(APP_HOST)" "$(OIDC_HOST)" "$(WORKTREE_ROOT)/.run/tls"
 	@$(_COMPOSE) build dev
 	@bash "$(WORKTREE_ROOT)/scripts/setup-storage.sh"
+
+.PHONY: prepare
+prepare: _host-prepare ## Prepare host state and install frozen dependencies without opening development storage.
+	@$(_RUN_DEV) dependencies
+
+.PHONY: setup
+setup: _host-prepare ## Install frozen dependencies and initialize missing development storage.
 	@$(_RUN_DEV) setup
 	@echo "Setup complete for $(COMPOSE_PROJECT_NAME). Run 'make dev' to start services."
 
+.PHONY: reset
+reset: _host-prepare ## Destroy and reinitialize this worktree's development database (dev-only, destructive).
+	@$(_RUN_DEV) reset
+
 .PHONY: web-build
-web-build: setup ## Build ignored Vite assets before Go embedding or tests.
+web-build: prepare ## Build ignored Vite assets before Go embedding or tests.
 	@$(_RUN_DEV) web-build
 
 ##@ Development
 
 .PHONY: dev
-dev: web-build ## Start Air, Vite HMR and mock OIDC; wait for real HTTPS/proxy readiness.
+dev: setup web-build ## Start Air, Vite HMR and mock OIDC; wait for real HTTPS/proxy readiness.
 	@$(_COMPOSE) up -d
 	@bash "$(WORKTREE_ROOT)/scripts/worktree-env.sh" --assign
 	@bash "$(WORKTREE_ROOT)/scripts/dev-ready.sh"
@@ -106,43 +118,43 @@ stop: ## Stop services while preserving dependencies and data.
 ##@ Quality
 
 .PHONY: fmt
-fmt: setup ## Apply formatting and safe fixes inside the development image.
+fmt: prepare ## Apply formatting and safe lint fixes inside the development image.
 	@$(_RUN_DEV) fmt
 
 .PHONY: lint
-lint: setup ## Run Go and frontend lint inside the development image.
+lint: prepare ## Run Go and frontend lint inside the development image.
 	@$(_RUN_DEV) lint
 
 .PHONY: generate
-generate: setup ## Explicitly regenerate OpenAPI and sqlc outputs after contract changes.
+generate: prepare ## Explicitly regenerate OpenAPI and sqlc outputs after contract changes.
 	@$(_RUN_DEV) generate
 
 .PHONY: check-generated
-check-generated: setup ## Validate contracts and detect generation drift without modifying tracked sources.
+check-generated: prepare ## Validate contracts and detect generation drift without modifying tracked sources.
 	@$(_RUN_DEV) check-generated
 
 .PHONY: _check-format
-_check-format: setup ## Verify formatting without changing tracked sources.
+_check-format: prepare ## Verify formatting without changing tracked sources.
 	@$(_RUN_DEV) _check-format
 
 .PHONY: test
-test: setup ## Run Go tests and frontend type checks inside the development image.
+test: prepare ## Run Go tests and frontend type checks inside the development image.
 	@$(_RUN_DEV) test
 
 .PHONY: test-go
-test-go: setup ## Run Go tests after building the embedded frontend.
+test-go: prepare ## Run Go tests after building the embedded frontend.
 	@$(_RUN_DEV) test-go
 
 .PHONY: test-web
-test-web: setup ## Run strict frontend type checks inside the development image.
+test-web: prepare ## Run strict frontend type checks inside the development image.
 	@$(_RUN_DEV) test-web
 
 .PHONY: test-race
-test-race: setup ## Run Go tests with the race detector.
+test-race: prepare ## Run Go tests with the race detector.
 	@$(_RUN_DEV) test-race
 
 .PHONY: _vet
-_vet: setup ## Run Go vet without modifying module files.
+_vet: prepare ## Run Go vet without modifying module files.
 	@$(_RUN_DEV) _vet
 
 .PHONY: test-destroy-guard
@@ -158,7 +170,7 @@ test-image-smoke: ## Smoke-test the production image on loopback with a read-onl
 	@bash "$(WORKTREE_ROOT)/scripts/test-image-smoke.sh"
 
 .PHONY: check
-check: setup ## Run inner quality checks and host-only safety regressions.
+check: prepare ## Run inner quality checks and host-only safety regressions.
 	@$(_RUN_DEV) check
 	@bash "$(WORKTREE_ROOT)/scripts/test-destroy-guard.sh"
 	@bash "$(WORKTREE_ROOT)/scripts/test-lifecycle.sh"
@@ -174,7 +186,7 @@ check-ci: check ## Reproduce every CI check locally, including race tests and th
 ##@ Build
 
 .PHONY: build
-build: setup ## Build the production executable with embedded frontend assets.
+build: prepare ## Build the production executable with embedded frontend assets.
 	@$(_RUN_DEV) build
 
 .PHONY: image

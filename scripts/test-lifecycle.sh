@@ -77,20 +77,34 @@ set +e
     DEV_UID=1000 DEV_GID=1000 \
     PNPM_STORE_VOLUME=moneyrows-pnpm-store \
     PNPM_STORE_DIR=/pnpm/store/1000 \
-    make test-web
+    bash -eo pipefail -c 'make test-web
+      make -n setup | grep "dev-database init"
+      ! make -n setup | grep -E "pnpm build|generate" || exit 1
+      make -n reset | grep "dev-database reset"
+      ! make -n reset | grep -E "pnpm build|generate" || exit 1
+      make -n generate | grep "generate\.sh"
+      ! make -n generate | grep -E "go (run|build|test)|dev-database" || exit 1'
 ) >"$fixture/inner/output" 2>&1
 status=$?
 set -e
 if [[ "$status" -eq 0 ]] && \
    grep -q 'typecheck' "$fixture/inner/pnpm.log" && \
+   ! grep -q 'dev-database' "$fixture/inner/go.log" && \
    [[ ! -s "$fixture/inner/docker.log" ]] && \
    [[ ! -e "$fixture/inner/.env" && ! -e "$fixture/inner/.run/identity.mk" ]]; then
   pass 'inner make test-web avoids Docker and host identity state'
 else
   fail 'inner make test-web crossed the host lifecycle boundary'
   cat "$fixture/inner/output" >&2
-  printf '%s\n' '--- docker log ---' >&2
-  cat "$fixture/inner/docker.log" >&2
+  printf '%s\n' '--- docker and go logs ---' >&2
+  cat "$fixture/inner/docker.log" "$fixture/inner/go.log" >&2
+fi
+
+if output="$(cd "$fixture/inner" && make -n test generate check reset 2>&1)" && \
+   ! grep -qF 'make --no-print-directory setup' <<<"$output"; then
+  pass 'host quality targets avoid the inner setup that opens the development database'
+else
+  fail 'host quality targets invoked the inner setup or failed to dry-run'; printf '%s\n' "$output" >&2
 fi
 
 # TLS signing keys must not remain in the checkout bind mount. Leaves contain

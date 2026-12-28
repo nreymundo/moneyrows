@@ -18,12 +18,44 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# expect_fail <code> [args...]: nonzero exit within 15s, exact code, no path or SQL leaks.
+expect_fail() {
+  local code="$1" id status logs; shift
+  id="$(docker run -d "$@")"
+  status="$(timeout 15 docker wait "$id" 2>/dev/null)" || status="timeout"
+  logs="$(docker logs "$id" 2>&1 || true)"
+  docker rm -f "$id" >/dev/null 2>&1 || true
+  [[ "$status" =~ ^[1-9][0-9]*$ ]] || { printf 'FAIL: %s: exit %s\n' "$code" "$status" >&2; exit 1; }
+  grep -qF "\"code\":\"$code\"" <<<"$logs" && ! grep -qE '/data/|moneyrows\.db|SELECT |INSERT |CREATE |PRAGMA |ALTER |DROP ' <<<"$logs" ||
+    { printf 'FAIL: %s: unsanitized output: %s\n' "$code" "$logs" >&2; exit 1; }
+}
+
 printf 'Building %s\n' "$image"
 docker build --target production --tag "$image" "$ROOT" >/dev/null
+
+# Disposable writable /data for the non-root image with a read-only rootfs.
+mkdir -p "$tmp/data" && chmod 0777 "$tmp/data"
+
+expect_fail database_missing --read-only --tmpfs /tmp --volume "$tmp/data:/data" "$image" serve
+[[ ! -e "$tmp/data/moneyrows.db" ]] || { printf 'FAIL: serve created a database file\n' >&2; exit 1; }
+docker run --rm --read-only --tmpfs /tmp --volume "$tmp/data:/data" "$image" init >/dev/null &&
+  [[ -f "$tmp/data/moneyrows.db" ]] || { printf 'FAIL: init did not create the database\n' >&2; exit 1; }
+expect_fail database_exists --read-only --tmpfs /tmp --volume "$tmp/data:/data" "$image" init
+expect_fail storage_invalid --read-only --tmpfs /tmp --volume "$tmp/data:/data:ro" "$image" serve
+# A read-only file in a writable directory isolates the file-level refusal.
+mkdir -p "$tmp/ro" && chmod 0777 "$tmp/ro"
+docker run --rm --read-only --tmpfs /tmp --user "$(id -u):$(id -g)" --volume "$tmp/ro:/data" "$image" init >/dev/null
+rm -f "$tmp/ro/moneyrows.db.lock" "$tmp/ro/moneyrows.db-wal" "$tmp/ro/moneyrows.db-shm"
+chmod 0444 "$tmp/ro/moneyrows.db"
+expect_fail storage_invalid --read-only --tmpfs /tmp --volume "$tmp/ro:/data" "$image" serve
+printf 'PASS: missing, existing, read-only mount and read-only file refusals fail closed\n'
+
 container_id="$(docker run -d \
   --read-only \
   --tmpfs /tmp \
+  --volume "$tmp/data:/data" \
   --publish 127.0.0.1::8080 \
+  --publish 127.0.0.1::9090 \
   "$image")"
 [[ "$container_id" =~ ^[0-9a-f]{12,64}$ ]]
 
@@ -49,6 +81,19 @@ if [[ "$ready" -ne 1 ]]; then
   printf 'FAIL: production server did not become ready\n' >&2
   exit 1
 fi
+
+probes_port_line="$(docker port "$container_id" 9090/tcp | tr -d '\r' | head -n 1)"
+[[ "$probes_port_line" =~ ^127\.0\.0\.1:([0-9]+)$ ]] || { printf 'FAIL: probes port is not loopback-only: %s\n' "$probes_port_line" >&2; exit 1; }
+for endpoint in startup live ready; do
+  code="$(curl --silent --noproxy '*' -o /dev/null -w '%{http_code}' "http://127.0.0.1:${BASH_REMATCH[1]}/health/$endpoint")"
+  [[ "$code" == 200 ]] || { printf 'FAIL: /health/%s returned %s\n' "$endpoint" "$code" >&2; exit 1; }
+done
+code="$(curl --silent --noproxy '*' -o /dev/null -w '%{http_code}' "$base/health/ready")"
+[[ "$code" == 404 ]] || { printf 'FAIL: /health/ready on main listener returned %s\n' "$code" >&2; exit 1; }
+printf 'PASS: probes return 200 on :9090 and are absent from the main listener\n'
+
+expect_fail database_locked --read-only --tmpfs /tmp --volume "$tmp/data:/data" "$image" serve
+printf 'PASS: competing replica fails sanitized on the held lock\n'
 
 grep -q 'Moneyrows' "$tmp/index.html"
 js_path="$(grep -oE 'src="[^"]+\.js"' "$tmp/index.html" | head -n 1 | cut -d'"' -f2)"
@@ -93,7 +138,15 @@ printf 'PASS: non-root read-only rootfs contains CA/timezone data and no develop
 
 docker stop --time 40 "$container_id" >/dev/null
 [[ "$(docker inspect --format '{{.State.ExitCode}}' "$container_id")" == '0' ]]
+# The same container restarts on its storage; the dynamic port is refreshed.
+docker start "$container_id" >/dev/null
+port_line="$(docker port "$container_id" 8080/tcp | tr -d '\r' | head -n 1)"
+[[ "$port_line" =~ ^127\.0\.0\.1:([0-9]+)$ ]] || { printf 'FAIL: restarted port is not loopback-only: %s\n' "$port_line" >&2; exit 1; }
+curl --silent --show-error --fail --noproxy '*' --retry 10 --retry-connrefused --retry-delay 1 --max-time 3 "http://127.0.0.1:${BASH_REMATCH[1]}/" -o /dev/null ||
+  { docker logs "$container_id" >&2; printf 'FAIL: restarted server did not become ready\n' >&2; exit 1; }
+docker stop --time 40 "$container_id" >/dev/null
+[[ "$(docker inspect --format '{{.State.ExitCode}}' "$container_id")" == '0' ]]
 docker rm "$container_id" >/dev/null
 container_id=""
-printf 'PASS: graceful shutdown exited zero; smoke container removed by created ID\n'
+printf 'PASS: graceful shutdown and restart exited zero; smoke container removed by created ID\n'
 printf 'All production image smoke tests passed.\n'

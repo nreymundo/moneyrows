@@ -30,12 +30,22 @@ help: ## Show commands available inside the development container.
 ##@ Setup
 
 .PHONY: setup
-setup: ## Install frozen dependencies using the injected container identity.
+setup: dependencies ## Install frozen dependencies and initialize missing development storage; idempotent while services run.
+	@cd "$(INNER_ROOT)" && go run ./scripts/dev-database init
+
+# The dev-only helper verifies the /data worktree markers before using the
+# production database code; it needs no frontend build.
+.PHONY: reset
+reset: dependencies ## Destroy and reinitialize this worktree's development database. DEV-ONLY, DESTRUCTIVE.
+	@cd "$(INNER_ROOT)" && go run ./scripts/dev-database reset
+
+.PHONY: dependencies
+dependencies:
 	@bash "$(INNER_ROOT)/scripts/setup-go-modules.sh"
 	@cd "$(INNER_ROOT)/web" && pnpm --store-dir "$(PNPM_STORE_DIR)" install --frozen-lockfile
 
 .PHONY: web-build
-web-build: setup ## Build ignored Vite assets before Go embedding or tests.
+web-build: dependencies ## Build ignored Vite assets before Go embedding or tests.
 	@cd "$(INNER_ROOT)/web" && pnpm build
 
 # Go source files exempt from generated directories (see
@@ -55,7 +65,7 @@ fmt: web-build ## Apply formatting and safe fixes inside the development image.
 	@cd "$(INNER_ROOT)/web" && pnpm lint:fix
 
 .PHONY: _check-format
-_check-format: setup ## Verify formatting without changing tracked sources.
+_check-format: dependencies ## Verify formatting without changing tracked sources.
 	@cd "$(INNER_ROOT)" && unformatted="$$(gofmt -l $(_INNER_GO_SOURCES))"; if [ -n "$$unformatted" ]; then printf "Unformatted Go files:\n%s\n" "$$unformatted" >&2; exit 1; fi
 	@cd "$(INNER_ROOT)/web" && pnpm exec prettier --check "src/**/*.{ts,tsx,css}" "*.{json,ts,html,mjs}" "scripts/*.mjs"
 
@@ -72,7 +82,7 @@ test-go: web-build ## Run Go tests after building the embedded frontend.
 	@cd "$(INNER_ROOT)" && go test ./...
 
 .PHONY: test-web
-test-web: setup ## Run strict frontend type checks directly inside the container.
+test-web: dependencies ## Run strict frontend type checks directly inside the container.
 	@cd "$(INNER_ROOT)/web" && pnpm typecheck
 
 .PHONY: test-race
@@ -80,23 +90,23 @@ test-race: web-build ## Run Go tests with the race detector.
 	@cd "$(INNER_ROOT)" && go test -race ./...
 
 .PHONY: test-vite-guard
-test-vite-guard: setup ## Verify the real Vite build refuses symlinked dist output.
+test-vite-guard: dependencies ## Verify the real Vite build refuses symlinked dist output.
 	@bash "$(INNER_ROOT)/scripts/test-vite-guard.sh"
 
 .PHONY: test-generation
-test-generation: setup ## Exercise generation, validation and drift detection on synthetic fixtures.
+test-generation: dependencies ## Exercise generation, validation and drift detection on synthetic fixtures.
 	@bash "$(INNER_ROOT)/scripts/test-generation.sh"
 
 .PHONY: test-setup-go-modules
-test-setup-go-modules: setup ## Verify dependency setup never mutates tracked module files.
+test-setup-go-modules: dependencies ## Verify dependency setup never mutates tracked module files.
 	@bash "$(INNER_ROOT)/scripts/test-setup-go-modules.sh"
 
 .PHONY: generate
-generate: setup ## Explicitly regenerate all OpenAPI and sqlc outputs after contract changes.
+generate: dependencies ## Explicitly regenerate all OpenAPI and sqlc outputs after contract changes.
 	@bash "$(INNER_ROOT)/scripts/generate.sh"
 
 .PHONY: check-generated
-check-generated: setup ## Validate contracts and detect generation drift without modifying tracked sources.
+check-generated: dependencies ## Validate contracts and detect generation drift without modifying tracked sources.
 	@bash "$(INNER_ROOT)/scripts/check-generated.sh"
 
 .PHONY: _vet
@@ -104,7 +114,7 @@ _vet: web-build ## Run Go vet without modifying module files.
 	@cd "$(INNER_ROOT)" && go vet ./...
 
 .PHONY: check
-check: setup _check-format lint test test-vite-guard test-generation test-setup-go-modules check-generated build _vet ## Run inner formatting, lint, tests, validation, drift and production build.
+check: dependencies _check-format lint test test-vite-guard test-generation test-setup-go-modules check-generated build _vet ## Run inner formatting, lint, tests, validation, drift and production build.
 	@echo "All inner checks passed; host lifecycle regressions run through the host make check target."
 
 ##@ Build

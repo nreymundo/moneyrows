@@ -3,10 +3,14 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
+	"database/sql"
 	"io"
 	"io/fs"
 	"net/http"
 	"strings"
+	"sync/atomic"
+	"time"
 )
 
 // reservedPrefixes are URL path prefixes owned by future API and auth slices.
@@ -43,6 +47,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "not implemented", http.StatusNotImplemented)
 			return
 		}
+	}
+	// Health probes are served only on the private probes listener; /healthy
+	// remains an ordinary SPA route.
+	if path == "/health" || strings.HasPrefix(path, "/health/") {
+		http.NotFound(w, r)
+		return
 	}
 
 	h.serveStatic(w, r, path)
@@ -135,4 +145,40 @@ func setSecurityHeaders(w http.ResponseWriter) {
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Set("X-Frame-Options", "DENY")
+}
+
+// Probes serves the private health endpoints. Reader is stored once the
+// application listener is bound; Shutdown forces readiness to 503.
+type Probes struct {
+	Reader   atomic.Pointer[sql.DB]
+	Shutdown atomic.Bool
+}
+
+func (p *Probes) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /health/startup", func(w http.ResponseWriter, r *http.Request) { status(w, p.Reader.Load() != nil) })
+	mux.HandleFunc("GET /health/live", func(w http.ResponseWriter, r *http.Request) { status(w, true) })
+	mux.HandleFunc("GET /health/ready", p.ready)
+	return mux
+}
+
+// ready reports 200 only after startup, before shutdown, with a live database.
+func (p *Probes) ready(w http.ResponseWriter, r *http.Request) {
+	db := p.Reader.Load()
+	if db == nil || p.Shutdown.Load() {
+		status(w, false)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	var one int
+	// Recheck Shutdown after the query: shutdown may begin while the query waits for a connection.
+	status(w, db.QueryRowContext(ctx, "SELECT 1").Scan(&one) == nil && !p.Shutdown.Load())
+}
+
+// status writes 503 when ok is false, leaving the default empty 200 otherwise.
+func status(w http.ResponseWriter, ok bool) {
+	if !ok {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}
 }
