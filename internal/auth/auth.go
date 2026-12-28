@@ -69,10 +69,8 @@ type Authenticator struct {
 }
 
 func NewAuthenticator(config Config, writer *sql.DB, now func() time.Time) *Authenticator {
-	if u, err := url.Parse(config.PublicURL); err == nil {
-		u.Host, u.Path = strings.TrimSuffix(strings.ToLower(u.Host), ":443"), strings.TrimSuffix(u.Path, "/")
-		config.PublicURL = u.String()
-	}
+	origin := strings.TrimSuffix(strings.ToLower(config.PublicURL), "/")
+	config.PublicURL = strings.TrimSuffix(origin, ":443")
 	return &Authenticator{Config: config, queries: sqlcdb.New(writer), now: now}
 }
 

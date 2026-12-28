@@ -9,17 +9,15 @@ const normalizePath = (p: string | null) => p?.replace(/\/+$/, "") || "/";
 const loginPath = (returnTo: string | null) =>
   `/auth/login?return_to=${normalizePath(returnTo) === "/entry" ? "/entry" : "/"}`;
 
-async function fetchSession(activity: boolean): Promise<string | null> {
-  const headers = activity ? { "X-Moneyrows-Activity": "1" } : {};
-  const r = await api.GET("/session", { headers });
-  if (r.response.status === 200 && r.data) return r.data.csrf_token;
-  if (r.response.status === 401) return null;
-  throw new Error("Session check failed");
-}
-
 const sessionQuery = (path: string, activity: boolean) => ({
   queryKey: ["session", path],
-  queryFn: () => fetchSession(activity),
+  queryFn: async () => {
+    const headers = activity ? { "X-Moneyrows-Activity": "1" } : {};
+    const r = await api.GET("/session", { headers });
+    if (r.response.status === 200 && r.data) return r.data.csrf_token;
+    if (r.response.status === 401) return null;
+    throw new Error("Session check failed");
+  },
 });
 
 export default function App() {
@@ -38,11 +36,11 @@ export default function App() {
     refetchOnReconnect: false,
     enabled: !isAuth,
   });
-
+  const csrf = session.isFetchedAfterMount ? session.data : undefined;
   const { status, mutate, reset } = useMutation({
     mutationFn: async () => {
       const { response } = await api.POST("/logout", {
-        headers: { "X-CSRF-Token": session.data },
+        headers: { "X-CSRF-Token": csrf },
       });
       if (response.status !== 204 && response.status !== 401)
         throw new Error("Logout failed");
@@ -52,23 +50,23 @@ export default function App() {
 
   useEffect(() => {
     if (isAuth || status === "pending") return;
-    if (status === "success" || (status === "error" && session.data === null)) {
+    if (status === "success" || (status === "error" && csrf === null)) {
       queryClient.clear();
       reset();
       void navigate("/signed-out", { replace: true });
       return;
     }
-    if (session.data === null) {
+    if (csrf === null) {
       window.location.assign(loginPath(path));
       return;
     }
-    if (session.data) headingRef.current?.focus();
+    if (csrf) headingRef.current?.focus();
     const onFocus = () => {
       void queryClient.prefetchQuery(sessionQuery(path, false));
     };
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
-  }, [isAuth, status, session.data, path, queryClient, navigate, reset]);
+  }, [isAuth, status, csrf, path, queryClient, navigate, reset]);
 
   if (isAuth) {
     const failed = path === "/sign-in-failed";
@@ -83,7 +81,7 @@ export default function App() {
     );
   }
 
-  if (session.status === "pending" || session.data === null)
+  if (!session.isFetchedAfterMount || csrf === null)
     return <p role="status">Loading…</p>;
   if (session.status === "error")
     return (

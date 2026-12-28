@@ -66,7 +66,9 @@ func TestIntegration(t *testing.T) {
 		require(query.Get("state") != "" && query.Get("nonce") != "" && query.Get("code_challenge") != "" && query.Get("code_challenge_method") == "S256" && query.Get("redirect_uri") == canonical+"/auth/callback", "bad authorize request: %v", query)
 		if bad == "issuer" {
 			req.Host = "wrong.example.com"
-		} else if bad != "" && bad != "failure" {
+		} else if bad == "failure" {
+			p.handleFailNext(httptest.NewRecorder(), nil)
+		} else if bad != "" {
 			query.Set(bad, "wrong")
 			req.URL.RawQuery = query.Encode()
 		}
@@ -119,9 +121,6 @@ func TestIntegration(t *testing.T) {
 	finish(callback, binding, failure)
 	for _, bad := range []string{"nonce", "code_challenge", "issuer", "failure"} {
 		callback, binding = login("/entry", bad)
-		if bad == "failure" {
-			p.handleFailNext(httptest.NewRecorder(), nil)
-		}
 		finish(callback, binding, failure)
 	}
 	callback, binding = login("/entry", "")

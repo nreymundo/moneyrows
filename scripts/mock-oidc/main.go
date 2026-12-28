@@ -147,7 +147,11 @@ func (p *provider) handleToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !validClientSecret(r) {
+	_, pass, basic := r.BasicAuth()
+	if !basic {
+		pass = r.Form.Get("client_secret")
+	}
+	if subtle.ConstantTimeCompare([]byte(pass), []byte(strings.TrimSpace(syntheticClientSecret))) != 1 {
 		writeOAuthError(w, "invalid_client", "client authentication failed")
 		return
 	}
@@ -241,14 +245,6 @@ func (p *provider) handleFailNext(w http.ResponseWriter, r *http.Request) {
 	p.mu.Unlock()
 	w.WriteHeader(http.StatusOK)
 	fmt.Fprint(w, "next token request will fail")
-}
-
-func validClientSecret(r *http.Request) bool {
-	_, pass, basic := r.BasicAuth()
-	if !basic {
-		pass = r.Form.Get("client_secret")
-	}
-	return subtle.ConstantTimeCompare([]byte(pass), []byte(strings.TrimSpace(syntheticClientSecret))) == 1
 }
 
 func requestIssuer(r *http.Request) string {

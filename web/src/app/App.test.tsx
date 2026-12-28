@@ -28,7 +28,7 @@ function renderApp(path = "/") {
 it("journey: open, navigate, focus, logout", async () => {
   const fetchMock = vi.fn<(request: Request) => Promise<Response>>();
   vi.stubGlobal("fetch", fetchMock);
-  for (const t of ["csrf-1", "csrf-2", "csrf-3"])
+  for (const t of ["csrf-1", "csrf-2", "csrf-1", "csrf-3"])
     fetchMock.mockResolvedValueOnce(Response.json({ csrf_token: t }));
   fetchMock
     .mockResolvedValueOnce(Response.json({ code: "csrf" }, { status: 403 }))
@@ -48,8 +48,10 @@ it("journey: open, navigate, focus, logout", async () => {
   await userEvent.click(screen.getByRole("link", { name: "Dashboard" }));
   await screen.findByRole("heading", { name: "Dashboard" });
 
+  await userEvent.click(screen.getByRole("link", { name: "Entry" }));
+  await waitFor(() => expect(document.activeElement?.tagName).toBe("H1"));
   window.dispatchEvent(new Event("focus"));
-  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(3));
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(4));
 
   await clickLogout();
   await screen.findByRole("alert");
@@ -62,7 +64,8 @@ it("journey: open, navigate, focus, logout", async () => {
       r.method === "POST" ? "x-csrf-token" : "x-moneyrows-activity",
     ),
   );
-  expect(headers).toEqual(["1", "1", null, "csrf-3", null, "csrf-4", null]);
+  const want = ["1", "1", "1", null, "csrf-3", null, "csrf-4", null];
+  expect(headers).toEqual(want);
   expect(qc.getQueryData(["transactions"])).toBeUndefined();
 });
 
