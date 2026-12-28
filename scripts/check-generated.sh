@@ -16,6 +16,18 @@
 # never follows symlinks (find -P). The frontend dependency tree is copied
 # into the disposable tree rather than symlinked, so regeneration cannot
 # write back into the checkout through a link.
+#
+# Generation containment: after copying, any symlink in the source tree
+# (outside installed dependencies) aborts the check before any generator runs,
+# so a generator can never write through a link into an external directory.
+# Generator configs are validated by scripts/generate.sh before any generator
+# runs (web/scripts/validate-generator-configs.mjs, parsing the YAML with the
+# pinned js-yaml dependency): only the supported outputs are accepted — sqlc
+# v2 Go output under internal/**/db and an oapi-codegen .go output under
+# internal/httpapi/generated, the directories declared in
+# scripts/generated-paths.conf. Absolute paths, ".." escapes, missing outputs
+# and undeclared directories are rejected before generation, so regeneration
+# cannot write outside the declared generated paths.
 
 set -euo pipefail
 # Generated path patterns use ** like the .gitattributes patterns they mirror.
@@ -23,7 +35,8 @@ shopt -s globstar nullglob
 
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 tmp="$(mktemp -d /tmp/moneyrows-check-generated.XXXXXX)"
-trap 'rm -rf -- "$tmp"' EXIT
+work="$(mktemp -d /tmp/moneyrows-check-generated-work.XXXXXX)"
+trap 'rm -rf -- "$tmp" "$work"' EXIT
 failures=0
 
 fail() {
@@ -72,9 +85,22 @@ tar -C "$root" \
 # Generation and validation resolve the pinned frontend tools through the
 # installed dependency tree. Copy it into the disposable tree (never symlink:
 # a link would let a generator write back into the checkout's volumes).
-# reflink=auto keeps the copy cheap on filesystems with copy-on-write.
+# -H dereferences a top-level symlink (some setups and the test fixtures link
+# node_modules) while preserving the internal pnpm symlinks. reflink=auto
+# keeps the copy cheap on filesystems with copy-on-write.
 if [[ -d "$root/web/node_modules" ]]; then
-  cp -r --reflink=auto "$root/web/node_modules" "$tmp/web/node_modules"
+  cp -rH --reflink=auto "$root/web/node_modules" "$tmp/web/node_modules"
+fi
+
+# Safety: abort before any validation or generation if the copied source tree
+# contains a symlink outside installed dependencies. A generator must never
+# write through a symlink into an external directory. Installed dependencies
+# (web/node_modules) are excluded: they are copied above and pnpm uses
+# internal symlinks legitimately.
+symlinks="$(find "$tmp" -path "$tmp/web/node_modules" -prune -o -type l -print)"
+if [[ -n "$symlinks" ]]; then
+  printf 'error: symlinks are not allowed in the source tree (outside installed dependencies):\n%s\n' "$symlinks" >&2
+  exit 1
 fi
 
 # Validate contract inputs with the pinned validators inside the copy.
@@ -115,18 +141,23 @@ while IFS= read -r raw_pattern; do
   done
 done < "$tmp/scripts/generated-paths.conf"
 
-# Regenerate inside the copy only.
+# Regenerate inside the copy only. scripts/generate.sh validates the generator
+# configs before running any generator, so regeneration cannot write outside
+# the declared generated paths.
 regenerated=1
 if ! (cd "$tmp" && bash scripts/generate.sh); then
   fail 'regeneration failed in the disposable copy'
   regenerated=0
 fi
 
-# Print every file under the generated paths of the tree rooted at $1.
-# Patterns are validated as above; find -P never follows symlinks, so a
-# symlinked generated directory cannot pull files from outside the tree.
-collect() {
-  local base="$1" raw_pattern pattern dir resolved
+# Print every file under the generated paths of the tree rooted at $1 into the
+# file at $2. Patterns are validated as above; find -P never follows symlinks,
+# so a symlinked generated directory cannot pull files from outside the tree.
+# Results go to a file rather than process substitution so fail() calls inside
+# this function propagate to the script's failure count.
+collect_to_file() {
+  local base="$1" output="$2" raw_pattern pattern dir resolved
+  : > "$output"
   while IFS= read -r raw_pattern; do
     case "$raw_pattern" in '' | '#'*) continue ;; esac
     if ! pattern="$(validate_pattern "$raw_pattern")"; then
@@ -139,12 +170,17 @@ collect() {
         fail "refusing to collect path outside the tree: $dir"
         continue
       fi
-      find -P "$resolved" -type f
+      find -P "$resolved" -type f >> "$output"
     done
   done < "$base/scripts/generated-paths.conf"
 }
 
 if [[ "$regenerated" -eq 1 ]]; then
+  collect_root="$work/collect-root"
+  collect_tmp="$work/collect-tmp"
+  collect_to_file "$root" "$collect_root"
+  collect_to_file "$tmp" "$collect_tmp"
+
   while IFS= read -r file; do
     rel="${file#"$root"/}"
     if [[ ! -f "$tmp/$rel" ]]; then
@@ -152,17 +188,22 @@ if [[ "$regenerated" -eq 1 ]]; then
     elif ! cmp -s "$file" "$tmp/$rel"; then
       fail "changed generated source (run make generate): $rel"
     fi
-  done < <(collect "$root")
+  done < "$collect_root"
 
   while IFS= read -r file; do
     rel="${file#"$tmp"/}"
     if [[ ! -f "$root/$rel" ]]; then
       fail "new generated source (not committed; run make generate): $rel"
     fi
-  done < <(collect "$tmp")
+  done < "$collect_tmp"
 fi
 
 if [[ "$failures" -ne 0 ]]; then
   exit 1
 fi
-printf 'Contract validation passed; generated sources match the pinned generators.\n'
+
+if [[ ! -f "$root/api/openapi.yaml" && ! -f "$root/sqlc.yaml" ]]; then
+  printf 'No contract inputs yet (owned by #11/#12); no generated sources to verify.\n'
+else
+  printf 'Contract validation passed; generated sources match the pinned generators.\n'
+fi

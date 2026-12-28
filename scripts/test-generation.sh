@@ -25,11 +25,12 @@ fail() {
 # The widget contract is fixture data only and models no application concept.
 make_fixture() {
   local dir="$1"
-  mkdir -p "$dir/scripts" "$dir/api" "$dir/web/src" "$dir/internal" "$dir/queries"
+  mkdir -p "$dir/scripts" "$dir/api" "$dir/web/src" "$dir/web/scripts" "$dir/internal" "$dir/queries"
   cp "$REPO_ROOT/scripts/generate.sh" "$REPO_ROOT/scripts/check-generated.sh" \
     "$REPO_ROOT/scripts/generated-paths.conf" "$dir/scripts/"
   cp "$REPO_ROOT/redocly.yaml" "$dir/redocly.yaml"
   cp "$REPO_ROOT/web/package.json" "$dir/web/package.json"
+  cp "$REPO_ROOT/web/scripts/validate-generator-configs.mjs" "$dir/web/scripts/"
   ln -s "$REPO_ROOT/web/node_modules" "$dir/web/node_modules"
 
   cat > "$dir/api/openapi.yaml" <<'EOF'
@@ -342,6 +343,193 @@ if [[ -f "$sentinel_file" ]] && ! grep -q 'sentinel-14' "$fixture/output"; then
   pass 'check-generated collection never follows symlinks outside the tree'
 else
   fail 'check-generated collection followed a symlink outside the tree'
+  cat "$fixture/output" >&2
+fi
+
+# 15. Safety: a symlink anywhere in the copied source tree (outside installed
+# dependencies) aborts the check BEFORE any generator runs, so a generator
+# cannot write through the link into an external directory. The external
+# sentinel directory must remain byte-identical with no added files.
+make_fixture "$fixture/f15"
+run_script "$fixture/f15" generate.sh
+sentinel_dir="$fixture/sentinel-15"
+mkdir -p "$sentinel_dir"
+printf 'precious\n' > "$sentinel_dir/important.txt"
+sentinel_before="$(cd "$sentinel_dir" && find . -type f -exec sha256sum {} + | sort)"
+# Replace a generated directory in the fixture with a symlink to the sentinel.
+rm -rf "$fixture/f15/internal/db"
+ln -s "$sentinel_dir" "$fixture/f15/internal/db"
+run_script "$fixture/f15" check-generated.sh
+sentinel_after="$(cd "$sentinel_dir" && find . -type f -exec sha256sum {} + | sort)"
+if [[ "$status" -ne 0 && "$sentinel_before" == "$sentinel_after" ]] && \
+   grep -qi 'symlink' "$fixture/output"; then
+  pass 'check-generated aborts on source-tree symlinks before generation'
+else
+  fail 'check-generated did not abort on a source-tree symlink or harmed the sentinel'
+  cat "$fixture/output" >&2
+fi
+
+# 16. Safety: a generator output outside the declared generated paths is
+# rejected before any generator runs. sqlc.yaml is redirected to
+# internal/store, which no pattern in generated-paths.conf declares, so
+# generation must fail without creating the directory.
+make_fixture "$fixture/f16"
+cat > "$fixture/f16/sqlc.yaml" <<'EOF'
+version: "2"
+sql:
+  - engine: sqlite
+    schema: schema.sql
+    queries: queries/
+    gen:
+      go:
+        package: db
+        out: internal/store
+EOF
+run_script "$fixture/f16" generate.sh
+if [[ "$status" -ne 0 && ! -d "$fixture/f16/internal/store" ]] && \
+   grep -q 'declared generated path' "$fixture/output"; then
+  pass 'generate rejects generator outputs outside declared generated paths'
+else
+  fail 'generate accepted a generator output outside declared generated paths'
+  cat "$fixture/output" >&2
+fi
+
+# 17. Safety: an absolute output path in sqlc.yaml is rejected before any
+# generator runs, so nothing is written to the external directory.
+make_fixture "$fixture/f17"
+sentinel_dir="$fixture/sentinel-17"
+mkdir -p "$sentinel_dir"
+cat > "$fixture/f17/sqlc.yaml" <<EOF
+version: "2"
+sql:
+  - engine: sqlite
+    schema: schema.sql
+    queries: queries/
+    gen:
+      go:
+        package: db
+        out: $sentinel_dir
+EOF
+run_script "$fixture/f17" generate.sh
+if [[ "$status" -ne 0 && -z "$(find "$sentinel_dir" -type f -print -quit)" ]] && \
+   grep -qi 'absolute' "$fixture/output"; then
+  pass 'generate rejects absolute output paths in sqlc.yaml'
+else
+  fail 'generate accepted an absolute output path in sqlc.yaml'
+  cat "$fixture/output" >&2
+fi
+
+# 18. Safety: a ".." output path in sqlc.yaml is rejected before any generator
+# runs, so nothing is written outside the project.
+make_fixture "$fixture/f18"
+sentinel_dir="$fixture/sentinel-18"
+mkdir -p "$sentinel_dir"
+cat > "$fixture/f18/sqlc.yaml" <<'EOF'
+version: "2"
+sql:
+  - engine: sqlite
+    schema: schema.sql
+    queries: queries/
+    gen:
+      go:
+        package: db
+        out: ../sentinel-18
+EOF
+run_script "$fixture/f18" generate.sh
+if [[ "$status" -ne 0 && -z "$(find "$sentinel_dir" -type f -print -quit)" ]] && \
+   grep -q '\.\.' "$fixture/output"; then
+  pass 'generate rejects ".." output paths in sqlc.yaml'
+else
+  fail 'generate accepted a ".." output path in sqlc.yaml'
+  cat "$fixture/output" >&2
+fi
+
+# 19. Safety: an absolute output path in oapi-codegen.yaml is rejected before
+# any generator runs, so nothing is written to the external directory.
+make_fixture "$fixture/f19"
+sentinel_dir="$fixture/sentinel-19"
+mkdir -p "$sentinel_dir"
+cat > "$fixture/f19/api/oapi-codegen.yaml" <<EOF
+package: generated
+output: $sentinel_dir/types.gen.go
+generate:
+  - types
+EOF
+run_script "$fixture/f19" generate.sh
+if [[ "$status" -ne 0 && -z "$(find "$sentinel_dir" -type f -print -quit)" ]] && \
+   grep -qi 'absolute' "$fixture/output"; then
+  pass 'generate rejects absolute output paths in oapi-codegen.yaml'
+else
+  fail 'generate accepted an absolute output path in oapi-codegen.yaml'
+  cat "$fixture/output" >&2
+fi
+
+# 20. Safety: a sqlc entry without a gen.go.out output is rejected before any
+# generator runs.
+make_fixture "$fixture/f20"
+cat > "$fixture/f20/sqlc.yaml" <<'EOF'
+version: "2"
+sql:
+  - engine: sqlite
+    schema: schema.sql
+    queries: queries/
+    gen:
+      go:
+        package: db
+EOF
+run_script "$fixture/f20" generate.sh
+if [[ "$status" -ne 0 ]] && grep -q 'gen.go.out is missing' "$fixture/output"; then
+  pass 'generate rejects a missing sqlc gen.go.out output'
+else
+  fail 'generate accepted a sqlc config without a gen.go.out output'
+  cat "$fixture/output" >&2
+fi
+
+# 21. Safety: an output mode other than go is rejected before any generator
+# runs.
+make_fixture "$fixture/f21"
+cat > "$fixture/f21/sqlc.yaml" <<'EOF'
+version: "2"
+sql:
+  - engine: sqlite
+    schema: schema.sql
+    queries: queries/
+    gen:
+      go:
+        package: db
+        out: internal/db
+      json:
+        out: internal/db
+EOF
+run_script "$fixture/f21" generate.sh
+if [[ "$status" -ne 0 ]] && grep -q 'only the go output' "$fixture/output"; then
+  pass 'generate rejects unsupported sqlc output modes'
+else
+  fail 'generate accepted an unsupported sqlc output mode'
+  cat "$fixture/output" >&2
+fi
+
+# 22. Safety: inline flow YAML cannot bypass output validation. The whole gen
+# mapping sits on one line, so line-oriented extraction never sees the output
+# path; the check must still reject the absolute path before any generator
+# runs and leave the external sentinel untouched.
+make_fixture "$fixture/f22"
+sentinel_dir="$fixture/sentinel-22"
+mkdir -p "$sentinel_dir"
+cat > "$fixture/f22/sqlc.yaml" <<EOF
+version: "2"
+sql:
+  - engine: sqlite
+    schema: schema.sql
+    queries: queries/
+    gen: {go: {package: db, out: $sentinel_dir}}
+EOF
+run_script "$fixture/f22" check-generated.sh
+if [[ "$status" -ne 0 && -z "$(find "$sentinel_dir" -type f -print -quit)" ]] && \
+   grep -qi 'absolute' "$fixture/output"; then
+  pass 'check-generated rejects inline YAML output paths before generation'
+else
+  fail 'check-generated accepted an inline YAML output path'
   cat "$fixture/output" >&2
 fi
 

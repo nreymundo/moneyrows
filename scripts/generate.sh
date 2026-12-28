@@ -14,11 +14,23 @@
 #   sqlc.yaml              sqlc config for the SQL schema and queries
 # TypeScript API types are generated from api/openapi.yaml into
 # web/src/api/generated/types.ts with the pinned openapi-typescript dependency.
+#
+# Before any generator runs, the configs are validated with the pinned js-yaml
+# dependency (web/scripts/validate-generator-configs.mjs): only the supported
+# outputs are accepted — sqlc v2 Go output under internal/**/db and an
+# oapi-codegen .go output under internal/httpapi/generated, the directories
+# declared in scripts/generated-paths.conf. Absolute paths, ".." escapes,
+# missing outputs, other plugins or output modes and undeclared directories
+# are rejected so a config cannot redirect generation outside them.
 
 set -euo pipefail
 
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "$root"
+
+if [[ -f sqlc.yaml || -f api/oapi-codegen.yaml ]]; then
+  node "$root/web/scripts/validate-generator-configs.mjs" "$root"
+fi
 
 if [[ -f api/openapi.yaml || -f api/oapi-codegen.yaml ]]; then
   if [[ ! -f api/openapi.yaml || ! -f api/oapi-codegen.yaml ]]; then
