@@ -36,7 +36,7 @@ printf -- '-- name: ListThings :many\nSELECT 1;\n' > "$fixture/query.sql"
 git -C "$fixture" add -A
 run_in "$fixture" pre-commit run --all-files
 expect 'accepts shebangs, directives, escaped/literal hashes, URLs and data heredocs' ok
-printf 'SHELL := /bin/bash # use bash\nhelp:\n\t@# Show all commands.\n\t-# Ignore errors.\n\t+# Always run.\n' > "$fixture/extra.mk"
+printf 'SHELL := /bin/bash # use bash\nhelp:\n\t@# Show all commands.\n\t-# Ignore errors.\n\t+# Always run.\n$(shell bash "$(_WT_MAKEFILE_DIR)/scripts/worktree-env.sh" --write-make # refresh identity)\n' > "$fixture/extra.mk"
 printf '%s\n' '#!/usr/bin/env bash' "cat <<'INNER'" '#!/usr/bin/env bash' '# parse the filter' "printf '%s\\n' ok" 'INNER' \
   "/bin/sh <<'DIRECT'" '# direct interpreter' 'DIRECT' > "$fixture/heredoc.sh"
 cat > "$fixture/literal.sh" <<'EOF'
@@ -59,7 +59,7 @@ git -C "$fixture" add -A
 run_in "$fixture" pre-commit run --all-files
 expect 'rejects prose comments' fail
 grep -E '^[A-Za-z0-9_.-]+:[0-9]+: ' "$test_output" | sort > "$TEST_TMP/actual"
-printf '%s\n' 'extra.mk:1: # use bash' 'extra.mk:3: # Show all commands.' 'extra.mk:4: # Ignore errors.' 'extra.mk:5: # Always run.' \
+printf '%s\n' 'extra.mk:1: # use bash' 'extra.mk:3: # Show all commands.' 'extra.mk:4: # Ignore errors.' 'extra.mk:5: # Always run.' 'extra.mk:6: # refresh identity' \
   'heredoc.sh:4: # parse the filter' 'heredoc.sh:8: # direct interpreter' \
   'literal.sh:1: # direct prose' 'literal.sh:3: # absolute prose' 'literal.sh:7: # wrapped prose' 'literal.sh:10: # env -u prose' \
   'main.go:3: // prose comment' 'page.html:1: /* block prose */' 'page.html:2: // line prose' | sort > "$TEST_TMP/expected"

@@ -122,7 +122,7 @@ def scan(language, data, base=0, direct=True):
             yield base + node.start_point.row + 1, text
         elif language == "make" and node.type == "text":
             yield from make_comments(node, base)
-        elif language == "make" and node.type == "recipe_line":
+        elif language == "make" and node.type in ("recipe_line", "shell_command"):
             yield from scan("bash", node.text.lstrip(b"@+-").replace(b"$$", b"$"), base + node.start_point.row, False)
         elif language == "bash" and node.type == "command":
             script = literal_shell_script(node)

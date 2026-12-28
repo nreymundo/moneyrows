@@ -28,7 +28,7 @@ This is the canonical guide for agents working in this repository. Apply it thro
 ### Implementation
 
 - Write idiomatic, self-explanatory code consistent with nearby conventions. Avoid dead code and unnecessary boilerplate.
-- Write self-explanatory code without comments. The pre-commit comment guard (`scripts/comment-lint.py`) rejects comments in tracked sources; only the narrow machine-consumed directives it encodes are allowed.
+- Write self-explanatory code without comments. The pre-commit comment guard (`scripts/comment-lint.py`) rejects comments in tracked sources; only the narrow machine-consumed directives it encodes are allowed. Extend its language mappings when adding a new source language.
 - Handle failures explicitly. Consider how errors and partial operations affect security, data integrity and reliability.
 
 ### Testing and verification
