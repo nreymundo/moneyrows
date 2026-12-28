@@ -27,7 +27,7 @@ func run(ctx context.Context, dataDir, worktreeID, worktreeRoot, command string)
 		return errors.New("expected init or reset with worktree identity")
 	}
 	// Markers must be regular files, never symlinks, matching this worktree.
-	if info, err := os.Lstat(dataDir); err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+	if info, err := os.Lstat(dataDir); err != nil || !info.IsDir() {
 		return errors.New("invalid storage markers")
 	}
 	for name, expected := range map[string]string{".moneyrows-worktree": worktreeID, ".moneyrows-path": worktreeRoot} {
