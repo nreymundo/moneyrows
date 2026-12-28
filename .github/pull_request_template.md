@@ -10,6 +10,6 @@ Closing link where applicable.
 
 Results and gaps.
 
-- [ ] Reviewed the full diff for [change size](https://github.com/nreymundo/moneyrows/blob/main/AGENTS.md#change-size), removed unnecessary code and explained substantial handwritten additions.
+- [ ] Met the [change size requirements](https://github.com/nreymundo/moneyrows/blob/main/AGENTS.md#change-size): size vs budget, cuts and justification reported.
 
 ## Risks and considerations
