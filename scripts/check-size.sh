@@ -1,7 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-base="${1:?usage: check-size.sh <base-revision> [budget], run from the repository root}"
+diff_args=()
+if [[ "${1:-}" == "--staged" ]]; then
+  diff_args=(--cached)
+  shift
+fi
+
+base="${1:?usage: check-size.sh [--staged] <base-revision> [budget], run from the repository root}"
 budget="${2:-1500}"
 if ! [[ "$budget" =~ ^[1-9][0-9]{0,3}$ ]] || (( budget > 1500 )); then
   printf 'error: budget must be an integer between 1 and 1500, got %s\n' "$budget" >&2
@@ -14,16 +20,18 @@ cd -- "$(git rev-parse --show-toplevel)"
 merge_base="$(git merge-base -- "$base" HEAD)"
 
 count_added() {
-  git diff --numstat --no-renames "$merge_base" -- "$@" | awk '{sum += $1} END {print sum+0}'
+  git diff "${diff_args[@]}" --numstat --no-renames "$merge_base" -- "$@" | awk '{sum += $1} END {print sum+0}'
 }
 
 excludes=( ':(exclude)*.md' ':(exclude)go.sum' ':(exclude)web/pnpm-lock.yaml' )
 
-tmp_index="$(mktemp)"
-trap 'rm -f -- "$tmp_index"' EXIT
-cp -- "$(git rev-parse --git-path index)" "$tmp_index"
-export GIT_INDEX_FILE="$tmp_index"
-git add -N -- .
+if (( ${#diff_args[@]} == 0 )); then
+  tmp_index="$(mktemp)"
+  trap 'rm -f -- "$tmp_index"' EXIT
+  cp -- "$(git rev-parse --git-path index)" "$tmp_index"
+  export GIT_INDEX_FILE="$tmp_index"
+  git add -N -- .
+fi
 
 total="$(count_added . "${excludes[@]}")"
 

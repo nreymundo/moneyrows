@@ -34,7 +34,7 @@ EOF
 printf 'package fixture\n\n//go:embed data.txt\nvar data string\n' > "$fixture/directive.go"
 printf -- '-- name: ListThings :many\nSELECT 1;\n' > "$fixture/query.sql"
 git -C "$fixture" add -A
-run_in "$fixture" pre-commit run --all-files
+run_in "$fixture" pre-commit run comment-lint --all-files
 expect 'accepts shebangs, directives, escaped/literal hashes, URLs and data heredocs' ok
 printf 'SHELL := /bin/bash # use bash\nhelp:\n\t@# Show all commands.\n\t-# Ignore errors.\n\t+# Always run.\n$(shell bash "$(_WT_MAKEFILE_DIR)/scripts/worktree-env.sh" --write-make # refresh identity)\n' > "$fixture/extra.mk"
 printf '%s\n' '#!/usr/bin/env bash' "cat <<'INNER'" '#!/usr/bin/env bash' '# parse the filter' "printf '%s\\n' ok" 'INNER' \
@@ -56,7 +56,7 @@ EOF
 printf '<style>/* block prose */</style>\n<script>// line prose</script>\n' > "$fixture/page.html"
 printf 'package fixture\n\n// prose comment\nvar X = 1\n' > "$fixture/main.go"
 git -C "$fixture" add -A
-run_in "$fixture" pre-commit run --all-files
+run_in "$fixture" pre-commit run comment-lint --all-files
 expect 'rejects prose comments' fail
 grep -E '^[A-Za-z0-9_.-]+:[0-9]+: ' "$test_output" | sort > "$TEST_TMP/actual"
 printf '%s\n' 'extra.mk:1: # use bash' 'extra.mk:3: # Show all commands.' 'extra.mk:4: # Ignore errors.' 'extra.mk:5: # Always run.' 'extra.mk:6: # refresh identity' \

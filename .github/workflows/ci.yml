@@ -137,7 +137,7 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/pre-commit"
           "$RUNNER_TEMP/pre-commit/bin/pip" install --quiet pre-commit==4.5.1
-          "$RUNNER_TEMP/pre-commit/bin/pre-commit" run --all-files --show-diff-on-failure
+          "$RUNNER_TEMP/pre-commit/bin/pre-commit" run comment-lint --all-files --show-diff-on-failure
       - name: Comment guard detection regressions
         run: PATH="$RUNNER_TEMP/pre-commit/bin:$PATH" bash scripts/test-comment-lint.sh
       - name: Host Make boundary, env ownership and TLS regressions

@@ -20,13 +20,22 @@ This is the canonical guide for agents working in this repository. Apply it thro
 
 ### Change size
 
-- One implementer owns a ticket and its review corrections by default. The coordinator names the behaviour already covered, the behaviour still missing and the fixtures and files both share instead of delegating overlapping work.
-- Every implementation, fix and review brief states the smallest complete change, its scope, the existing code and fixtures to reuse, the behaviour each test must prove and the assigned budget. The coordinator chooses and passes the budget before edits, estimated in gross added lines (Markdown, `go.sum` and `web/pnpm-lock.yaml` excluded): small fix 100, ordinary change 400, substantial change 800, exceptional change 1500.
-- Measure cumulative size with `scripts/check-size.sh <base-revision> [budget]` during implementation after each small increment, after every review fix and before review. Inspect and simplify the diff from 75% of the budget, stop expanding at 100% and never raise the assigned budget; the script defaults to 1500, accepts nothing higher locally and the pull request CI workflow enforces 1500.
-- Before committing, publishing or approving, inspect the full diff against the target branch, including new files, delegated changes and review fixes. Use `git diff --stat` and read the largest handwritten changes. Account for generated output separately.
+Before editing:
+- One implementer owns the ticket and its corrections. The coordinator separates the user's request from their own suggestions, names the smallest solution removing unnecessary code first, and lists required files and existing fixtures to reuse.
+- Every brief has separate Run (verification commands) and Keep (new tests/fixtures, not implementation; default none for wiring) lists. The implementer independently challenges excess, including coordinator requests; missing evidence means omit, verify directly and proceed.
+- The coordinator passes the budget in gross added lines (Markdown, `go.sum` and `web/pnpm-lock.yaml` excluded): small fix 100, ordinary change 400, substantial change 800, exceptional change 1500.
+
+During implementation:
+- Measure cumulative size with `scripts/check-size.sh <base-revision> [budget]` after each increment and review fix. Compare actual changed files and test hunks against the brief; unplanned tests, fixtures or duplicate implementations block until removed or a concrete gap is established.
+
+Review:
+- Inspect the full diff against the target branch including new files and review fixes; use `git diff --stat`, read the largest handwritten changes, account for generated output separately.
+- Reviewers identify concrete removable code or shared fixtures and judge the original user requirement even when the coordinator asked for more; demonstrated duplication blocks approval until cut or justified. Fixes stay tied to a requirement, reproducible defect, material risk or repository rule.
+- Report interventions, duplication found, size against budget and safety impact in the PR; the coordinator explains substantial handwritten additions that remain.
+
+Budget and commands:
+- `scripts/check-size.sh` defaults to 1500, accepts nothing higher locally, and CI enforces 1500. Simplify from 75% of budget, stop expanding at 100%, never raise the budget. The pre-commit `check-size` hook runs `scripts/check-size.sh --staged origin/main` on every commit, counting prior commits plus the staged diff against the merge-base with `origin/main`, ignoring unstaged and untracked changes; run `git fetch origin main` if the ref is missing.
 - Remove speculative behaviour and unnecessary layers. Preserve readability, safety checks and every acceptance criterion.
-- Reviewers must identify concrete removable code or shared fixtures; demonstrated duplication blocks approval until it is cut or justified. Requested fixes stay tied to a requirement, a reproducible defect, material risk or a repository rule.
-- Report user and coordinator interventions, duplication found, size against budget and any overruns, and safety impact in the PR; the coordinator explains substantial handwritten additions that remain.
 
 ### Implementation
 
@@ -39,7 +48,7 @@ This is the canonical guide for agents working in this repository. Apply it thro
 - Test observable behaviour, business rules, invariants and meaningful failures at the level that provides confidence most directly.
 - Prioritize risk over coverage targets. Avoid tests of framework behaviour, trivial plumbing or internal call sequences.
 - Hold tests to production code standards. Keep them deterministic, isolated and maintainable; use mocks sparingly.
-- Each test names the unique defect it catches that existing tests miss. Extend existing cases instead of adding parallel ones, cover one boundary per behaviour unless a distinct risk justifies more, and show the regression failing on the unfixed code where practical, without losing readability or safety.
+- Any retained new test names a unique uncovered failure with ongoing risk or an explicit requirement. Cover one boundary per behaviour unless a distinct risk justifies more, and show the regression failing on the unfixed code where practical. For glue such as hooks or CI config invoking existing commands, verify once via a real disposable invocation; add zero permanent tests by default. Preserve distinct security and integrity risk cases and required coverage; extend existing cases first.
 - Verify changes before reporting completion. State what was checked, what remains unverified and any uncertainty or limitations.
 
 ### Documentation
