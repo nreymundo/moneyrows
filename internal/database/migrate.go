@@ -220,7 +220,7 @@ func applyMigration(ctx context.Context, writer *sql.DB, m migration) error {
 	if err != nil {
 		return fmt.Errorf("%w: version %d: begin: %w", ErrMigrationFailed, m.version, err)
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }()
 	if _, err := tx.ExecContext(ctx, m.sql); err != nil {
 		return fmt.Errorf("%w: version %d: %w", ErrMigrationFailed, m.version, err)
 	}

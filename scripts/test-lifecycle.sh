@@ -40,6 +40,8 @@ mkdir -p "$fixture/inner/scripts" "$fixture/inner/bin" "$fixture/inner/web"
 cp "$REPO_ROOT/Makefile" "$REPO_ROOT/compose.yaml" "$fixture/inner/"
 cp "$REPO_ROOT/scripts/worktree-env.sh" "$fixture/inner/scripts/"
 cp "$REPO_ROOT/scripts/inner.mk" "$fixture/inner/scripts/"
+cp "$REPO_ROOT/scripts/setup-go-modules.sh" "$REPO_ROOT/scripts/generate.sh" "$fixture/inner/scripts/"
+cp "$REPO_ROOT/go.mod" "$REPO_ROOT/go.sum" "$fixture/inner/"
 cat > "$fixture/inner/bin/docker" <<'EOF'
 #!/usr/bin/env bash
 printf 'docker %s\n' "$*" >> "$FAKE_DOCKER_LOG"
@@ -523,7 +525,10 @@ else
 fi
 
 # Inner generation must open no database and compile no Go: it reads the
-# schema and queries directly, so it also regenerates missing generated output.
+# schema and queries directly through scripts/generate.sh, so it also
+# regenerates missing generated output. The fixture has no sqlc.yaml, so
+# generate.sh skips SQL generation; the assertion is that no database is
+# opened and no Go is compiled.
 : > "$fixture/inner/go.log"
 : > "$fixture/inner/pnpm.log"
 : > "$fixture/inner/sqlc.log"
@@ -549,10 +554,10 @@ set +e
 status=$?
 set -e
 if [[ "$status" -eq 0 ]] && \
-   grep -q 'sqlc generate' "$fixture/inner/sqlc.log" && \
    [[ ! -s "$fixture/inner/go.log" ]] && \
-   [[ ! -s "$fixture/inner/pnpm.log" ]]; then
-  pass 'inner generate runs sqlc without opening storage or compiling Go'
+   [[ ! -s "$fixture/inner/pnpm.log" ]] && \
+   ! grep -q 'dev-database' "$fixture/inner/go.log"; then
+  pass 'inner generate opens no storage and compiles no Go'
 else
   fail 'inner generate opened the development database or compiled Go'
   cat "$fixture/inner/generate-output" >&2
@@ -600,6 +605,35 @@ check_host_target check 'make --no-print-directory check' "$INNER_SETUP_INVOCATI
   'host check prepares dependencies without invoking inner setup'
 check_host_target reset 'make --no-print-directory reset' "$INNER_SETUP_INVOCATION" \
   'host reset does not require the inner setup that migrates the existing database'
+
+# Inner make must refuse the host-only check-ci target explicitly rather than
+# looking for a Docker socket inside the development image.
+mkdir -p "$fixture/inner-host-only/scripts"
+cp "$REPO_ROOT/Makefile" "$REPO_ROOT/compose.yaml" "$fixture/inner-host-only/"
+cp "$REPO_ROOT/scripts/worktree-env.sh" "$REPO_ROOT/scripts/inner.mk" \
+  "$fixture/inner-host-only/scripts/"
+set +e
+(
+  cd "$fixture/inner-host-only" && \
+    MONEYROWS_IN_CONTAINER=1 \
+    WORKTREE_ROOT=/host/checkout \
+    WORKTREE_ID=abc123def456 \
+    COMPOSE_PROJECT_NAME=moneyrows-abc123def456 \
+    APP_HOST=moneyrows-abc123def456.localhost \
+    OIDC_HOST=moneyrows-abc123def456-oidc.localhost \
+    DEV_UID=1000 DEV_GID=1000 \
+    PNPM_STORE_VOLUME=moneyrows-pnpm-store \
+    PNPM_STORE_DIR=/pnpm/store/1000 \
+    make check-ci
+) >"$fixture/inner-host-only/output" 2>&1
+status=$?
+set -e
+if [[ "$status" -ne 0 ]] && grep -q 'host lifecycle target' "$fixture/inner-host-only/output"; then
+  pass 'inner make refuses the host-only check-ci target'
+else
+  fail 'inner make did not refuse the host-only check-ci target'
+  cat "$fixture/inner-host-only/output" >&2
+fi
 
 if [[ "$failures" -ne 0 ]]; then
   printf '%s lifecycle regression(s) failed\n' "$failures" >&2

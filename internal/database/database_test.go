@@ -546,14 +546,14 @@ func TestWriterContentionIsBoundedAndRecoverable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin blocking immediate transaction: %v", err)
 	}
-	defer blockingTx.Rollback()
+	defer func() { _ = blockingTx.Rollback() }()
 
 	writeCtx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
 	defer cancel()
 	started := time.Now()
 	tx, err := db.Writer().BeginTx(writeCtx, nil)
 	if err == nil {
-		tx.Rollback()
+		_ = tx.Rollback()
 		t.Fatal("writer began while another connection held BEGIN IMMEDIATE")
 	}
 	if elapsed := time.Since(started); elapsed > 2*time.Second {
@@ -579,7 +579,7 @@ func TestWriterContentionIsBoundedAndRecoverable(t *testing.T) {
 	defer cancelBusy()
 	busyTx, err := busyDB.BeginTx(busyCtx, nil)
 	if err == nil {
-		busyTx.Rollback()
+		_ = busyTx.Rollback()
 		t.Fatal("short-timeout connection began despite the immediate write lock")
 	}
 	if !IsBusy(err) {
@@ -742,7 +742,7 @@ func TestOpenRefusesNonWritableFile(t *testing.T) {
 	if err := os.Chmod(path, 0o444); err != nil {
 		t.Fatalf("chmod: %v", err)
 	}
-	defer os.Chmod(path, 0o600)
+	defer func() { _ = os.Chmod(path, 0o600) }()
 
 	if db, err := Open(ctx, path); !errors.Is(err, ErrInvalidStorage) {
 		if db != nil {
@@ -777,7 +777,7 @@ func TestOpenRefusesNonWritableDirectory(t *testing.T) {
 	if err := os.Chmod(filepath.Dir(path), 0o555); err != nil {
 		t.Fatalf("chmod directory: %v", err)
 	}
-	defer os.Chmod(filepath.Dir(path), 0o755)
+	defer func() { _ = os.Chmod(filepath.Dir(path), 0o755) }()
 
 	if db, err := Open(ctx, path); !errors.Is(err, ErrInvalidStorage) {
 		if db != nil {

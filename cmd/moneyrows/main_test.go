@@ -84,7 +84,7 @@ func TestRunServeFailsOnNonWritableDatabase(t *testing.T) {
 	if err := os.Chmod(path, 0o444); err != nil {
 		t.Fatalf("chmod: %v", err)
 	}
-	defer os.Chmod(path, 0o600)
+	defer func() { _ = os.Chmod(path, 0o600) }()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -118,8 +118,8 @@ func TestProbesHandler(t *testing.T) {
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	go server.Serve(listener)
-	defer server.Shutdown(context.Background())
+	go func() { _ = server.Serve(listener) }()
+	defer func() { _ = server.Shutdown(context.Background()) }()
 
 	base := "http://" + listener.Addr().String()
 	client := &http.Client{Timeout: 5 * time.Second}

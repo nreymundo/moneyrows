@@ -95,7 +95,7 @@ reset: _host-prepare ## Destroy and reinitialize this worktree's development dat
 ##@ Generation
 
 .PHONY: generate
-generate: prepare ## Regenerate committed sqlc sources.
+generate: prepare ## Regenerate committed OpenAPI and sqlc sources after contract changes.
 	@$(_RUN_DEV) generate
 
 .PHONY: sqlc-vet
@@ -131,8 +131,16 @@ stop: ## Stop services while preserving dependencies and data.
 ##@ Quality
 
 .PHONY: fmt
-fmt: prepare ## Apply Go and Prettier formatting inside the development image.
+fmt: prepare ## Apply formatting and safe lint fixes inside the development image.
 	@$(_RUN_DEV) fmt
+
+.PHONY: lint
+lint: prepare ## Run Go and frontend lint inside the development image.
+	@$(_RUN_DEV) lint
+
+.PHONY: check-generated
+check-generated: prepare ## Validate contracts and detect generation drift without modifying tracked sources.
+	@$(_RUN_DEV) check-generated
 
 .PHONY: _check-format
 _check-format: prepare ## Verify formatting without changing tracked sources.
@@ -175,7 +183,14 @@ check: prepare ## Run inner quality checks and host-only safety regressions.
 	@$(_RUN_DEV) check
 	@bash "$(WORKTREE_ROOT)/scripts/test-destroy-guard.sh"
 	@bash "$(WORKTREE_ROOT)/scripts/test-lifecycle.sh"
+	@bash "$(WORKTREE_ROOT)/scripts/test-ci-aggregate.sh"
 	@echo "All applicable checks passed; tracked sources were not formatted by this target."
+
+.PHONY: check-ci
+check-ci: check ## Reproduce every CI check locally, including race tests and the production image smoke test.
+	@$(_RUN_DEV) test-race
+	@bash "$(WORKTREE_ROOT)/scripts/test-image-smoke.sh"
+	@echo "All CI-equivalent checks passed."
 
 ##@ Build
 

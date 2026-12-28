@@ -60,34 +60,27 @@ func Open(ctx context.Context, path string) (*DB, error) {
 	}
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
-		lock.Release()
-		return nil, ErrNotFound
+		return nil, errors.Join(ErrNotFound, lock.Release())
 	}
 	if err != nil {
-		lock.Release()
-		return nil, fmt.Errorf("inspect database: %w", err)
+		return nil, errors.Join(fmt.Errorf("inspect database: %w", err), lock.Release())
 	}
 	if err := validateRegularFile(info); err != nil {
-		lock.Release()
-		return nil, err
+		return nil, errors.Join(err, lock.Release())
 	}
 	if info.Size() == 0 {
-		lock.Release()
-		return nil, ErrInvalidStorage
+		return nil, errors.Join(ErrInvalidStorage, lock.Release())
 	}
 	if err := validateWritableStorage(path); err != nil {
-		lock.Release()
-		return nil, err
+		return nil, errors.Join(err, lock.Release())
 	}
 	if err := validateExistingSidecars(path); err != nil {
-		lock.Release()
-		return nil, err
+		return nil, errors.Join(err, lock.Release())
 	}
 
 	db, err := openWithLock(ctx, path, lock, false)
 	if err != nil {
-		lock.Release()
-		return nil, err
+		return nil, errors.Join(err, lock.Release())
 	}
 	return db, nil
 }

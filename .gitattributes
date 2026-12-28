@@ -1,5 +1,6 @@
 # Collapse generated files in GitHub reviews.
-# Generated sources are committed but never hand-edited.
+# Generated sources are committed but never hand-edited. The tooling list of
+# generated directories lives in scripts/generated-paths.conf; keep both in sync.
 
 # sqlc and oapi-codegen Go output
 internal/**/db/*.go linguist-generated=true

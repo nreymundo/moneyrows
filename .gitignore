@@ -17,6 +17,7 @@ go.work.sum
 # Web build output and installed dependencies are never committed.
 web/dist/
 web/node_modules/
+.pnpm-store/
 
 # Per-checkout Docker identity, certificates, assignments, and runtime state.
 .env

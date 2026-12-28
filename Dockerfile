@@ -8,6 +8,10 @@ ENV MONEYROWS_IN_CONTAINER=1 \
     COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 COPY --from=node:24.24.0-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 /usr/local/ /usr/local/
 
+# Installed with go install @version so the linter never alters the pinned
+# generator dependency graph in go.mod.
+ARG GOLANGCI_LINT_VERSION=2.16.0
+
 RUN apt-get update && apt-get install -y --no-install-recommends \
       bash ca-certificates curl gcc git make openssl tzdata \
     && rm -rf /var/lib/apt/lists/* \
@@ -20,6 +24,7 @@ RUN go mod download \
     && go build -o /usr/local/bin/air github.com/air-verse/air \
     && go build -o /usr/local/bin/oapi-codegen github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen \
     && go build -o /usr/local/bin/sqlc github.com/sqlc-dev/sqlc/cmd/sqlc \
+    && GOBIN=/usr/local/bin go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v${GOLANGCI_LINT_VERSION} \
     && rm -rf /go/pkg /root/.cache/go-build
 COPY scripts/dev-services.sh /usr/local/bin/dev-services.sh
 RUN chmod 0755 /usr/local/bin/dev-services.sh

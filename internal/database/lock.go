@@ -44,8 +44,8 @@ func (l *fileLock) Release() error {
 	if l.file == nil {
 		return nil
 	}
-	syscall.Flock(int(l.file.Fd()), syscall.LOCK_UN)
-	err := l.file.Close()
+	unlockErr := syscall.Flock(int(l.file.Fd()), syscall.LOCK_UN)
+	closeErr := l.file.Close()
 	l.file = nil
-	return err
+	return errors.Join(unlockErr, closeErr)
 }

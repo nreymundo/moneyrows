@@ -35,7 +35,7 @@ setup: dependencies ## Install frozen dependencies and initialize missing develo
 
 .PHONY: dependencies
 dependencies:
-	@cd "$(INNER_ROOT)" && go mod download
+	@bash "$(INNER_ROOT)/scripts/setup-go-modules.sh"
 	@cd "$(INNER_ROOT)/web" && pnpm --store-dir "$(PNPM_STORE_DIR)" install --frozen-lockfile
 
 .PHONY: web-build
@@ -57,26 +57,39 @@ reset: dependencies ## Destroy and reinitialize this worktree's development data
 # database and compile no Go, so they also regenerate missing generated output.
 
 .PHONY: generate
-generate: ## Regenerate committed sqlc sources.
-	@cd "$(INNER_ROOT)" && sqlc generate
+generate: ## Regenerate committed OpenAPI and sqlc sources.
+	@bash "$(INNER_ROOT)/scripts/generate.sh"
 	@echo "Generated sources updated; review and commit them separately from handwritten changes."
 
 .PHONY: sqlc-vet
 sqlc-vet: ## Validate SQL queries against the schema with sqlc vet.
 	@cd "$(INNER_ROOT)" && sqlc vet
 
+# Go source files exempt from generated directories (see
+# scripts/generated-paths.conf and .gitattributes): generated sources are
+# compiled and vetted but never formatted or style-linted. The web directory
+# is covered at its top level only (web/*.go); generated TypeScript lives
+# under web/src/api/generated and contains no Go sources.
+_INNER_GO_SOURCES = $$(find cmd internal scripts -name '*.go' -not -path '*/generated/*' -not -path '*/db/*') tools.go $$(find web -maxdepth 1 -name '*.go')
+
 ##@ Quality
 
 .PHONY: fmt
-fmt: dependencies ## Apply Go and Prettier formatting inside the development image, excluding generated Go.
-	@cd "$(INNER_ROOT)" && find cmd internal scripts -type f -name '*.go' ! -path '*/internal/db/*' ! -path '*/generated/*' -print0 | xargs -0 -r gofmt -w
-	@cd "$(INNER_ROOT)" && gofmt -w tools.go web/*.go
-	@cd "$(INNER_ROOT)/web" && pnpm exec prettier --write "src/**/*.{ts,tsx,css}" "*.{json,ts,html}"
+fmt: web-build ## Apply formatting and safe fixes inside the development image, excluding generated Go.
+	@cd "$(INNER_ROOT)" && gofmt -w $(_INNER_GO_SOURCES)
+	@cd "$(INNER_ROOT)" && golangci-lint run --fix ./...
+	@cd "$(INNER_ROOT)/web" && pnpm exec prettier --write "src/**/*.{ts,tsx,css}" "*.{json,ts,html,mjs}" "scripts/*.mjs"
+	@cd "$(INNER_ROOT)/web" && pnpm lint:fix
 
 .PHONY: _check-format
 _check-format: dependencies ## Verify formatting without changing tracked sources, excluding generated Go.
-	@cd "$(INNER_ROOT)" && unformatted="$$(find cmd internal scripts -type f -name '*.go' ! -path '*/internal/db/*' ! -path '*/generated/*' -print0 | xargs -0 -r gofmt -l; gofmt -l tools.go web/*.go)"; if [ -n "$$unformatted" ]; then printf "Unformatted Go files:\n%s\n" "$$unformatted" >&2; exit 1; fi
-	@cd "$(INNER_ROOT)/web" && pnpm exec prettier --check "src/**/*.{ts,tsx,css}" "*.{json,ts,html}"
+	@cd "$(INNER_ROOT)" && unformatted="$$(gofmt -l $(_INNER_GO_SOURCES))"; if [ -n "$$unformatted" ]; then printf "Unformatted Go files:\n%s\n" "$$unformatted" >&2; exit 1; fi
+	@cd "$(INNER_ROOT)/web" && pnpm exec prettier --check "src/**/*.{ts,tsx,css}" "*.{json,ts,html,mjs}" "scripts/*.mjs"
+
+.PHONY: lint
+lint: web-build ## Run Go and frontend lint without modifying tracked sources.
+	@cd "$(INNER_ROOT)" && golangci-lint run ./...
+	@cd "$(INNER_ROOT)/web" && pnpm lint
 
 .PHONY: test
 test: test-go test-web ## Run Go tests and frontend type checks.
@@ -97,12 +110,24 @@ test-race: web-build ## Run Go tests with the race detector.
 test-vite-guard: dependencies ## Verify the real Vite build refuses symlinked dist output.
 	@bash "$(INNER_ROOT)/scripts/test-vite-guard.sh"
 
+.PHONY: test-generation
+test-generation: dependencies ## Exercise generation, validation and drift detection on synthetic fixtures.
+	@bash "$(INNER_ROOT)/scripts/test-generation.sh"
+
+.PHONY: test-setup-go-modules
+test-setup-go-modules: dependencies ## Verify dependency setup never mutates tracked module files.
+	@bash "$(INNER_ROOT)/scripts/test-setup-go-modules.sh"
+
+.PHONY: check-generated
+check-generated: dependencies ## Validate contracts and detect generation drift without modifying tracked sources.
+	@bash "$(INNER_ROOT)/scripts/check-generated.sh"
+
 .PHONY: _vet
 _vet: web-build ## Run Go vet without modifying module files.
 	@cd "$(INNER_ROOT)" && go vet ./...
 
 .PHONY: check
-check: dependencies _check-format test test-vite-guard build _vet sqlc-vet ## Run inner formatting, tests, vet, SQL validation and production build.
+check: dependencies _check-format lint test test-vite-guard test-generation test-setup-go-modules check-generated build _vet sqlc-vet ## Run inner formatting, lint, tests, validation, drift, SQL validation and production build.
 	@echo "All inner checks passed; host lifecycle regressions run through the host make check target."
 
 ##@ Build
@@ -121,6 +146,6 @@ clean: ## Remove ignored build outputs while preserving data and dependencies.
 
 # Docker and host trust lifecycle operations are deliberately unavailable in
 # the inner image. Fail explicitly rather than looking for a Docker socket.
-.PHONY: dev urls status logs stop image destroy test-destroy-guard test-lifecycle test-image-smoke
-dev urls status logs stop image destroy test-destroy-guard test-lifecycle test-image-smoke:
+.PHONY: dev urls status logs stop image destroy check-ci test-destroy-guard test-lifecycle test-image-smoke
+dev urls status logs stop image destroy check-ci test-destroy-guard test-lifecycle test-image-smoke:
 	@echo "error: $(MAKECMDGOALS) is a host lifecycle target; run it on the host through Compose" >&2; exit 1
