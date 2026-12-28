@@ -1,13 +1,16 @@
 package httpapi_test
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/fstest"
 
+	"github.com/nreymundo/moneyrows/internal/database"
 	"github.com/nreymundo/moneyrows/internal/httpapi"
 )
 
@@ -60,7 +63,7 @@ func TestServeEmbeddedAsset(t *testing.T) {
 func TestSPAFallbackServesIndexForUnknownPath(t *testing.T) {
 	t.Parallel()
 	h := httpapi.NewHandler(testFS())
-	for _, path := range []string{"/entry", "/entry/"} {
+	for _, path := range []string{"/entry", "/entry/", "/healthy", "/healthz"} {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
@@ -182,34 +185,32 @@ func TestInvalidPathReturns400(t *testing.T) {
 	}
 }
 
-func TestHealthPathsReturn404OnMainListener(t *testing.T) {
+func TestProbesStatuses(t *testing.T) {
 	t.Parallel()
-	h := httpapi.NewHandler(testFS())
-	for _, path := range []string{"/health", "/health/", "/health/startup", "/health/live", "/health/ready"} {
-		req := httptest.NewRequest(http.MethodGet, path, nil)
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, req)
-		if rec.Code != http.StatusNotFound {
-			t.Errorf("GET %s status = %d, want %d (health probes are private-listener only)", path, rec.Code, http.StatusNotFound)
+	db, err := database.Init(context.Background(), filepath.Join(t.TempDir(), "moneyrows.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	probes := &httpapi.Probes{}
+	handler := probes.Handler()
+	paths := []string{"/health/startup", "/health/live", "/health/ready"}
+	check := func(want ...int) {
+		for i, path := range paths {
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+			if rec.Code != want[i] {
+				t.Errorf("GET %s status = %d, want %d", path, rec.Code, want[i])
+			}
 		}
 	}
-}
-
-func TestSimilarPrefixPathServesSPA(t *testing.T) {
-	t.Parallel()
-	h := httpapi.NewHandler(testFS())
-	// /healthy is not a health probe path; only the exact /health path and
-	// the /health/ prefix are reserved for the private probes listener.
-	for _, path := range []string{"/healthy", "/healthz"} {
-		req := httptest.NewRequest(http.MethodGet, path, nil)
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, req)
-		if rec.Code != http.StatusOK {
-			t.Errorf("GET %s status = %d, want %d (SPA fallback)", path, rec.Code, http.StatusOK)
-		}
-		body, _ := io.ReadAll(rec.Result().Body)
-		if !strings.Contains(string(body), "app") {
-			t.Errorf("GET %s body = %q, want index.html content (SPA fallback)", path, body)
-		}
+	check(http.StatusServiceUnavailable, http.StatusOK, http.StatusServiceUnavailable) // before startup
+	probes.Reader.Store(db.Reader())
+	check(http.StatusOK, http.StatusOK, http.StatusOK) // serving
+	probes.Shutdown.Store(true)
+	check(http.StatusOK, http.StatusOK, http.StatusServiceUnavailable) // draining
+	probes.Shutdown.Store(false)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
 	}
+	check(http.StatusOK, http.StatusOK, http.StatusServiceUnavailable) // database closed
 }

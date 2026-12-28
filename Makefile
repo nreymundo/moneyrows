@@ -64,8 +64,7 @@ help: ## Show this help.
 
 ##@ Setup
 
-# Host preparation never opens the development database: it generates TLS
-# material, builds the development image and preflights the isolated volumes.
+# Host preparation never opens the development database.
 .PHONY: _host-prepare
 _host-prepare:
 	@bash "$(WORKTREE_ROOT)/scripts/worktree-env.sh" --write-env
@@ -82,25 +81,13 @@ setup: _host-prepare ## Install frozen dependencies and initialize missing devel
 	@$(_RUN_DEV) setup
 	@echo "Setup complete for $(COMPOSE_PROJECT_NAME). Run 'make dev' to start services."
 
-.PHONY: web-build
-web-build: prepare ## Build ignored Vite assets before Go embedding or tests.
-	@$(_RUN_DEV) web-build
-
-##@ Database
-
 .PHONY: reset
 reset: _host-prepare ## Destroy and reinitialize this worktree's development database (dev-only, destructive).
 	@$(_RUN_DEV) reset
 
-##@ Generation
-
-.PHONY: generate
-generate: prepare ## Regenerate committed OpenAPI and sqlc sources after contract changes.
-	@$(_RUN_DEV) generate
-
-.PHONY: sqlc-vet
-sqlc-vet: prepare ## Validate SQL queries against the schema with sqlc vet.
-	@$(_RUN_DEV) sqlc-vet
+.PHONY: web-build
+web-build: prepare ## Build ignored Vite assets before Go embedding or tests.
+	@$(_RUN_DEV) web-build
 
 ##@ Development
 
@@ -137,6 +124,10 @@ fmt: prepare ## Apply formatting and safe lint fixes inside the development imag
 .PHONY: lint
 lint: prepare ## Run Go and frontend lint inside the development image.
 	@$(_RUN_DEV) lint
+
+.PHONY: generate
+generate: prepare ## Explicitly regenerate OpenAPI and sqlc outputs after contract changes.
+	@$(_RUN_DEV) generate
 
 .PHONY: check-generated
 check-generated: prepare ## Validate contracts and detect generation drift without modifying tracked sources.

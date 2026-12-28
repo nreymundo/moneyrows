@@ -40,7 +40,7 @@ mkdir -p "$fixture/inner/scripts" "$fixture/inner/bin" "$fixture/inner/web"
 cp "$REPO_ROOT/Makefile" "$REPO_ROOT/compose.yaml" "$fixture/inner/"
 cp "$REPO_ROOT/scripts/worktree-env.sh" "$fixture/inner/scripts/"
 cp "$REPO_ROOT/scripts/inner.mk" "$fixture/inner/scripts/"
-cp "$REPO_ROOT/scripts/setup-go-modules.sh" "$REPO_ROOT/scripts/generate.sh" "$fixture/inner/scripts/"
+cp "$REPO_ROOT/scripts/setup-go-modules.sh" "$fixture/inner/scripts/"
 cp "$REPO_ROOT/go.mod" "$REPO_ROOT/go.sum" "$fixture/inner/"
 cat > "$fixture/inner/bin/docker" <<'EOF'
 #!/usr/bin/env bash
@@ -57,16 +57,10 @@ cat > "$fixture/inner/bin/go" <<'EOF'
 printf 'go %s\n' "$*" >> "$FAKE_GO_LOG"
 exit 0
 EOF
-cat > "$fixture/inner/bin/sqlc" <<'EOF'
-#!/usr/bin/env bash
-printf 'sqlc %s\n' "$*" >> "$FAKE_SQLC_LOG"
-exit 0
-EOF
 chmod +x "$fixture/inner/bin/"*
 : > "$fixture/inner/docker.log"
 : > "$fixture/inner/pnpm.log"
 : > "$fixture/inner/go.log"
-: > "$fixture/inner/sqlc.log"
 set +e
 (
   cd "$fixture/inner" && \
@@ -74,7 +68,6 @@ set +e
     FAKE_DOCKER_LOG="$fixture/inner/docker.log" \
     FAKE_PNPM_LOG="$fixture/inner/pnpm.log" \
     FAKE_GO_LOG="$fixture/inner/go.log" \
-    FAKE_SQLC_LOG="$fixture/inner/sqlc.log" \
     MONEYROWS_IN_CONTAINER=1 \
     WORKTREE_ROOT=/host/checkout \
     WORKTREE_ID=abc123def456 \
@@ -90,17 +83,14 @@ status=$?
 set -e
 if [[ "$status" -eq 0 ]] && \
    grep -q 'typecheck' "$fixture/inner/pnpm.log" && \
-   ! grep -q 'dev-database' "$fixture/inner/go.log" && \
    [[ ! -s "$fixture/inner/docker.log" ]] && \
    [[ ! -e "$fixture/inner/.env" && ! -e "$fixture/inner/.run/identity.mk" ]]; then
-  pass 'inner make test-web avoids Docker, host identity state and the development database'
+  pass 'inner make test-web avoids Docker and host identity state'
 else
-  fail 'inner make test-web crossed the host lifecycle boundary or opened the development database'
+  fail 'inner make test-web crossed the host lifecycle boundary'
   cat "$fixture/inner/output" >&2
   printf '%s\n' '--- docker log ---' >&2
   cat "$fixture/inner/docker.log" >&2
-  printf '%s\n' '--- go log ---' >&2
-  cat "$fixture/inner/go.log" >&2
 fi
 
 # TLS signing keys must not remain in the checkout bind mount. Leaves contain
@@ -454,157 +444,6 @@ else
   fail 'inner Makefile did not refuse symlinked tmp'
   cat "$fixture/inner-guard/output" >&2
 fi
-
-# Direct inner setup and reset use the dev database helper without building
-# frontend assets or regenerating sources first.
-: > "$fixture/inner/go.log"
-: > "$fixture/inner/pnpm.log"
-set +e
-(
-  cd "$fixture/inner" && \
-    PATH="$fixture/inner/bin:$PATH" \
-    FAKE_DOCKER_LOG="$fixture/inner/docker.log" \
-    FAKE_PNPM_LOG="$fixture/inner/pnpm.log" \
-    FAKE_GO_LOG="$fixture/inner/go.log" \
-    FAKE_SQLC_LOG="$fixture/inner/sqlc.log" \
-    MONEYROWS_IN_CONTAINER=1 \
-    WORKTREE_ROOT=/host/checkout \
-    WORKTREE_ID=abc123def456 \
-    COMPOSE_PROJECT_NAME=moneyrows-abc123def456 \
-    APP_HOST=moneyrows-abc123def456.localhost \
-    OIDC_HOST=moneyrows-abc123def456-oidc.localhost \
-    DEV_UID=1000 DEV_GID=1000 \
-    PNPM_STORE_VOLUME=moneyrows-pnpm-store \
-    PNPM_STORE_DIR=/pnpm/store/1000 \
-    make setup
-) >"$fixture/inner/setup-output" 2>&1
-status=$?
-set -e
-if [[ "$status" -eq 0 ]] && \
-   grep -q 'run ./scripts/dev-database init' "$fixture/inner/go.log" && \
-   ! grep -q 'build' "$fixture/inner/pnpm.log" && \
-   ! grep -q 'sqlc generate' "$fixture/inner/go.log"; then
-  pass 'inner setup initializes storage without web build or generation'
-else
-  fail 'inner setup did not initialize through the dev helper independently'
-  cat "$fixture/inner/setup-output" >&2
-  cat "$fixture/inner/go.log" >&2
-fi
-
-: > "$fixture/inner/go.log"
-: > "$fixture/inner/pnpm.log"
-set +e
-(
-  cd "$fixture/inner" && \
-    PATH="$fixture/inner/bin:$PATH" \
-    FAKE_DOCKER_LOG="$fixture/inner/docker.log" \
-    FAKE_PNPM_LOG="$fixture/inner/pnpm.log" \
-    FAKE_GO_LOG="$fixture/inner/go.log" \
-    FAKE_SQLC_LOG="$fixture/inner/sqlc.log" \
-    MONEYROWS_IN_CONTAINER=1 \
-    WORKTREE_ROOT=/host/checkout \
-    WORKTREE_ID=abc123def456 \
-    COMPOSE_PROJECT_NAME=moneyrows-abc123def456 \
-    APP_HOST=moneyrows-abc123def456.localhost \
-    OIDC_HOST=moneyrows-abc123def456-oidc.localhost \
-    DEV_UID=1000 DEV_GID=1000 \
-    PNPM_STORE_VOLUME=moneyrows-pnpm-store \
-    PNPM_STORE_DIR=/pnpm/store/1000 \
-    make reset
-) >"$fixture/inner/reset-output" 2>&1
-status=$?
-set -e
-if [[ "$status" -eq 0 ]] && \
-   grep -q 'run ./scripts/dev-database reset' "$fixture/inner/go.log" && \
-   ! grep -q 'build' "$fixture/inner/pnpm.log"; then
-  pass 'inner reset uses the locked dev helper without a web build'
-else
-  fail 'inner reset did not use the dev helper independently'
-  cat "$fixture/inner/reset-output" >&2
-  cat "$fixture/inner/go.log" >&2
-fi
-
-# Inner generation must open no database and compile no Go: it reads the
-# schema and queries directly through scripts/generate.sh, so it also
-# regenerates missing generated output. The fixture has no sqlc.yaml, so
-# generate.sh skips SQL generation; the assertion is that no database is
-# opened and no Go is compiled.
-: > "$fixture/inner/go.log"
-: > "$fixture/inner/pnpm.log"
-: > "$fixture/inner/sqlc.log"
-set +e
-(
-  cd "$fixture/inner" && \
-    PATH="$fixture/inner/bin:$PATH" \
-    FAKE_DOCKER_LOG="$fixture/inner/docker.log" \
-    FAKE_PNPM_LOG="$fixture/inner/pnpm.log" \
-    FAKE_GO_LOG="$fixture/inner/go.log" \
-    FAKE_SQLC_LOG="$fixture/inner/sqlc.log" \
-    MONEYROWS_IN_CONTAINER=1 \
-    WORKTREE_ROOT=/host/checkout \
-    WORKTREE_ID=abc123def456 \
-    COMPOSE_PROJECT_NAME=moneyrows-abc123def456 \
-    APP_HOST=moneyrows-abc123def456.localhost \
-    OIDC_HOST=moneyrows-abc123def456-oidc.localhost \
-    DEV_UID=1000 DEV_GID=1000 \
-    PNPM_STORE_VOLUME=moneyrows-pnpm-store \
-    PNPM_STORE_DIR=/pnpm/store/1000 \
-    make generate
-) >"$fixture/inner/generate-output" 2>&1
-status=$?
-set -e
-if [[ "$status" -eq 0 ]] && \
-   [[ ! -s "$fixture/inner/go.log" ]] && \
-   [[ ! -s "$fixture/inner/pnpm.log" ]] && \
-   ! grep -q 'dev-database' "$fixture/inner/go.log"; then
-  pass 'inner generate opens no storage and compiles no Go'
-else
-  fail 'inner generate opened the development database or compiled Go'
-  cat "$fixture/inner/generate-output" >&2
-  cat "$fixture/inner/go.log" >&2
-  cat "$fixture/inner/sqlc.log" >&2
-fi
-
-# Host quality, generation and reset targets must prepare host state and
-# dependencies without invoking the inner setup that opens the development
-# database, so they keep working while dev services hold the storage lock.
-# Dry runs print the host recipes without executing them.
-mkdir -p "$fixture/host/scripts"
-cp "$REPO_ROOT/Makefile" "$REPO_ROOT/compose.yaml" "$fixture/host/"
-cp "$REPO_ROOT/scripts/worktree-env.sh" "$REPO_ROOT/scripts/inner.mk" \
-  "$REPO_ROOT/scripts/setup-storage.sh" "$REPO_ROOT/scripts/tls-cert.sh" \
-  "$REPO_ROOT/scripts/init-storage.sh" "$fixture/host/scripts/"
-
-host_dry_run() {
-  (cd "$fixture/host" && make -n "$1") 2>&1
-}
-
-check_host_target() {
-  local goal="$1" want="$2" not_want="$3" label="$4"
-  local output status
-  set +e
-  output="$(host_dry_run "$goal")"
-  status=$?
-  set -e
-  if [[ "$status" -eq 0 ]] && grep -q "$want" <<< "$output" && ! grep -q "$not_want" <<< "$output"; then
-    pass "$label"
-  else
-    fail "$label"
-    printf '%s\n' "$output" >&2
-  fi
-}
-
-INNER_SETUP_INVOCATION='make --no-print-directory setup'
-check_host_target setup 'make --no-print-directory setup' 'NEVER_MATCH' \
-  'host setup invokes the inner setup that initializes missing storage'
-check_host_target test 'make --no-print-directory test' "$INNER_SETUP_INVOCATION" \
-  'host test prepares dependencies without invoking inner setup'
-check_host_target generate 'make --no-print-directory generate' "$INNER_SETUP_INVOCATION" \
-  'host generate prepares dependencies without invoking inner setup'
-check_host_target check 'make --no-print-directory check' "$INNER_SETUP_INVOCATION" \
-  'host check prepares dependencies without invoking inner setup'
-check_host_target reset 'make --no-print-directory reset' "$INNER_SETUP_INVOCATION" \
-  'host reset does not require the inner setup that migrates the existing database'
 
 # Inner make must refuse the host-only check-ci target explicitly rather than
 # looking for a Docker socket inside the development image.

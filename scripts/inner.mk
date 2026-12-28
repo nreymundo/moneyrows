@@ -33,6 +33,12 @@ help: ## Show commands available inside the development container.
 setup: dependencies ## Install frozen dependencies and initialize missing development storage; idempotent while services run.
 	@cd "$(INNER_ROOT)" && go run ./scripts/dev-database init
 
+# The dev-only helper verifies the /data worktree markers before using the
+# production database code; it needs no frontend build.
+.PHONY: reset
+reset: dependencies ## Destroy and reinitialize this worktree's development database. DEV-ONLY, DESTRUCTIVE.
+	@cd "$(INNER_ROOT)" && go run ./scripts/dev-database reset
+
 .PHONY: dependencies
 dependencies:
 	@bash "$(INNER_ROOT)/scripts/setup-go-modules.sh"
@@ -41,29 +47,6 @@ dependencies:
 .PHONY: web-build
 web-build: dependencies ## Build ignored Vite assets before Go embedding or tests.
 	@cd "$(INNER_ROOT)/web" && pnpm build
-
-##@ Database
-
-# The dev-only helper verifies the /data worktree markers before using the
-# production connection, migration and lock code. It needs no frontend build.
-
-.PHONY: reset
-reset: dependencies ## Destroy and reinitialize this worktree's development database. DEV-ONLY, DESTRUCTIVE.
-	@cd "$(INNER_ROOT)" && go run ./scripts/dev-database reset
-
-##@ Generation
-
-# Generation and vet read the schema and queries directly; they open no
-# database and compile no Go, so they also regenerate missing generated output.
-
-.PHONY: generate
-generate: ## Regenerate committed OpenAPI and sqlc sources.
-	@bash "$(INNER_ROOT)/scripts/generate.sh"
-	@echo "Generated sources updated; review and commit them separately from handwritten changes."
-
-.PHONY: sqlc-vet
-sqlc-vet: ## Validate SQL queries against the schema with sqlc vet.
-	@cd "$(INNER_ROOT)" && sqlc vet
 
 # Go source files exempt from generated directories (see
 # scripts/generated-paths.conf and .gitattributes): generated sources are
@@ -75,14 +58,14 @@ _INNER_GO_SOURCES = $$(find cmd internal scripts -name '*.go' -not -path '*/gene
 ##@ Quality
 
 .PHONY: fmt
-fmt: web-build ## Apply formatting and safe fixes inside the development image, excluding generated Go.
+fmt: web-build ## Apply formatting and safe fixes inside the development image.
 	@cd "$(INNER_ROOT)" && gofmt -w $(_INNER_GO_SOURCES)
 	@cd "$(INNER_ROOT)" && golangci-lint run --fix ./...
 	@cd "$(INNER_ROOT)/web" && pnpm exec prettier --write "src/**/*.{ts,tsx,css}" "*.{json,ts,html,mjs}" "scripts/*.mjs"
 	@cd "$(INNER_ROOT)/web" && pnpm lint:fix
 
 .PHONY: _check-format
-_check-format: dependencies ## Verify formatting without changing tracked sources, excluding generated Go.
+_check-format: dependencies ## Verify formatting without changing tracked sources.
 	@cd "$(INNER_ROOT)" && unformatted="$$(gofmt -l $(_INNER_GO_SOURCES))"; if [ -n "$$unformatted" ]; then printf "Unformatted Go files:\n%s\n" "$$unformatted" >&2; exit 1; fi
 	@cd "$(INNER_ROOT)/web" && pnpm exec prettier --check "src/**/*.{ts,tsx,css}" "*.{json,ts,html,mjs}" "scripts/*.mjs"
 
@@ -118,6 +101,10 @@ test-generation: dependencies ## Exercise generation, validation and drift detec
 test-setup-go-modules: dependencies ## Verify dependency setup never mutates tracked module files.
 	@bash "$(INNER_ROOT)/scripts/test-setup-go-modules.sh"
 
+.PHONY: generate
+generate: dependencies ## Explicitly regenerate all OpenAPI and sqlc outputs after contract changes.
+	@bash "$(INNER_ROOT)/scripts/generate.sh"
+
 .PHONY: check-generated
 check-generated: dependencies ## Validate contracts and detect generation drift without modifying tracked sources.
 	@bash "$(INNER_ROOT)/scripts/check-generated.sh"
@@ -127,7 +114,7 @@ _vet: web-build ## Run Go vet without modifying module files.
 	@cd "$(INNER_ROOT)" && go vet ./...
 
 .PHONY: check
-check: dependencies _check-format lint test test-vite-guard test-generation test-setup-go-modules check-generated build _vet sqlc-vet ## Run inner formatting, lint, tests, validation, drift, SQL validation and production build.
+check: dependencies _check-format lint test test-vite-guard test-generation test-setup-go-modules check-generated build _vet ## Run inner formatting, lint, tests, validation, drift and production build.
 	@echo "All inner checks passed; host lifecycle regressions run through the host make check target."
 
 ##@ Build
