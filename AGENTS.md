@@ -18,6 +18,13 @@ This is the canonical guide for agents working in this repository. Apply it thro
 - Add layers or extension points only for known requirements. Measure before optimizing.
 - Weigh each dependency's concrete benefit against its maintenance, security and operational costs.
 
+### Change size
+
+- Before editing or delegating, identify the smallest complete change, existing code to reuse and the behaviour each test must prove. Include those constraints in implementation, fix and review briefs.
+- Before committing, publishing or approving, inspect the full diff against the target branch, including new files, delegated changes and review fixes. Use `git diff --stat` and read the largest handwritten changes. Account for generated output separately.
+- Remove speculative behaviour, unnecessary layers, repeated fixtures and duplicate checks. Extend existing tests where they cover the same behaviour. Preserve readability, safety checks and every acceptance criterion.
+- Reviewers should identify concrete code that can be removed. The coordinating agent must check the combined result, have excess work simplified before approval and explain substantial additions that remain in the PR.
+
 ### Implementation
 
 - Write idiomatic, self-explanatory code consistent with nearby conventions. Avoid dead code and unnecessary boilerplate.
