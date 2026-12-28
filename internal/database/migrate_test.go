@@ -13,7 +13,6 @@ import (
 	"modernc.org/sqlite"
 )
 
-// testMigrations builds a migration set from the real embedded 0001 plus extra files.
 func testMigrations(t *testing.T, extra map[string]string) fstest.MapFS {
 	t.Helper()
 	data, err := migrations.ReadFile("migrations/0001_schema_migrations.sql")
@@ -93,7 +92,6 @@ func TestMigrateFSForward(t *testing.T) {
 		t.Fatalf("expected ErrMigrationFailed, got %v", err)
 	}
 	expectHistory(t, writer, 2)
-	// Retrying the same filename and table proves the failed DDL rolled back.
 	set("0003_broken.sql", `CREATE TABLE broken (id TEXT PRIMARY KEY) STRICT;`)
 	checkErr(t, migrateFS(ctx, writer, fsys, false))
 	expectHistory(t, writer, 3)

@@ -3,15 +3,7 @@ import { resolve } from "node:path";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 
-// Vite's emptyOutDir follows symlinks: a symlinked web/dist would redirect
-// recursive deletion into the symlink target (for example the persistent
-// /data volume). Refuse to build when the output directory is a symlink,
-// including a dangling one. This runs at config load, before Vite empties
-// the output directory. Symlinked ancestor directories (web itself) are
-// refused by the Makefile and dev-services.sh entrypoints before Vite runs.
 function assertNoSymlink(path: string): void {
-  // throwIfNoEntry: false returns undefined only when the path does not
-  // exist; other errors (for example EACCES) still propagate.
   if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
     throw new Error(
       `Refusing to build: ${path} is a symlink; remove it and rerun`,
@@ -48,19 +40,10 @@ export default defineConfig(({ command }) => {
         ...(hmrProtocol === "wss" ? { protocol: "wss" as const } : {}),
       },
       proxy: {
-        "/api": {
-          target: backendTarget,
-          changeOrigin: true,
-        },
-        "/auth": {
-          target: backendTarget,
-          changeOrigin: true,
-        },
+        "/api": { target: backendTarget, changeOrigin: true },
+        "/auth": { target: backendTarget, changeOrigin: true },
       },
     },
-    build: {
-      outDir: "dist",
-      emptyOutDir: true,
-    },
+    build: { outDir: "dist", emptyOutDir: true },
   };
 });

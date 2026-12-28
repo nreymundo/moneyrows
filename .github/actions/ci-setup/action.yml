@@ -1,16 +1,5 @@
 name: CI setup
-description: >-
-  Download and load the pinned development image exported by the dev-image
-  job, then restore the persistent Go and pnpm dependency caches. Used by
-  every parallel check job so the image handling and cache configuration
-  live in exactly one place.
-inputs:
-  cache-key:
-    description: >-
-      Cache key suffix. Must change whenever the pinned tool versions or
-      locked dependencies change; pass the hash of the Dockerfile, go.mod,
-      go.sum, web/package.json and web/pnpm-lock.yaml.
-    required: true
+description: Download and load the pinned development image exported by the dev-image job, then restore the persistent Go and pnpm dependency caches.
 runs:
   using: composite
   steps:
@@ -26,6 +15,6 @@ runs:
         path: |
           ~/.cache/moneyrows-ci/go
           ~/.cache/moneyrows-ci/pnpm-store
-        key: ci-deps-${{ runner.os }}-${{ inputs.cache-key }}
+        key: ci-deps-${{ runner.os }}-${{ hashFiles('Dockerfile', 'go.mod', 'go.sum', 'web/package.json', 'web/pnpm-lock.yaml') }}
         restore-keys: |
           ci-deps-${{ runner.os }}-

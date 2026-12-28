@@ -205,7 +205,6 @@ func TestCanceledInitAndReadOnlyStorage(t *testing.T) {
 	checkErr(t, os.Chmod(readOnly, 0o444))
 	t.Cleanup(func() { checkErr(t, os.Chmod(readOnly, 0o600)) })
 	refuseUnchanged(t, Open, readOnly, ErrInvalidStorage, readOnly)
-	// Writable db and lock in a read-only directory: sidecar creation must still be refused.
 	checkErr(t, os.Chmod(readOnly, 0o600))
 	checkErr(t, os.Chmod(filepath.Dir(readOnly), 0o555))
 	t.Cleanup(func() { checkErr(t, os.Chmod(filepath.Dir(readOnly), 0o755)) })

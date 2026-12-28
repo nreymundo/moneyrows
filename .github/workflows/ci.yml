@@ -1,15 +1,3 @@
-# Reproducible application checks on every pull request (including owner and
-# release PRs) and every push to main. Jobs run the same Make targets as the
-# host through the pinned development image (scripts/ci-run.sh), so CI and
-# local `make check-ci` execute identical commands.
-#
-# The required aggregate `ci` job fails closed: any required failure,
-# cancellation, missing result or unexpected skip fails it. Skips are permitted
-# only for an explicit docs-only change (markdown under docs/ or top-level
-# markdown), detected by the changes job. Browser E2E journeys and contract
-# compatibility checks join this workflow when their owning slices land; Trivy
-# scanning belongs to #58. All fixtures and evidence are synthetic.
-
 name: ci
 
 on:
@@ -19,9 +7,6 @@ on:
       - main
 
 concurrency:
-  # Cancel superseded pull request runs; never cancel a main verification.
-  # Pushes use the commit SHA so every main push gets a unique group and a
-  # queued push is never cancelled by a newer one.
   group: ci-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -46,8 +31,6 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          # Pushes to main always run every check; only pull requests may
-          # qualify for an explicit docs-only skip.
           if [[ "$EVENT_NAME" != "pull_request" ]]; then
             echo "docs_only=false" >> "$GITHUB_OUTPUT"
             exit 0
@@ -80,8 +63,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/ci-setup
-        with:
-          cache-key: ${{ hashFiles('Dockerfile', 'go.mod', 'go.sum', 'web/package.json', 'web/pnpm-lock.yaml') }}
       - name: Formatting verification and lint
         run: CI_CACHE_DIR="$HOME/.cache/moneyrows-ci" bash scripts/ci-run.sh "$DEV_IMAGE" _check-format lint
 
@@ -93,8 +74,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/ci-setup
-        with:
-          cache-key: ${{ hashFiles('Dockerfile', 'go.mod', 'go.sum', 'web/package.json', 'web/pnpm-lock.yaml') }}
       - name: Go tests, race detector, vet and setup module integrity
         run: CI_CACHE_DIR="$HOME/.cache/moneyrows-ci" bash scripts/ci-run.sh "$DEV_IMAGE" test-go test-race _vet test-setup-go-modules
 
@@ -106,8 +85,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/ci-setup
-        with:
-          cache-key: ${{ hashFiles('Dockerfile', 'go.mod', 'go.sum', 'web/package.json', 'web/pnpm-lock.yaml') }}
       - name: Strict types and the Vite symlink guard
         run: CI_CACHE_DIR="$HOME/.cache/moneyrows-ci" bash scripts/ci-run.sh "$DEV_IMAGE" test-web test-vite-guard
 
@@ -119,8 +96,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/ci-setup
-        with:
-          cache-key: ${{ hashFiles('Dockerfile', 'go.mod', 'go.sum', 'web/package.json', 'web/pnpm-lock.yaml') }}
       - name: Contract validation, generation drift and synthetic generation regressions
         run: CI_CACHE_DIR="$HOME/.cache/moneyrows-ci" bash scripts/ci-run.sh "$DEV_IMAGE" check-generated test-generation
 
@@ -132,8 +107,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/ci-setup
-        with:
-          cache-key: ${{ hashFiles('Dockerfile', 'go.mod', 'go.sum', 'web/package.json', 'web/pnpm-lock.yaml') }}
       - name: Production executable build
         run: CI_CACHE_DIR="$HOME/.cache/moneyrows-ci" bash scripts/ci-run.sh "$DEV_IMAGE" build
       - name: Production image build and smoke test
@@ -146,6 +119,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Comment guard
+        run: |
+          python3 -m venv "$RUNNER_TEMP/pre-commit"
+          "$RUNNER_TEMP/pre-commit/bin/pip" install --quiet pre-commit==4.5.1
+          "$RUNNER_TEMP/pre-commit/bin/pre-commit" run --all-files --show-diff-on-failure
+      - name: Comment guard detection regressions
+        run: PATH="$RUNNER_TEMP/pre-commit/bin:$PATH" bash scripts/test-comment-lint.sh
       - name: Host Make boundary, env ownership and TLS regressions
         run: bash scripts/test-lifecycle.sh
       - name: Destroy guard regressions

@@ -27,7 +27,6 @@ var (
 //go:embed all:migrations
 var migrations embed.FS
 
-// migrateFS applies pending migrations; init skips history, open requires a valid prefix.
 func migrateFS(ctx context.Context, writer *sql.DB, fsys fs.FS, initialize bool) error {
 	names, err := fs.Glob(fsys, "migrations/*.sql")
 	if err != nil {
@@ -51,8 +50,6 @@ func migrateFS(ctx context.Context, writer *sql.DB, fsys fs.FS, initialize bool)
 	}
 	var applied []sqlcdb.SchemaMigration
 	if !initialize {
-		// Prove schema_migrations is still the STRICT table before trusting
-		// history rows; a CTAS copy drops STRICT, PK and NOT NULL.
 		var got string
 		err = writer.QueryRowContext(ctx, `
 			SELECT t."strict" || ':' || group_concat(i.name || ' ' || i.type || ' ' || i."notnull" || ' ' || i.pk, ';' ORDER BY i.cid)
@@ -91,8 +88,6 @@ func migrateFS(ctx context.Context, writer *sql.DB, fsys fs.FS, initialize bool)
 	return nil
 }
 
-// applyMigration runs the script and history insert in one immediate transaction.
-// BeginTx uses WithoutCancel; the deferred rollback is synchronous, no dedicated conn needed.
 func applyMigration(ctx context.Context, writer *sql.DB, version int64, script []byte, checksum string) error {
 	if err := ctx.Err(); err != nil {
 		return err

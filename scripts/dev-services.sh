@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Run inside the development container as the host UID/GID.
 set -euo pipefail
 
 cd /app
@@ -20,8 +19,6 @@ cd /app
   exit 1
 }
 
-# Refuse symlinked build output paths before any build writes through them.
-# Vite's emptyOutDir, Air's tmp directory and go build all follow symlinks.
 for path in /app/web /app/web/dist /app/tmp /app/bin; do
   [[ ! -L "$path" ]] || {
     echo "error: refusing symlinked build output path: $path" >&2
@@ -32,12 +29,8 @@ done
 mkdir -p /app/bin /app/tmp /tmp/home /tmp/pnpm
 cd /app/web
 pnpm --store-dir "$PNPM_STORE_DIR" install --frozen-lockfile
-# Air also runs this build before every Go rebuild, so embed never uses stale
-# or missing frontend output.
 pnpm build
 cd /app
-# Guarded download: an incomplete manifest fails instead of rewriting the
-# tracked module files through the /app bind mount.
 bash /app/scripts/setup-go-modules.sh
 
 air -c /app/.air.toml &

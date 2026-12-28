@@ -1,43 +1,26 @@
 #!/usr/bin/env bash
-# Isolated regression tests for scripts/destroy.sh. Every make destroy invocation
-# below targets a temporary fixture and a fake Docker executable, never this checkout.
-
 set -euo pipefail
+source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/test-helpers.sh"
 
-REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
-fixture="$(mktemp -d /tmp/moneyrows-destroy-guard.XXXXXX)"
-trap 'rm -rf -- "$fixture"' EXIT
-[[ "$fixture" != "$REPO_ROOT" ]]
+fixture="$TEST_TMP/destroy-guard"
+[[ "$fixture" != "$TEST_ROOT" ]]
 
 mkdir -p "$fixture/scripts" "$fixture/bin" "$fixture/other-checkout"
-cp "$REPO_ROOT/Makefile" "$REPO_ROOT/compose.yaml" "$fixture/"
-cp "$REPO_ROOT/scripts/worktree-env.sh" "$REPO_ROOT/scripts/destroy.sh" "$fixture/scripts/"
+cp "$TEST_ROOT/Makefile" "$TEST_ROOT/compose.yaml" "$fixture/"
+cp "$TEST_ROOT/scripts/worktree-env.sh" "$TEST_ROOT/scripts/destroy.sh" "$fixture/scripts/"
 bash "$fixture/scripts/worktree-env.sh" --write-env >/dev/null
-
-# shellcheck source=/dev/null
 source "$fixture/scripts/worktree-env.sh"
-export FAKE_PROJECT="$COMPOSE_PROJECT_NAME"
-export FAKE_ID="$WORKTREE_ID"
-export FAKE_ROOT="$WORKTREE_ROOT"
-export FAKE_OTHER_ROOT="$fixture/other-checkout"
-export FAKE_DOCKER_LOG="$fixture/docker.log"
-
-valid_container=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-valid_network=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
-valid_volume=moneyrows-valid_data
+export FAKE_PROJECT="$COMPOSE_PROJECT_NAME" FAKE_ID="$WORKTREE_ID" FAKE_ROOT="$WORKTREE_ROOT"
+export FAKE_OTHER_ROOT="$fixture/other-checkout" FAKE_DOCKER_LOG="$fixture/docker.log"
+export FAKE_CONTAINER=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+export FAKE_FOREIGN_CONTAINER=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+export FAKE_NETWORK=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+export FAKE_VOLUME=moneyrows-valid_data FAKE_FOREIGN_VOLUME=moneyrows-foreign_data
 
 cat > "$fixture/bin/docker" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 printf '%s\n' "$*" >> "$FAKE_DOCKER_LOG"
-cmd="${1:-}"
-shift || true
-valid_container=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-foreign_container=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
-valid_network=cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
-valid_volume=moneyrows-valid_data
-foreign_volume=moneyrows-foreign_data
-
 filter_value() {
   local filter=""
   while [[ $# -gt 0 ]]; do
@@ -50,223 +33,139 @@ filter_value() {
   done
   printf '%s' "$filter"
 }
-
-case "$cmd" in
-  ps)
+case "${1:-} ${2:-}" in
+  "ps -a")
     filter="$(filter_value "$@")"
     case "$FAKE_SCENARIO" in
       valid|wrong-mount)
         case "$filter" in
-          *com.docker.compose.project*|*moneyrows.worktree.project*) printf '%s\n' "$valid_container" ;;
-        esac
-        ;;
+          "label=com.docker.compose.project=$FAKE_PROJECT"|"label=moneyrows.worktree.project=$FAKE_PROJECT") printf '%s\n' "$FAKE_CONTAINER" ;;
+        esac ;;
       foreign-container)
-        case "$filter" in
-          *com.docker.compose.project*) printf '%s\n' "$foreign_container" ;;
-        esac
-        ;;
-    esac
-    ;;
-  inspect)
-    format="${1:-}"
-    if [[ "$format" == "--format" ]]; then format="${2:-}"; fi
-    id="${@: -1}"
-    if [[ "$format" == *'.Mounts'* ]]; then
-      if [[ "$FAKE_SCENARIO" == "wrong-mount" ]]; then
-        printf '%s' "$FAKE_OTHER_ROOT"
-      else
-        printf '%s' "$FAKE_ROOT"
-      fi
-    elif [[ "$FAKE_SCENARIO" == "foreign-container" ]]; then
+        if [[ "$filter" == "label=com.docker.compose.project=$FAKE_PROJECT" ]]; then printf '%s\n' "$FAKE_FOREIGN_CONTAINER"; fi ;;
+    esac ;;
+  "inspect --format")
+    if [[ "$*" == *'.Mounts'* ]]; then
+      if [[ "$FAKE_SCENARIO" == wrong-mount ]]; then printf '%s' "$FAKE_OTHER_ROOT"; else printf '%s' "$FAKE_ROOT"; fi
+    elif [[ "$FAKE_SCENARIO" == foreign-container ]]; then
       printf '%s|foreign|foreign|/tmp/foreign|dev\n' "$FAKE_PROJECT"
     else
       printf '%s|%s|%s|%s|dev\n' "$FAKE_PROJECT" "$FAKE_PROJECT" "$FAKE_ID" "$FAKE_ROOT"
-    fi
-    ;;
-  volume)
-    subcommand="${1:-}"
-    shift || true
-    case "$subcommand" in
-      ls)
-        filter="$(filter_value "$@")"
-        case "$FAKE_SCENARIO" in
-          valid|wrong-mount|foreign-container)
-            case "$filter" in
-              *com.docker.compose.project*|*moneyrows.worktree.project*|*moneyrows.worktree.id*) printf '%s\n' "$valid_volume" ;;
-            esac
-            ;;
-          foreign-volume)
-            case "$filter" in
-              *com.docker.compose.project*) printf '%s\n' "$foreign_volume" ;;
-            esac
-            ;;
-        esac
-        ;;
-      inspect)
-        if [[ "$FAKE_SCENARIO" == "foreign-volume" ]]; then
-          printf '%s|foreign|foreign|/tmp/foreign\n' "$FAKE_PROJECT"
-        else
-          printf '%s|%s|%s|%s\n' "$FAKE_PROJECT" "$FAKE_PROJECT" "$FAKE_ID" "$FAKE_ROOT"
-        fi
-        ;;
-      rm)
-        ;;
-      *)
-        printf 'unexpected fake docker volume command: %s\n' "$subcommand" >&2
-        exit 2
-        ;;
-    esac
-    ;;
-  network)
-    subcommand="${1:-}"
-    shift || true
-    case "$subcommand" in
-      ls)
-        filter="$(filter_value "$@")"
-        if [[ "$FAKE_SCENARIO" == "valid" || "$FAKE_SCENARIO" == "wrong-mount" ]]; then
-          case "$filter" in
-            *com.docker.compose.project*|*moneyrows.worktree.project*) printf '%s\n' "$valid_network" ;;
-          esac
-        fi
-        ;;
-      inspect)
-        format="${1:-}"
-    if [[ "$format" == "--format" ]]; then format="${2:-}"; fi
-        if [[ "$format" == *'.Containers'* ]]; then
-          printf '%s ' "$valid_container"
-        else
-          printf '%s|%s|%s|%s\n' "$FAKE_PROJECT" "$FAKE_PROJECT" "$FAKE_ID" "$FAKE_ROOT"
-        fi
-        ;;
-      rm)
-        ;;
-      *)
-        printf 'unexpected fake docker network command: %s\n' "$subcommand" >&2
-        exit 2
-        ;;
-    esac
-    ;;
-  rm)
-    ;;
+    fi ;;
+  "volume ls")
+    filter="$(filter_value "$@")"
+    case "$FAKE_SCENARIO" in
+      valid|wrong-mount|foreign-container)
+        case "$filter" in
+          "label=com.docker.compose.project=$FAKE_PROJECT"|"label=moneyrows.worktree.project=$FAKE_PROJECT"|"label=moneyrows.worktree.id=$FAKE_ID") printf '%s\n' "$FAKE_VOLUME" ;;
+        esac ;;
+      foreign-volume)
+        if [[ "$filter" == "label=com.docker.compose.project=$FAKE_PROJECT" ]]; then printf '%s\n' "$FAKE_FOREIGN_VOLUME"; fi ;;
+    esac ;;
+  "volume inspect")
+    if [[ "$FAKE_SCENARIO" == foreign-volume ]]; then
+      printf '%s|foreign|foreign|/tmp/foreign\n' "$FAKE_PROJECT"
+    else
+      printf '%s|%s|%s|%s\n' "$FAKE_PROJECT" "$FAKE_PROJECT" "$FAKE_ID" "$FAKE_ROOT"
+    fi ;;
+  "network ls")
+    filter="$(filter_value "$@")"
+    case "$FAKE_SCENARIO" in
+      valid|wrong-mount)
+        case "$filter" in
+          "label=com.docker.compose.project=$FAKE_PROJECT"|"label=moneyrows.worktree.project=$FAKE_PROJECT") printf '%s\n' "$FAKE_NETWORK" ;;
+        esac ;;
+    esac ;;
+  "network inspect")
+    if [[ "$*" == *'.Containers'* ]]; then
+      printf '%s ' "$FAKE_CONTAINER"
+    else
+      printf '%s|%s|%s|%s\n' "$FAKE_PROJECT" "$FAKE_PROJECT" "$FAKE_ID" "$FAKE_ROOT"
+    fi ;;
+  "volume rm"|"network rm"|"rm -f") ;;
   *)
-    printf 'unexpected fake docker command: %s\n' "$cmd" >&2
+    printf 'unexpected fake docker command: %s\n' "$*" >&2
     exit 2
     ;;
 esac
 EOF
 chmod +x "$fixture/bin/docker"
 
-failures=0
-run_case() {
+run_destroy() {
   local scenario="$1"
-  local expected="$2"
-  local output="$fixture/output-$scenario.txt"
-  local actual
+  shift
   : > "$FAKE_DOCKER_LOG"
-  mkdir -p "$fixture/.run"
-  bash "$fixture/scripts/worktree-env.sh" --write-env >/dev/null
-  set +e
-  (cd "$fixture" && \
-    FAKE_SCENARIO="$scenario" DOCKER_BIN=docker PATH="$fixture/bin:$PATH" \
-      make destroy) >"$output" 2>&1
-  actual=$?
-  set -e
-  if [[ "$expected" == "success" && "$actual" -eq 0 ]] || \
-     [[ "$expected" == "refusal" && "$actual" -ne 0 ]]; then
-    printf 'PASS: %s (exit %s)\n' "$scenario" "$actual"
-  else
-    printf 'FAIL: %s expected %s, got exit %s\n' "$scenario" "$expected" "$actual" >&2
-    cat "$output" >&2
-    failures=$((failures + 1))
-  fi
+  run_in "$fixture" env FAKE_SCENARIO="$scenario" DOCKER_BIN=docker PATH="$fixture/bin:$PATH" make destroy "$@"
 }
 
 assert_no_removal() {
-  local scenario="$1"
   if grep -E '^(rm -f|volume rm|network rm)' "$FAKE_DOCKER_LOG" >/dev/null; then
-    printf 'FAIL: %s issued a destructive Docker call\n' "$scenario" >&2
+    printf 'FAIL: %s issued a destructive Docker call\n' "$1" >&2
     cat "$FAKE_DOCKER_LOG" >&2
-    failures=$((failures + 1))
+    test_failures=$((test_failures + 1))
+  fi
+}
+
+run_case() {
+  local scenario="$1" expected="$2"
+  bash "$fixture/scripts/worktree-env.sh" --write-env >/dev/null
+  run_destroy "$scenario"
+  if [[ "$expected" == success && "$test_status" -eq 0 ]]; then
+    pass "$scenario (exit $test_status)"
+  elif [[ "$expected" == refusal && "$test_status" -ne 0 ]] && grep -q 'REFUSING' "$test_output"; then
+    pass "$scenario (exit $test_status)"
+  else
+    fail "$scenario expected $expected, got exit $test_status"
+  fi
+  if [[ "${3:-}" == no-removal ]]; then
+    assert_no_removal "$scenario"
   fi
 }
 
 run_case empty success
-run_case foreign-container refusal
-assert_no_removal foreign-container
-run_case foreign-volume refusal
-assert_no_removal foreign-volume
-run_case wrong-mount refusal
-assert_no_removal wrong-mount
+run_case foreign-container refusal no-removal
+run_case foreign-volume refusal no-removal
+run_case wrong-mount refusal no-removal
 
-# Command-line identity and internal path overrides are rejected by the real
-# Makefile before the recipe can invoke even the fake Docker binary.
 for override in COMPOSE_PROJECT_NAME=foreign _WT_MAKEFILE_DIR=/tmp; do
-  : > "$FAKE_DOCKER_LOG"
-  output="$fixture/output-override-${override%%=*}.txt"
-  set +e
-  (cd "$fixture" && FAKE_SCENARIO=valid DOCKER_BIN=docker PATH="$fixture/bin:$PATH" \
-    make destroy "$override") >"$output" 2>&1
-  override_status=$?
-  set -e
-  if [[ "$override_status" -ne 0 ]] && grep -q 'Refusing to override derived worktree identity' "$output" && [[ ! -s "$FAKE_DOCKER_LOG" ]]; then
-    printf 'PASS: command-line override %s refused before Docker\n' "$override"
+  bash "$fixture/scripts/worktree-env.sh" --write-env >/dev/null
+  run_destroy valid "$override"
+  if [[ "$test_status" -ne 0 ]] && grep -q 'Refusing to override derived worktree identity' "$test_output" && [[ ! -s "$FAKE_DOCKER_LOG" ]]; then
+    pass "command-line override $override refused before Docker"
   else
-    printf 'FAIL: command-line override %s was not safely refused\n' "$override" >&2
-    cat "$output" >&2
-    failures=$((failures + 1))
+    fail "command-line override $override was not safely refused"
   fi
 done
 
 run_case valid success
-if ! grep -F "rm -f $valid_container" "$FAKE_DOCKER_LOG" >/dev/null || \
-   ! grep -F "volume rm $valid_volume" "$FAKE_DOCKER_LOG" >/dev/null || \
-   ! grep -F "network rm $valid_network" "$FAKE_DOCKER_LOG" >/dev/null; then
-  printf 'FAIL: valid cleanup did not remove exactly the verified fixture resources\n' >&2
-  cat "$FAKE_DOCKER_LOG" >&2
-  failures=$((failures + 1))
-fi
-if grep -F 'moneyrows-pnpm-store' "$FAKE_DOCKER_LOG" >/dev/null; then
-  printf 'FAIL: shared pnpm store appeared in a Docker mutation\n' >&2
-  failures=$((failures + 1))
+if ! grep -F "rm -f $FAKE_CONTAINER" "$FAKE_DOCKER_LOG" >/dev/null || \
+   ! grep -F "volume rm $FAKE_VOLUME" "$FAKE_DOCKER_LOG" >/dev/null || \
+   ! grep -F "network rm $FAKE_NETWORK" "$FAKE_DOCKER_LOG" >/dev/null; then
+  fail 'valid cleanup did not remove exactly the verified fixture resources'
+elif grep -F 'moneyrows-pnpm-store' "$FAKE_DOCKER_LOG" >/dev/null; then
+  fail 'shared pnpm store appeared in a Docker mutation'
+else
+  pass 'valid cleanup removed exactly the verified fixture resources'
 fi
 
-# Foreign files must survive both setup and destroy. In particular, an env file
-# with matching identity lines plus unrelated settings is still foreign, and an
-# unexpected .run entry must prevent blanket cleanup before Docker mutations.
 run_preservation_case() {
-  local kind="$1"
-  local output="$fixture/output-preserve-$kind.txt"
-  local status
+  local kind="$1" preserved
   rm -f -- "$fixture/.env"
   rm -rf -- "$fixture/.run"
   bash "$fixture/scripts/worktree-env.sh" --write-env >/dev/null
-  mkdir -p "$fixture/.run"
-  case "$kind" in
-    env)
-      printf 'FOREIGN_SETTING=keep-me\n' >> "$fixture/.env"
-      cp "$fixture/.env" "$fixture/expected-env"
-      ;;
-    run)
-      printf 'keep-me\n' > "$fixture/.run/foreign.txt"
-      cp "$fixture/.run/foreign.txt" "$fixture/expected-run"
-      ;;
-  esac
-  : > "$FAKE_DOCKER_LOG"
-  set +e
-  (cd "$fixture" && FAKE_SCENARIO=valid DOCKER_BIN=docker PATH="$fixture/bin:$PATH" \
-    make destroy) >"$output" 2>&1
-  status=$?
-  set -e
-  if [[ "$status" -ne 0 ]] && \
-     [[ "$kind" != env || -f "$fixture/.env" ]] && \
-     [[ "$kind" != run || -f "$fixture/.run/foreign.txt" ]] && \
-     { [[ "$kind" != env ]] || cmp -s "$fixture/.env" "$fixture/expected-env"; } && \
-     { [[ "$kind" != run ]] || cmp -s "$fixture/.run/foreign.txt" "$fixture/expected-run"; }; then
-    printf 'PASS: foreign %s is refused and preserved\n' "$kind"
+  if [[ "$kind" == env ]]; then
+    printf 'FOREIGN_SETTING=keep-me\n' >> "$fixture/.env"
+    preserved="$fixture/.env"
   else
-    printf 'FAIL: foreign %s was not preserved\n' "$kind" >&2
-    cat "$output" >&2
-    failures=$((failures + 1))
+    printf 'keep-me\n' > "$fixture/.run/foreign.txt"
+    preserved="$fixture/.run/foreign.txt"
+  fi
+  cp "$preserved" "$fixture/expected-preserved"
+  run_destroy valid
+  if [[ "$test_status" -ne 0 ]] && grep -q 'REFUSING' "$test_output" && cmp -s "$preserved" "$fixture/expected-preserved"; then
+    pass "foreign $kind is refused and preserved"
+  else
+    fail "foreign $kind was not preserved"
   fi
   assert_no_removal "preserve-$kind"
 }
@@ -274,8 +173,4 @@ run_preservation_case() {
 run_preservation_case env
 run_preservation_case run
 
-if [[ "$failures" -ne 0 ]]; then
-  printf '%s destroy guard test(s) failed\n' "$failures" >&2
-  exit 1
-fi
-printf 'All isolated destroy guard tests passed; no real Docker resources were used.\n'
+finish 'destroy guard'

@@ -1,4 +1,3 @@
-// Command moneyrows runs the Moneyrows application server.
 package main
 
 import (
@@ -28,16 +27,24 @@ func main() {
 	slog.SetDefault(logger)
 
 	dbPath := cmp.Or(os.Getenv("MONEYROWS_DATABASE_PATH"), "/data/moneyrows.db")
+	command := "serve"
+	if len(os.Args) > 1 {
+		command = os.Args[1]
+	}
 	var err error
-	switch {
-	case len(os.Args) > 1 && os.Args[1] == "init":
-		err = runInit(dbPath)
-	case len(os.Args) < 2 || os.Args[1] == "serve":
+	switch command {
+	case "init":
+		var db *database.DB
+		db, err = database.Init(context.Background(), dbPath)
+		if err == nil {
+			err = db.Close()
+		}
+	case "serve":
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		if probesListener, listenErr := net.Listen("tcp", cmp.Or(os.Getenv("MONEYROWS_PROBES_ADDR"), ":9090")); listenErr != nil {
-			err = listenErr
-		} else {
+		var probesListener net.Listener
+		probesListener, err = net.Listen("tcp", cmp.Or(os.Getenv("MONEYROWS_PROBES_ADDR"), ":9090"))
+		if err == nil {
 			err = run(ctx, dbPath, cmp.Or(os.Getenv("MONEYROWS_ADDR"), ":8080"), probesListener, nil)
 		}
 	default:
@@ -50,15 +57,6 @@ func main() {
 	}
 }
 
-func runInit(dbPath string) error {
-	db, err := database.Init(context.Background(), dbPath)
-	if err != nil {
-		return err
-	}
-	return db.Close()
-}
-
-// run serves until ctx cancellation or listener failure; ready closes once the app listener binds.
 func run(ctx context.Context, dbPath, addr string, probesListener net.Listener, ready chan<- struct{}) (err error) {
 	defer probesListener.Close()
 

@@ -2,7 +2,6 @@ package httpapi_test
 
 import (
 	"context"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -16,7 +15,6 @@ import (
 	"github.com/nreymundo/moneyrows/internal/httpapi"
 )
 
-// testFS returns a minimal in-memory filesystem simulating the Vite build output.
 func testFS() fstest.MapFS {
 	return fstest.MapFS{
 		"dist/index.html":           {Data: []byte("<!doctype html><html><body>app</body></html>")},
@@ -27,163 +25,56 @@ func testFS() fstest.MapFS {
 	}
 }
 
-func TestServeEmbeddedIndexAtRoot(t *testing.T) {
+func TestHandler(t *testing.T) {
 	t.Parallel()
 	h := httpapi.NewHandler(testFS())
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
+	check := func(method, path string, wantStatus int, wantBody, wantType string) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(method, path, nil))
+		if rec.Code != wantStatus {
+			t.Errorf("%s %s status = %d, want %d", method, path, rec.Code, wantStatus)
+		}
+		if body := rec.Body.String(); !strings.Contains(body, wantBody) {
+			t.Errorf("%s %s body = %q, want it to contain %q", method, path, body, wantBody)
+		}
+		if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, wantType) {
+			t.Errorf("%s %s Content-Type = %q, want it to contain %q", method, path, ct, wantType)
+		}
+	}
 
-	if rec.Code != http.StatusOK {
-		t.Fatalf("GET / status = %d, want %d", rec.Code, http.StatusOK)
-	}
-	body, _ := io.ReadAll(rec.Result().Body)
-	if !strings.Contains(string(body), "app") {
-		t.Errorf("GET / body = %q, want index.html content", body)
-	}
-	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "text/html") {
-		t.Errorf("GET / Content-Type = %q, want text/html", ct)
-	}
-}
-
-func TestServeEmbeddedAsset(t *testing.T) {
-	t.Parallel()
-	h := httpapi.NewHandler(testFS())
-	req := httptest.NewRequest(http.MethodGet, "/assets/app.js", nil)
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("GET /assets/app.js status = %d, want %d", rec.Code, http.StatusOK)
-	}
-	body, _ := io.ReadAll(rec.Result().Body)
-	if !strings.Contains(string(body), "console.log") {
-		t.Errorf("GET /assets/app.js body = %q, want JS content", body)
-	}
-}
-
-func TestSPAFallbackServesIndexForUnknownPath(t *testing.T) {
-	t.Parallel()
-	h := httpapi.NewHandler(testFS())
+	check(http.MethodGet, "/", http.StatusOK, "app", "text/html")
+	check(http.MethodGet, "/assets/app.js", http.StatusOK, "console.log", "text/javascript")
+	check(http.MethodGet, "/assets/app.css", http.StatusOK, "body{}", "text/css")
+	check(http.MethodGet, "/favicon.svg", http.StatusOK, "<svg>", "image/svg+xml")
+	check(http.MethodGet, "/manifest.webmanifest", http.StatusOK, "{}", "application/manifest+json")
 	for _, path := range []string{"/entry", "/entry/", "/healthy", "/healthz"} {
-		req := httptest.NewRequest(http.MethodGet, path, nil)
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, req)
-
-		if rec.Code != http.StatusOK {
-			t.Fatalf("GET %s status = %d, want %d (SPA fallback)", path, rec.Code, http.StatusOK)
-		}
-		body, _ := io.ReadAll(rec.Result().Body)
-		if !strings.Contains(string(body), "app") {
-			t.Errorf("GET %s body = %q, want index.html content (SPA fallback)", path, body)
-		}
+		check(http.MethodGet, path, http.StatusOK, "app", "text/html")
 	}
-}
-
-func TestReservedAPIPathReturns501(t *testing.T) {
-	t.Parallel()
-	h := httpapi.NewHandler(testFS())
-	for _, path := range []string{"/api/v1/categories", "/api/v1/transactions", "/api/"} {
-		req := httptest.NewRequest(http.MethodGet, path, nil)
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, req)
-		if rec.Code != http.StatusNotImplemented {
-			t.Errorf("GET %s status = %d, want %d (reserved)", path, rec.Code, http.StatusNotImplemented)
-		}
+	for _, path := range []string{"/api", "/auth", "/api/", "/api/v1/categories", "/api/v1/transactions", "/auth/", "/auth/login", "/auth/callback", "/auth/logout"} {
+		check(http.MethodGet, path, http.StatusNotImplemented, "", "")
 	}
-}
-
-func TestReservedAuthPathReturns501(t *testing.T) {
-	t.Parallel()
-	h := httpapi.NewHandler(testFS())
-	for _, path := range []string{"/auth/login", "/auth/callback", "/auth/logout", "/auth/"} {
-		req := httptest.NewRequest(http.MethodGet, path, nil)
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, req)
-		if rec.Code != http.StatusNotImplemented {
-			t.Errorf("GET %s status = %d, want %d (reserved)", path, rec.Code, http.StatusNotImplemented)
-		}
+	for _, path := range []string{"/health", "/health/ready", "/assets/missing.js", "/assets/"} {
+		check(http.MethodGet, path, http.StatusNotFound, "", "")
 	}
-}
+	check(http.MethodGet, "/assets/../index.html", http.StatusBadRequest, "", "")
+	check(http.MethodPost, "/assets/app.js", http.StatusMethodNotAllowed, "", "")
 
-func TestSecurityHeadersPresent(t *testing.T) {
-	t.Parallel()
-	h := httpapi.NewHandler(testFS())
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-
-	for _, header := range []string{
-		"Content-Security-Policy",
-		"X-Content-Type-Options",
-		"Referrer-Policy",
-	} {
-		if rec.Header().Get(header) == "" {
-			t.Errorf("GET / missing security header %q", header)
-		}
-	}
-}
-
-func TestMissingIndexReturns503(t *testing.T) {
-	t.Parallel()
-	// Simulate a build where index.html was not produced.
-	empty := fstest.MapFS{}
-	h := httpapi.NewHandler(empty)
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-
+	httpapi.NewHandler(fstest.MapFS{}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("GET / with no index.html status = %d, want %d", rec.Code, http.StatusServiceUnavailable)
+		t.Errorf("GET / with no index.html status = %d, want %d", rec.Code, http.StatusServiceUnavailable)
 	}
 }
 
-func TestNonGETMethodOnAssetReturns405(t *testing.T) {
+func TestSecurityHeaders(t *testing.T) {
 	t.Parallel()
-	h := httpapi.NewHandler(testFS())
-	req := httptest.NewRequest(http.MethodPost, "/assets/app.js", nil)
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusMethodNotAllowed {
-		t.Fatalf("POST /assets/app.js status = %d, want %d", rec.Code, http.StatusMethodNotAllowed)
-	}
-}
-
-func TestExactReservedPathsReturn501(t *testing.T) {
-	t.Parallel()
-	h := httpapi.NewHandler(testFS())
-	for _, path := range []string{"/api", "/auth"} {
-		req := httptest.NewRequest(http.MethodGet, path, nil)
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, req)
-		if rec.Code != http.StatusNotImplemented {
-			t.Errorf("GET %s status = %d, want %d", path, rec.Code, http.StatusNotImplemented)
+	httpapi.NewHandler(testFS()).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	for _, header := range []string{"Content-Security-Policy", "X-Content-Type-Options", "Referrer-Policy", "X-Frame-Options"} {
+		if rec.Header().Get(header) == "" {
+			t.Errorf("missing security header %q", header)
 		}
-	}
-}
-
-func TestMissingAssetReturns404InsteadOfSPA(t *testing.T) {
-	t.Parallel()
-	h := httpapi.NewHandler(testFS())
-	for _, path := range []string{"/assets/missing.js", "/assets/"} {
-		req := httptest.NewRequest(http.MethodGet, path, nil)
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, req)
-		if rec.Code != http.StatusNotFound {
-			t.Errorf("GET %s status = %d, want %d", path, rec.Code, http.StatusNotFound)
-		}
-	}
-}
-
-func TestInvalidPathReturns400(t *testing.T) {
-	t.Parallel()
-	h := httpapi.NewHandler(testFS())
-	req := httptest.NewRequest(http.MethodGet, "/assets/../index.html", nil)
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("GET invalid path status = %d, want %d", rec.Code, http.StatusBadRequest)
 	}
 }
 
@@ -205,10 +96,9 @@ func TestProbesStatuses(t *testing.T) {
 			}
 		}
 	}
-	check(http.StatusServiceUnavailable, http.StatusOK, http.StatusServiceUnavailable) // before startup
+	check(http.StatusServiceUnavailable, http.StatusOK, http.StatusServiceUnavailable)
 	probes.Reader.Store(db.Reader())
-	check(http.StatusOK, http.StatusOK, http.StatusOK) // serving
-	// Shutdown during the SQLite wait must still yield 503.
+	check(http.StatusOK, http.StatusOK, http.StatusOK)
 	db.Reader().SetMaxOpenConns(1)
 	conn, err := db.Reader().Conn(t.Context())
 	if err != nil {
@@ -226,10 +116,10 @@ func TestProbesStatuses(t *testing.T) {
 		t.Fatal(err)
 	}
 	<-done
-	check(http.StatusOK, http.StatusOK, http.StatusServiceUnavailable) // draining
+	check(http.StatusOK, http.StatusOK, http.StatusServiceUnavailable)
 	probes.Shutdown.Store(false)
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	check(http.StatusOK, http.StatusOK, http.StatusServiceUnavailable) // database closed
+	check(http.StatusOK, http.StatusOK, http.StatusServiceUnavailable)
 }

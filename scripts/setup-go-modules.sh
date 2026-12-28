@@ -1,17 +1,4 @@
 #!/usr/bin/env bash
-# Download Go module dependencies without ever mutating the tracked go.mod or
-# go.sum. `go mod download` rewrites go.sum even with GOFLAGS=-mod=readonly
-# when the manifest is incomplete, so the download runs from a disposable
-# directory holding copies of both files: the workspace is disabled (GOWORK=off)
-# and the shared module and build caches are inherited unchanged, so the caches
-# still fill for subsequent builds. Both copies are then compared byte-for-byte
-# with the tracked files; if the download would have changed either, this
-# script fails with an actionable message instead of silently rewriting tracked
-# sources. The disposable directory is removed on every exit, including errors.
-#
-# The module root is the checkout containing this script, the same derivation
-# scripts/clean.sh uses: inner.mk and dev-services.sh invoke it in place, and
-# the setup regression fixture copies it into a disposable module root.
 
 set -euo pipefail
 
