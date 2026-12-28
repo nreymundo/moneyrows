@@ -22,9 +22,9 @@ Types: `feat`, `fix`, `refactor`, `perf`, `test`, `docs`, `build`, `ci`, `chore`
 
 Each PR covers one concern. GitHub uses the PR title as the squash commit subject, so use a Conventional Commit title that reflects the release impact. For breaking changes, include `!` in the title and preserve the `BREAKING CHANGE:` footer in the squash commit body. Include visuals for meaningful UI changes. Use synthetic data only.
 
-Implementers verify and inspect their diff before requesting review.
+Implementers verify and inspect their diff before requesting review. For the next three implementation tickets, the PR reports the [change size](../../AGENTS.md#change-size) items through the pull request template.
 
-For substantive changes, two independent agents review the same revision in parallel: one checks requirements, correctness, regressions and tests; the other checks engineering quality, simplicity, architecture and conventions. Record outcomes in PR comments. Resolve high and critical findings, assess others on merit, and repeat both reviews on revised changes. Trivial low-risk changes may skip independent review.
+For substantive changes, two independent agents review the same revision in parallel: one checks requirements, correctness, security, regressions and tests; the other checks engineering quality, simplicity, architecture and conventions. Both apply the [change size](../../AGENTS.md#change-size) rules. Record outcomes in PR comments. Resolve high and critical findings, assess others on merit, and repeat both reviews on revised changes. Trivial low-risk changes may skip independent review.
 
 Keep model and orchestration choices outside this agreement.
 
