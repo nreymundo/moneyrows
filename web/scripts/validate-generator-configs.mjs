@@ -4,11 +4,15 @@
 // directories declared in scripts/generated-paths.conf: sqlc v2 emitting Go
 // under internal/**/db and oapi-codegen emitting a .go file under
 // internal/httpapi/generated. Anything else — absolute paths, ".." escapes,
-// missing outputs, other plugins or output modes, undeclared directories —
-// is rejected so a config cannot redirect generation outside the declared
-// generated paths. The YAML is parsed with the pinned js-yaml dependency,
-// never with line-oriented pattern matching, so inline flow mappings, quoted
-// keys and multiline scalars cannot bypass validation.
+// missing outputs, other plugins or output modes, output file overrides,
+// undeclared directories — is rejected so a config cannot redirect generation
+// outside the declared generated paths. The YAML is parsed with the pinned
+// js-yaml dependency, never with line-oriented pattern matching, so inline
+// flow mappings, quoted keys and multiline scalars cannot bypass validation.
+//
+// Output paths must also be compilable Go: components starting with "." or
+// "_" are ignored by the Go toolchain, and whitespace or control characters
+// make paths ambiguous in shells, so all of these are rejected.
 //
 // Usage: node web/scripts/validate-generator-configs.mjs <repo-root>
 
@@ -31,9 +35,13 @@ const fail = (message) => {
 const isMapping = (value) =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 
-// A safe output path is a non-empty relative path without "", "." or ".."
-// components, so it cannot escape the repository root. Returns the path on
-// success, null after reporting a failure.
+// A safe output path is a non-empty relative path whose every component is a
+// name the Go toolchain actually compiles: no "" (from leading, trailing or
+// double slashes), "." or ".." components (so it cannot escape the repository
+// root), no components starting with "." or "_" (ignored by Go, so generated
+// sources there would never build), and no whitespace or control characters
+// (ambiguous in shells and tools). Returns the path on success, null after
+// reporting a failure.
 const safeRelativePath = (value, what) => {
   if (typeof value !== "string" || value === "") {
     fail(`${what} is missing`);
@@ -43,8 +51,19 @@ const safeRelativePath = (value, what) => {
     fail(`${what} must be a relative path, got absolute path: ${value}`);
     return null;
   }
-  if (value.split("/").some((part) => part === "" || part === "." || part === "..")) {
+  const parts = value.split("/");
+  if (parts.some((part) => part === "" || part === "." || part === "..")) {
     fail(`${what} must not contain empty, "." or ".." components: ${value}`);
+    return null;
+  }
+  if (parts.some((part) => part.startsWith(".") || part.startsWith("_"))) {
+    fail(
+      `${what} must not contain components starting with "." or "_" (ignored by the Go toolchain): ${value}`,
+    );
+    return null;
+  }
+  if (parts.some((part) => /[\s\x00-\x1f\x7f]/.test(part))) {
+    fail(`${what} must not contain whitespace or control characters: ${value}`);
     return null;
   }
   return value;
@@ -71,7 +90,9 @@ if (existsSync(sqlcPath)) {
   const doc = loadConfig(sqlcPath, "sqlc.yaml");
   if (doc) {
     if (String(doc.version) !== "2") {
-      fail(`sqlc.yaml version must be "2" (sqlc v2), got: ${JSON.stringify(doc.version)}`);
+      fail(
+        `sqlc.yaml version must be "2" (sqlc v2), got: ${JSON.stringify(doc.version)}`,
+      );
     }
     if (doc.plugins !== undefined) {
       fail("sqlc.yaml must not declare custom plugins");
@@ -85,6 +106,9 @@ if (existsSync(sqlcPath)) {
           fail(`${what} must be a mapping`);
           return;
         }
+        if (entry.codegen !== undefined) {
+          fail(`${what} must not declare codegen (only gen.go is supported)`);
+        }
         const gen = entry.gen;
         if (!isMapping(gen)) {
           fail(`${what}.gen is missing (only the go output is supported)`);
@@ -92,11 +116,33 @@ if (existsSync(sqlcPath)) {
         }
         const modes = Object.keys(gen);
         if (modes.some((mode) => mode !== "go")) {
-          fail(`${what}.gen supports only the go output, got: ${modes.join(", ")}`);
+          fail(
+            `${what}.gen supports only the go output, got: ${modes.join(", ")}`,
+          );
         }
-        const out = safeRelativePath(isMapping(gen.go) ? gen.go.out : undefined, `${what}.gen.go.out`);
-        if (out !== null && out !== "internal/db" && !(out.startsWith("internal/") && out.endsWith("/db"))) {
-          fail(`${what}.gen.go.out must be under internal/**/db (a declared generated path), got: ${out}`);
+        const goGen = gen.go;
+        if (isMapping(goGen)) {
+          const overrides = Object.keys(goGen).filter((key) =>
+            key.startsWith("output_"),
+          );
+          if (overrides.length > 0) {
+            fail(
+              `${what}.gen.go must not override output file names or paths (output_* keys), got: ${overrides.join(", ")}`,
+            );
+          }
+        }
+        const out = safeRelativePath(
+          isMapping(goGen) ? goGen.out : undefined,
+          `${what}.gen.go.out`,
+        );
+        if (
+          out !== null &&
+          out !== "internal/db" &&
+          !(out.startsWith("internal/") && out.endsWith("/db"))
+        ) {
+          fail(
+            `${what}.gen.go.out must be under internal/**/db (a declared generated path), got: ${out}`,
+          );
         }
       });
     }
@@ -109,7 +155,10 @@ if (existsSync(oapiPath)) {
   const doc = loadConfig(oapiPath, "api/oapi-codegen.yaml");
   if (doc) {
     const out = safeRelativePath(doc.output, "api/oapi-codegen.yaml output");
-    if (out !== null && !(out.startsWith("internal/httpapi/generated/") && out.endsWith(".go"))) {
+    if (
+      out !== null &&
+      !(out.startsWith("internal/httpapi/generated/") && out.endsWith(".go"))
+    ) {
       fail(
         `api/oapi-codegen.yaml output must be a .go file under internal/httpapi/generated (a declared generated path), got: ${out}`,
       );

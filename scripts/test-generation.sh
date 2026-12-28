@@ -533,6 +533,199 @@ else
   cat "$fixture/output" >&2
 fi
 
+# 23. Safety (HIGH): direct explicit generation (make generate) must refuse a
+# symlinked output directory before any generator runs. internal/example/db is
+# a symlink to an external sentinel; sqlc.yaml legitimately targets
+# internal/example/db (matching internal/**/db), so only the symlink guard in
+# generate.sh can stop sqlc from writing through the link. The sentinel must
+# remain byte-identical with no added files.
+make_fixture "$fixture/f23"
+sentinel_dir="$fixture/sentinel-23"
+mkdir -p "$sentinel_dir"
+printf 'precious\n' > "$sentinel_dir/important.txt"
+sentinel_before="$(cd "$sentinel_dir" && find . -type f -exec sha256sum {} + | sort)"
+mkdir -p "$fixture/f23/internal/example"
+ln -s "$sentinel_dir" "$fixture/f23/internal/example/db"
+cat > "$fixture/f23/sqlc.yaml" <<'EOF'
+version: "2"
+sql:
+  - engine: sqlite
+    schema: schema.sql
+    queries: queries/
+    gen:
+      go:
+        package: db
+        out: internal/example/db
+EOF
+run_script "$fixture/f23" generate.sh
+sentinel_after="$(cd "$sentinel_dir" && find . -type f -exec sha256sum {} + | sort)"
+if [[ "$status" -ne 0 && "$sentinel_before" == "$sentinel_after" ]] && \
+   grep -qi 'symlink' "$fixture/output"; then
+  pass 'generate refuses symlinked output directories before any generator runs'
+else
+  fail 'generate wrote through a symlinked output directory or harmed the sentinel'
+  cat "$fixture/output" >&2
+fi
+
+# 24. Safety (HIGH): a dangling symlink on a generation path must also abort
+# direct generation before any generator runs.
+make_fixture "$fixture/f24"
+mkdir -p "$fixture/f24/internal/example"
+ln -s "$fixture/nonexistent-target" "$fixture/f24/internal/example/db"
+cat > "$fixture/f24/sqlc.yaml" <<'EOF'
+version: "2"
+sql:
+  - engine: sqlite
+    schema: schema.sql
+    queries: queries/
+    gen:
+      go:
+        package: db
+        out: internal/example/db
+EOF
+run_script "$fixture/f24" generate.sh
+if [[ "$status" -ne 0 ]] && grep -qi 'symlink' "$fixture/output"; then
+  pass 'generate refuses dangling symlinks on generation paths'
+else
+  fail 'generate accepted a dangling symlink on a generation path'
+  cat "$fixture/output" >&2
+fi
+
+# 25. Safety (Medium): a symlinked web/src ancestor must abort direct
+# generation before openapi-typescript writes through it.
+make_fixture "$fixture/f25"
+sentinel_dir="$fixture/sentinel-25"
+mkdir -p "$sentinel_dir"
+printf 'precious\n' > "$sentinel_dir/important.txt"
+sentinel_before="$(cd "$sentinel_dir" && find . -type f -exec sha256sum {} + | sort)"
+rm -rf "$fixture/f25/web/src"
+ln -s "$sentinel_dir" "$fixture/f25/web/src"
+run_script "$fixture/f25" generate.sh
+sentinel_after="$(cd "$sentinel_dir" && find . -type f -exec sha256sum {} + | sort)"
+if [[ "$status" -ne 0 && "$sentinel_before" == "$sentinel_after" ]] && \
+   grep -qi 'symlink' "$fixture/output"; then
+  pass 'generate refuses a symlinked web/src before any generator runs'
+else
+  fail 'generate wrote through a symlinked web/src or harmed the sentinel'
+  cat "$fixture/output" >&2
+fi
+
+# 26. Safety (Medium): the validator rejects a dot-prefixed output component
+# (internal/.example/db) that globstar patterns miss and the Go toolchain
+# ignores, so generated sources there would never compile.
+make_fixture "$fixture/f26"
+cat > "$fixture/f26/sqlc.yaml" <<'EOF'
+version: "2"
+sql:
+  - engine: sqlite
+    schema: schema.sql
+    queries: queries/
+    gen:
+      go:
+        package: db
+        out: internal/.example/db
+EOF
+run_script "$fixture/f26" generate.sh
+if [[ "$status" -ne 0 && ! -d "$fixture/f26/internal/.example" ]] && \
+   grep -qi 'ignored by the Go toolchain' "$fixture/output"; then
+  pass 'generate rejects dot-prefixed output components ignored by Go'
+else
+  fail 'generate accepted a dot-prefixed output component'
+  cat "$fixture/output" >&2
+fi
+
+# 27. Safety (Medium): the validator rejects an underscore-prefixed output
+# component (internal/_example/db) that the Go toolchain ignores.
+make_fixture "$fixture/f27"
+cat > "$fixture/f27/sqlc.yaml" <<'EOF'
+version: "2"
+sql:
+  - engine: sqlite
+    schema: schema.sql
+    queries: queries/
+    gen:
+      go:
+        package: db
+        out: internal/_example/db
+EOF
+run_script "$fixture/f27" generate.sh
+if [[ "$status" -ne 0 && ! -d "$fixture/f27/internal/_example" ]] && \
+   grep -qi 'ignored by the Go toolchain' "$fixture/output"; then
+  pass 'generate rejects underscore-prefixed output components ignored by Go'
+else
+  fail 'generate accepted an underscore-prefixed output component'
+  cat "$fixture/output" >&2
+fi
+
+# 28. Safety (Medium): the validator rejects whitespace in output paths.
+make_fixture "$fixture/f28"
+cat > "$fixture/f28/sqlc.yaml" <<'EOF'
+version: "2"
+sql:
+  - engine: sqlite
+    schema: schema.sql
+    queries: queries/
+    gen:
+      go:
+        package: db
+        out: internal/my db
+EOF
+run_script "$fixture/f28" generate.sh
+if [[ "$status" -ne 0 && ! -d "$fixture/f28/internal/my db" ]] && \
+   grep -qi 'whitespace' "$fixture/output"; then
+  pass 'generate rejects whitespace in output paths'
+else
+  fail 'generate accepted whitespace in an output path'
+  cat "$fixture/output" >&2
+fi
+
+# 29. Safety (Medium): the validator rejects sqlc gen.go output_* overrides
+# that redirect generated files (output_models_path, output_files_suffix,
+# output_*_file_name).
+make_fixture "$fixture/f29"
+cat > "$fixture/f29/sqlc.yaml" <<'EOF'
+version: "2"
+sql:
+  - engine: sqlite
+    schema: schema.sql
+    queries: queries/
+    gen:
+      go:
+        package: db
+        out: internal/db
+        output_models_path: internal/db/models
+        output_files_suffix: _gen
+EOF
+run_script "$fixture/f29" generate.sh
+if [[ "$status" -ne 0 ]] && grep -qi 'output_*' "$fixture/output"; then
+  pass 'generate rejects sqlc output_* file overrides'
+else
+  fail 'generate accepted sqlc output_* file overrides'
+  cat "$fixture/output" >&2
+fi
+
+# 30. Safety (Medium): the validator rejects entry.codegen (only gen.go is
+# supported).
+make_fixture "$fixture/f30"
+cat > "$fixture/f30/sqlc.yaml" <<'EOF'
+version: "2"
+sql:
+  - engine: sqlite
+    schema: schema.sql
+    queries: queries/
+    codegen:
+      out: internal/db
+      go:
+        package: db
+EOF
+run_script "$fixture/f30" generate.sh
+if [[ "$status" -ne 0 ]] && grep -qi 'codegen' "$fixture/output"; then
+  pass 'generate rejects entry.codegen in sqlc.yaml'
+else
+  fail 'generate accepted entry.codegen in sqlc.yaml'
+  cat "$fixture/output" >&2
+fi
+
 if [[ "$failures" -ne 0 ]]; then
   printf '%s generation regression(s) failed\n' "$failures" >&2
   exit 1
