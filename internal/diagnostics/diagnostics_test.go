@@ -119,12 +119,14 @@ func TestInstrumentBoundsLabelsAndRedactsSentinels(t *testing.T) {
 	req.Header.Set("Cookie", "session="+sentinel)
 	handler.ServeHTTP(rec, req)
 	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/session", nil))
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodHead, "/api/v1/session", nil))
 	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/boom", nil))
 
 	body := scrapeMetrics(metrics)
 	for _, want := range []string{
 		`moneyrows_http_requests_total{method="OTHER",route="other",status="404"}`,
 		`method="GET",route="/api/v1/session",status="200"`,
+		`method="HEAD",route="/api/v1/session",status="200"`,
 		`method="GET",route="/boom",status="500"`,
 		"moneyrows_http_request_failures_total",
 		"moneyrows_http_in_flight_requests",

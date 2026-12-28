@@ -103,7 +103,10 @@ func (m *Metrics) Instrument(logger *slog.Logger, next http.Handler) http.Handle
 		defer m.inFlight.Dec()
 		sw := &statusWriter{ResponseWriter: w}
 		next.ServeHTTP(sw, r)
-		route := strings.TrimPrefix(r.Pattern, r.Method+" ")
+		_, route, found := strings.Cut(r.Pattern, " ")
+		if !found {
+			route = r.Pattern
+		}
 		if route == "" {
 			route = "other"
 		}

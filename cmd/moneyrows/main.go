@@ -179,11 +179,13 @@ func run(ctx context.Context, dbPath string, appListener, probesListener net.Lis
 func shutdown(appServer, probesServer *http.Server, cancelRequests context.CancelFunc, graceCtx context.Context) error {
 	err := errors.Join(appServer.Shutdown(graceCtx), probesServer.Shutdown(graceCtx))
 	cancelRequests()
+	if err == nil {
+		return nil
+	}
 	rollbackCtx, rollbackCancel := context.WithTimeout(context.Background(), rollbackTimeout)
 	defer rollbackCancel()
 	err = errors.Join(err, appServer.Shutdown(rollbackCtx), probesServer.Shutdown(rollbackCtx))
-	err = errors.Join(err, appServer.Close(), probesServer.Close())
-	return err
+	return errors.Join(err, appServer.Close(), probesServer.Close())
 }
 
 func logFailure(logger *slog.Logger, err error) {
