@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/nreymundo/moneyrows/internal/auth"
 	"github.com/nreymundo/moneyrows/internal/database"
+	"github.com/nreymundo/moneyrows/internal/diagnostics"
 	"github.com/nreymundo/moneyrows/internal/httpapi"
 )
 
@@ -26,9 +28,13 @@ func testFS() fstest.MapFS {
 	}
 }
 
+func testAuthenticator() *auth.Authenticator {
+	return auth.NewAuthenticator(auth.Config{}, nil, time.Now, diagnostics.NewMetrics())
+}
+
 func TestHandler(t *testing.T) {
 	t.Parallel()
-	h := httpapi.NewHandler(testFS(), &auth.Authenticator{})
+	h := httpapi.NewHandler(testFS(), testAuthenticator())
 	check := func(method, path string, wantStatus int, wantBody, wantType string) {
 		t.Helper()
 		rec := httptest.NewRecorder()
@@ -63,7 +69,7 @@ func TestHandler(t *testing.T) {
 	check(http.MethodPost, "/assets/app.js", http.StatusMethodNotAllowed, "", "")
 
 	rec := httptest.NewRecorder()
-	httpapi.NewHandler(fstest.MapFS{}, &auth.Authenticator{}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	httpapi.NewHandler(fstest.MapFS{}, testAuthenticator()).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Errorf("GET / with no index.html status = %d, want %d", rec.Code, http.StatusServiceUnavailable)
 	}
@@ -72,10 +78,16 @@ func TestHandler(t *testing.T) {
 func TestSecurityHeaders(t *testing.T) {
 	t.Parallel()
 	rec := httptest.NewRecorder()
-	httpapi.NewHandler(testFS(), &auth.Authenticator{}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
-	for _, header := range []string{"Content-Security-Policy", "X-Content-Type-Options", "Referrer-Policy", "X-Frame-Options"} {
+	httpapi.NewHandler(testFS(), testAuthenticator()).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	for _, header := range []string{"X-Content-Type-Options", "Referrer-Policy", "X-Frame-Options"} {
 		if rec.Header().Get(header) == "" {
 			t.Errorf("missing security header %q", header)
+		}
+	}
+	csp := rec.Header().Get("Content-Security-Policy")
+	for _, directive := range []string{"default-src 'self'", "script-src 'self'", "frame-ancestors 'none'", "base-uri 'self'", "form-action 'self'"} {
+		if !slices.Contains(strings.Split(csp, "; "), directive) {
+			t.Errorf("CSP missing directive %q: %s", directive, csp)
 		}
 	}
 }
@@ -86,7 +98,7 @@ func TestProbesStatuses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	probes := &httpapi.Probes{}
+	probes := &httpapi.Probes{Metrics: diagnostics.NewMetrics()}
 	handler := probes.Handler()
 	paths := []string{"/health/startup", "/health/live", "/health/ready"}
 	check := func(want ...int) {

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -84,6 +85,9 @@ func migrateFS(ctx context.Context, writer *sql.DB, fsys fs.FS, initialize bool)
 		if err := applyMigration(ctx, writer, int64(i+1), scripts[i], checksums[i]); err != nil {
 			return fmt.Errorf("%w: version %d: %w", ErrMigrationFailed, i+1, err)
 		}
+	}
+	if len(applied) < len(names) {
+		slog.Info("migrations applied")
 	}
 	return nil
 }

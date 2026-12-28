@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/nreymundo/moneyrows/internal/auth"
+	"github.com/nreymundo/moneyrows/internal/diagnostics"
 	"github.com/nreymundo/moneyrows/internal/httpapi/generated"
 )
 
@@ -58,7 +59,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.mux.ServeHTTP(w, r)
 		return
 	}
-	if p == "/health" || strings.HasPrefix(p, "/health/") {
+	if p == "/health" || strings.HasPrefix(p, "/health/") || p == "/metrics" {
 		http.NotFound(w, r)
 		return
 	}
@@ -153,6 +154,7 @@ func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
 type Probes struct {
 	Reader   atomic.Pointer[sql.DB]
 	Shutdown atomic.Bool
+	Metrics  *diagnostics.Metrics
 }
 
 func (p *Probes) Handler() http.Handler {
@@ -160,6 +162,7 @@ func (p *Probes) Handler() http.Handler {
 	mux.HandleFunc("GET /health/startup", func(w http.ResponseWriter, r *http.Request) { status(w, p.Reader.Load() != nil) })
 	mux.HandleFunc("GET /health/live", func(w http.ResponseWriter, r *http.Request) { status(w, true) })
 	mux.HandleFunc("GET /health/ready", p.ready)
+	mux.Handle("GET /metrics", p.Metrics.Handler())
 	return mux
 }
 
@@ -172,7 +175,10 @@ func (p *Probes) ready(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
 	var one int
-	status(w, db.QueryRowContext(ctx, "SELECT 1").Scan(&one) == nil && !p.Shutdown.Load())
+	start := time.Now()
+	err := db.QueryRowContext(ctx, "SELECT 1").Scan(&one)
+	p.Metrics.ObserveSQLOperation("readiness_probe", start, err)
+	status(w, err == nil && !p.Shutdown.Load())
 }
 
 func status(w http.ResponseWriter, ok bool) {

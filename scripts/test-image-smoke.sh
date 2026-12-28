@@ -49,7 +49,8 @@ exit_zero() {
 }
 
 printf 'Building %s\n' "$image"
-docker build --target production --tag "$image" "$ROOT" >/dev/null
+version="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+docker build --target production --build-arg VERSION="$version" --tag "$image" "$ROOT" >/dev/null
 
 mkdir -p "$tmp/data" && chmod 0777 "$tmp/data"
 
@@ -102,6 +103,18 @@ done
 code="$(curl --silent --noproxy '*' -o /dev/null -w '%{http_code}' "$base/health/ready")"
 [[ "$code" == 404 ]] || fail "/health/ready on main listener returned $code"
 printf 'PASS: probes return 200 on :9090 and are absent from the main listener\n'
+docker logs "$container_id" > "$tmp/server-logs.txt" 2>&1
+grep -q "\"version\":\"$version\"" "$tmp/server-logs.txt" || fail "stamped version $version missing from logs"
+
+code="$(curl --silent --noproxy '*' -o "$tmp/metrics.txt" -w '%{http_code}' "http://127.0.0.1:$probes_port/metrics")"
+[[ "$code" == 200 ]] || fail "/metrics on probes listener returned $code"
+for family in moneyrows_http_requests_total moneyrows_sqlite_operations_total go_sql_open_connections process_cpu_seconds_total; do
+  grep -q "$family" "$tmp/metrics.txt" || fail "metrics family $family missing"
+done
+code="$(curl --silent --noproxy '*' -o /dev/null -w '%{http_code}' "$base/metrics")"
+[[ "$code" == 404 ]] || fail "/metrics on main listener returned $code"
+grep -q "moneyrows_build_info{version=\"$version\"}" "$tmp/metrics.txt" || fail "stamped version $version missing from metrics"
+printf 'PASS: metrics are served only on the private probes listener with stamped version\n'
 
 expect_fail database_locked "${run_args[@]}" "${auth_args[@]}" --volume "$tmp/data:/data" "$image" serve
 printf 'PASS: competing replica fails sanitized on the held lock\n'
