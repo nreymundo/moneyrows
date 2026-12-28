@@ -52,8 +52,9 @@ test: test-go test-web ## Run Go tests and frontend type checks.
 test-go: web-build ## Run Go tests after building the embedded frontend.
 	@cd "$(INNER_ROOT)" && go test ./...
 
-test-web: dependencies ## Run strict frontend type checks directly inside the container.
+test-web: dependencies ## Run strict frontend type checks and unit tests directly inside the container.
 	@cd "$(INNER_ROOT)/web" && pnpm typecheck
+	@cd "$(INNER_ROOT)/web" && pnpm test
 
 test-race: web-build ## Run Go tests with the race detector.
 	@cd "$(INNER_ROOT)" && go test -race ./...
@@ -91,6 +92,6 @@ build: web-build ## Build the production executable with embedded frontend asset
 clean: ## Remove ignored build outputs while preserving data and dependencies.
 	@env -u WORKTREE_ROOT -u INNER_ROOT bash "$(INNER_ROOT)/scripts/clean.sh"
 
-.PHONY: dev urls status logs stop image destroy check-ci test-destroy-guard test-lifecycle test-image-smoke
-dev urls status logs stop image destroy check-ci test-destroy-guard test-lifecycle test-image-smoke:
+.PHONY: dev urls status logs stop image destroy check-ci test-destroy-guard test-lifecycle test-image-smoke test-e2e
+dev urls status logs stop image destroy check-ci test-destroy-guard test-lifecycle test-image-smoke test-e2e:
 	@echo "error: $(MAKECMDGOALS) is a host lifecycle target; run it on the host through Compose" >&2; exit 1

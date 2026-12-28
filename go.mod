@@ -8,7 +8,11 @@ tool (
 	github.com/sqlc-dev/sqlc/cmd/sqlc
 )
 
-require modernc.org/sqlite v1.64.0
+require (
+	github.com/coreos/go-oidc/v3 v3.22.0
+	golang.org/x/oauth2 v0.38.0
+	modernc.org/sqlite v1.64.0
+)
 
 require (
 	cel.dev/cel-go v0.33.4 // indirect
@@ -25,6 +29,7 @@ require (
 	github.com/fatih/structtag v1.2.0 // indirect
 	github.com/fsnotify/fsnotify v1.9.0 // indirect
 	github.com/getkin/kin-openapi v0.153.0 // indirect
+	github.com/go-jose/go-jose/v4 v4.1.8 // indirect
 	github.com/go-openapi/jsonpointer v1.0.2 // indirect
 	github.com/go-sql-driver/mysql v1.11.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect

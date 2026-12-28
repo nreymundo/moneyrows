@@ -27,6 +27,7 @@ services:
     ports:
       - "127.0.0.1::5173"
       - "127.0.0.1::8080"
+    extra_hosts: ["${OIDC_HOST}:127.0.0.1"]
     volumes:
       - .:/app
       - dev-go-cache:/go
@@ -49,6 +50,9 @@ services:
       COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
       PNPM_STORE_DIR: /pnpm/store/${DEV_UID}
       MONEYROWS_ADDR: :8080
+      MONEYROWS_OIDC_CLIENT_ID: moneyrows-dev
+      MONEYROWS_OIDC_CLIENT_SECRET_FILE: /app/scripts/mock-oidc/client-secret
+      SSL_CERT_FILE: /tls/ca.pem
       VITE_PROXY_TARGET: http://127.0.0.1:8080
       VITE_APP_HOST: ${APP_HOST}
       VITE_HMR_HOST: ${APP_HOST}

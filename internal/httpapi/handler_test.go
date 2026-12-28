@@ -11,6 +11,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/nreymundo/moneyrows/internal/auth"
 	"github.com/nreymundo/moneyrows/internal/database"
 	"github.com/nreymundo/moneyrows/internal/httpapi"
 )
@@ -27,7 +28,7 @@ func testFS() fstest.MapFS {
 
 func TestHandler(t *testing.T) {
 	t.Parallel()
-	h := httpapi.NewHandler(testFS())
+	h := httpapi.NewHandler(testFS(), &auth.Authenticator{})
 	check := func(method, path string, wantStatus int, wantBody, wantType string) {
 		t.Helper()
 		rec := httptest.NewRecorder()
@@ -48,12 +49,13 @@ func TestHandler(t *testing.T) {
 	check(http.MethodGet, "/assets/app.css", http.StatusOK, "body{}", "text/css")
 	check(http.MethodGet, "/favicon.svg", http.StatusOK, "<svg>", "image/svg+xml")
 	check(http.MethodGet, "/manifest.webmanifest", http.StatusOK, "{}", "application/manifest+json")
-	for _, path := range []string{"/entry", "/entry/", "/healthy", "/healthz"} {
+	for _, path := range []string{"/entry", "/entry/", "/healthy", "/healthz", "/sign-in-failed", "/signed-out"} {
 		check(http.MethodGet, path, http.StatusOK, "app", "text/html")
 	}
-	for _, path := range []string{"/api", "/auth", "/api/", "/api/v1/categories", "/api/v1/transactions", "/auth/", "/auth/login", "/auth/callback", "/auth/logout"} {
-		check(http.MethodGet, path, http.StatusNotImplemented, "", "")
+	for _, path := range []string{"/api", "/auth", "/api/", "/api/v1/categories", "/api/v1/transactions", "/auth/", "/auth/logout"} {
+		check(http.MethodGet, path, http.StatusNotFound, "", "")
 	}
+	check(http.MethodGet, "/api/v1/session", http.StatusUnauthorized, "unauthorized", "application/problem+json")
 	for _, path := range []string{"/health", "/health/ready", "/assets/missing.js", "/assets/"} {
 		check(http.MethodGet, path, http.StatusNotFound, "", "")
 	}
@@ -61,7 +63,7 @@ func TestHandler(t *testing.T) {
 	check(http.MethodPost, "/assets/app.js", http.StatusMethodNotAllowed, "", "")
 
 	rec := httptest.NewRecorder()
-	httpapi.NewHandler(fstest.MapFS{}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	httpapi.NewHandler(fstest.MapFS{}, &auth.Authenticator{}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Errorf("GET / with no index.html status = %d, want %d", rec.Code, http.StatusServiceUnavailable)
 	}
@@ -70,7 +72,7 @@ func TestHandler(t *testing.T) {
 func TestSecurityHeaders(t *testing.T) {
 	t.Parallel()
 	rec := httptest.NewRecorder()
-	httpapi.NewHandler(testFS()).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	httpapi.NewHandler(testFS(), &auth.Authenticator{}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 	for _, header := range []string{"Content-Security-Policy", "X-Content-Type-Options", "Referrer-Policy", "X-Frame-Options"} {
 		if rec.Header().Get(header) == "" {
 			t.Errorf("missing security header %q", header)

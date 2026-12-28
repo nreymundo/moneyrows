@@ -1,0 +1,14 @@
+package: generated
+output: internal/httpapi/generated/api.gen.go
+generate:
+  models: true
+  std-http-server: true
+output-options:
+  user-templates:
+    server-middleware.tmpl: |
+      {{""}}
+    server-handler.tmpl: |
+      func Register(m *http.ServeMux, baseURL string, server ServerInterface) {
+        {{range .}}m.HandleFunc({{.Method | httpMethodConstant}}+" "+baseURL+{{.Path | swaggerUriToStdHttpUri | toGoString}}, server.{{.OperationId}})
+        {{end}}
+      }

@@ -20,6 +20,9 @@ fail() {
 
 run_args=(--read-only --tmpfs /tmp)
 
+auth_args=(--volume "$ROOT/scripts/mock-oidc/client-secret:/run/secret:ro" --env MONEYROWS_PUBLIC_URL=https://moneyrows-smoke.invalid
+  --env MONEYROWS_OIDC_ISSUER=https://127.0.0.1:1 --env MONEYROWS_OIDC_CLIENT_ID=moneyrows-dev --env MONEYROWS_OIDC_CLIENT_SECRET_FILE=/run/secret)
+
 expect_fail() {
   local code="$1" id status logs
   shift
@@ -50,22 +53,24 @@ docker build --target production --tag "$image" "$ROOT" >/dev/null
 
 mkdir -p "$tmp/data" && chmod 0777 "$tmp/data"
 
-expect_fail database_missing "${run_args[@]}" --volume "$tmp/data:/data" "$image" serve
+expect_fail database_missing "${run_args[@]}" "${auth_args[@]}" --volume "$tmp/data:/data" "$image" serve
 [[ ! -e "$tmp/data/moneyrows.db" ]] || fail 'serve created a database file'
 docker run --rm "${run_args[@]}" --volume "$tmp/data:/data" "$image" init >/dev/null || fail 'init failed'
 [[ -f "$tmp/data/moneyrows.db" ]] || fail 'init did not create the database'
 expect_fail database_exists "${run_args[@]}" --volume "$tmp/data:/data" "$image" init
-expect_fail storage_invalid "${run_args[@]}" --volume "$tmp/data:/data:ro" "$image" serve
+expect_fail startup_failed "${run_args[@]}" --volume "$tmp/data:/data" "$image" serve
+expect_fail storage_invalid "${run_args[@]}" "${auth_args[@]}" --volume "$tmp/data:/data:ro" "$image" serve
 mkdir -p "$tmp/ro" && chmod 0777 "$tmp/ro"
 docker run --rm "${run_args[@]}" --user "$(id -u):$(id -g)" --volume "$tmp/ro:/data" "$image" init >/dev/null ||
   fail 'init in a user-writable directory failed'
 rm -f "$tmp/ro/moneyrows.db.lock" "$tmp/ro/moneyrows.db-wal" "$tmp/ro/moneyrows.db-shm"
 chmod 0444 "$tmp/ro/moneyrows.db"
-expect_fail storage_invalid "${run_args[@]}" --volume "$tmp/ro:/data" "$image" serve
-printf 'PASS: missing, existing, read-only mount and read-only file refusals fail closed\n'
+expect_fail storage_invalid "${run_args[@]}" "${auth_args[@]}" --volume "$tmp/ro:/data" "$image" serve
+printf 'PASS: missing, existing, unconfigured, read-only mount and read-only file refusals fail closed\n'
 
 container_id="$(docker run -d \
   "${run_args[@]}" \
+  "${auth_args[@]}" \
   --volume "$tmp/data:/data" \
   --publish 127.0.0.1::8080 \
   --publish 127.0.0.1::9090 \
@@ -98,7 +103,7 @@ code="$(curl --silent --noproxy '*' -o /dev/null -w '%{http_code}' "$base/health
 [[ "$code" == 404 ]] || fail "/health/ready on main listener returned $code"
 printf 'PASS: probes return 200 on :9090 and are absent from the main listener\n'
 
-expect_fail database_locked "${run_args[@]}" --volume "$tmp/data:/data" "$image" serve
+expect_fail database_locked "${run_args[@]}" "${auth_args[@]}" --volume "$tmp/data:/data" "$image" serve
 printf 'PASS: competing replica fails sanitized on the held lock\n'
 
 grep -q 'Moneyrows' "$tmp/index.html" || fail 'served index does not mention Moneyrows'
@@ -115,15 +120,16 @@ if grep -qi '<!doctype html>' "$tmp/app.js" || grep -qi '<!doctype html>' "$tmp/
 fi
 printf 'PASS: embedded index, real JavaScript, and real CSS are served\n'
 
-for path in /api/v1/categories /auth/login; do
-  code="$(curl --silent --show-error --noproxy '*' -o /dev/null -w '%{http_code}' "$base$path")"
-  [[ "$code" == 501 ]] || fail "$path returned $code"
-done
+code="$(curl --silent --show-error --noproxy '*' -o "$tmp/session.json" -w '%{http_code}' "$base/api/v1/session")"
+[[ "$code" == 401 ]] && grep -q '"code":"unauthorized"' "$tmp/session.json" || fail 'anonymous session is not a 401 problem detail'
+code="$(curl --silent --show-error --noproxy '*' -o /dev/null -D "$tmp/login.headers" -w '%{http_code}' "$base/auth/login?return_to=/")"
+[[ "$code" == 302 ]] && grep -qi '^location: /sign-in-failed?return_to=%2F' "$tmp/login.headers" || fail 'sign-in did not fail safely to manual retry'
+printf 'PASS: session API denies anonymous requests and sign-in fails safely to manual retry\n'
 code="$(curl --silent --show-error --noproxy '*' -o /dev/null -w '%{http_code}' "$base/entry")"
 [[ "$code" == 200 ]] || fail "/entry returned $code"
 curl --silent --show-error --fail --noproxy '*' -I "$base/" -o "$tmp/headers.txt" || fail 'HEAD request failed'
 grep -qi 'content-security-policy' "$tmp/headers.txt" || fail 'security headers missing'
-printf 'PASS: reserved routes, SPA fallback, and security headers\n'
+printf 'PASS: session and sign-in routes, SPA fallback, and security headers\n'
 
 [[ "$(docker inspect --format '{{.Config.User}}' "$container_id")" == 65532:65532 &&
    "$(docker inspect --format '{{.HostConfig.ReadonlyRootfs}}' "$container_id")" == true ]] ||

@@ -1,0 +1,176 @@
+package main
+
+import (
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nreymundo/moneyrows/internal/auth"
+	"github.com/nreymundo/moneyrows/internal/database"
+	"github.com/nreymundo/moneyrows/internal/httpapi"
+)
+
+func TestIntegration(t *testing.T) {
+	require := func(ok bool, format string, args ...any) {
+		t.Helper()
+		if !ok {
+			t.Fatalf(format, args...)
+		}
+	}
+	must := func(err error) {
+		t.Helper()
+		require(err == nil, "%v", err)
+	}
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	must(err)
+	p := &provider{key: key, authCodes: map[string]authRequest{}}
+	srv := httptest.NewServer(newMux(p))
+	t.Cleanup(srv.Close)
+	dbPath := t.TempDir() + "/moneyrows.db"
+	db, err := database.Init(t.Context(), dbPath)
+	must(err)
+	t.Cleanup(func() { _ = db.Close() })
+	config := auth.Config{PublicURL: "https://app.example.com", OIDCIssuer: srv.URL,
+		OIDCClientID: clientID, OIDCSecret: strings.TrimSpace(syntheticClientSecret)}
+	now := time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC)
+	clock := func() time.Time {
+		return now
+	}
+	a := auth.NewAuthenticator(config, db.Writer(), clock)
+	handler := httpapi.NewHandler(nil, a)
+	request := func(method, path string, cookie *http.Cookie, headers http.Header, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequestWithContext(t.Context(), method, path, nil)
+		maps.Copy(req.Header, headers.Clone())
+		if cookie != nil {
+			req.AddCookie(cookie)
+		}
+		handler.ServeHTTP(rec, req)
+		require(rec.Code == want, "%s %s status = %d, want %d; body = %s", method, path, rec.Code, want, rec.Body.String())
+		require(want < 400 || !strings.HasPrefix(path, "/api/") || (rec.Header().Get("Content-Type") == "application/problem+json" && rec.Header().Get("Cache-Control") == "no-store"), "API error headers = %v", rec.Header())
+		return rec
+	}
+	login := func(returnTo, bad string) (string, *http.Cookie) {
+		t.Helper()
+		rec := request(http.MethodGet, "/auth/login?return_to="+returnTo, nil, nil, http.StatusFound)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, rec.Header().Get("Location"), nil)
+		query := req.URL.Query()
+		require(query.Get("state") != "" && query.Get("nonce") != "" && query.Get("code_challenge") != "" && query.Get("code_challenge_method") == "S256", "incomplete authorize request: %v", query)
+		if bad != "" {
+			query.Set(bad, "wrong")
+			req.URL.RawQuery = query.Encode()
+		}
+		ar := httptest.NewRecorder()
+		p.handleAuthorize(ar, req)
+		cookies := rec.Result().Cookies()
+		require(ar.Code == http.StatusFound && len(cookies) == 1 && cookies[0].Name == auth.OIDCCookieName, "invalid login response: status = %d, cookies = %v", ar.Code, cookies)
+		return ar.Header().Get("Location"), cookies[0]
+	}
+	finish := func(callback string, binding *http.Cookie, want string) *http.Cookie {
+		t.Helper()
+		rec := request(http.MethodGet, callback, binding, nil, http.StatusFound)
+		require(rec.Header().Get("Location") == want, "location = %q, want %q", rec.Header().Get("Location"), want)
+		cookies := rec.Result().Cookies()
+		byName := map[string]*http.Cookie{}
+		for _, c := range cookies {
+			byName[c.Name] = c
+		}
+		session, oidc := byName[auth.SessionCookieName], byName[auth.OIDCCookieName]
+		if session == nil {
+			return nil
+		}
+		require(!strings.HasPrefix(want, "/sign-in-failed") && len(cookies) == 2 && oidc != nil && oidc.MaxAge == -1, "bad cookies: %v", cookies)
+		require(session.Secure && session.HttpOnly && session.SameSite == http.SameSiteLaxMode && session.Path == "/" && session.Domain == "" && session.MaxAge == int((30*24*time.Hour).Seconds()), "bad: %+v", session)
+		return session
+	}
+	csrf := func(session *http.Cookie) string {
+		t.Helper()
+		rec := request(http.MethodGet, "/api/v1/session", session, nil, http.StatusOK)
+		var body map[string]string
+		must(json.NewDecoder(rec.Body).Decode(&body))
+		require(rec.Header().Get("Content-Type") == "application/json" && rec.Header().Get("Cache-Control") == "no-store" && body["csrf_token"] != "", "invalid session response: headers = %v, body = %v", rec.Header(), body)
+		return body["csrf_token"]
+	}
+	scalar := func(query string) int64 {
+		t.Helper()
+		var value int64
+		must(db.Writer().QueryRowContext(t.Context(), query).Scan(&value))
+		return value
+	}
+
+	failure := "/sign-in-failed?return_to="
+	callback, binding := login("/entry", "")
+	finish(strings.Replace(callback, "&state=", "&state=wrong", 1), binding, failure+"%2F")
+	finish(callback, &http.Cookie{Name: auth.OIDCCookieName, Value: "wrong"}, failure+"%2F")
+	finish(strings.Replace(callback, "code=", "error=access_denied&ignored=", 1), binding, failure+"%2Fentry")
+	callback, binding = login("/entry", "")
+	now = now.Add(11 * time.Minute)
+	finish(callback, binding, failure+"%2Fentry")
+	for _, bad := range []string{"nonce", "code_challenge"} {
+		callback, binding = login("/entry", bad)
+		finish(callback, binding, failure+"%2Fentry")
+	}
+	callback, binding = login("/entry", "")
+	sessionA := finish(callback, binding, "/entry")
+	finish(callback, binding, failure+"%2F")
+	callback, binding = login("https://external.example", "")
+	sessionB := finish(callback, binding, "/")
+	login("/", "")
+	require(scalar("SELECT count(*) FROM login_attempts") == 1 && scalar("SELECT count(*) FROM browser_sessions") == 2, "leftover attempts or sessions are wrong")
+	base := now
+	digest := sha256.Sum256([]byte(sessionA.Value))
+	var issuer, subject string
+	must(db.Writer().QueryRowContext(t.Context(), "SELECT issuer, subject FROM browser_sessions WHERE id_hash = ?", base64.RawURLEncoding.EncodeToString(digest[:])).Scan(&issuer, &subject))
+	require(issuer == srv.URL && subject == syntheticSubject, "stored identity = %q, %q", issuer, subject)
+	csrfA := csrf(sessionA)
+	valid := http.Header{"Origin": {config.PublicURL}, "X-Csrf-Token": {csrfA}}
+	request(http.MethodPost, "/api/v1/logout", sessionA, http.Header{"X-Csrf-Token": {csrfA}}, http.StatusBadRequest)
+	request(http.MethodPost, "/api/v1/logout", sessionA, http.Header{"Origin": {config.PublicURL}}, http.StatusBadRequest)
+	request(http.MethodPost, "/api/v1/logout", sessionA, http.Header{"Origin": {"https://evil.example"}, "X-Csrf-Token": {csrfA}}, http.StatusForbidden)
+	request(http.MethodPost, "/api/v1/logout", sessionA, http.Header{"Origin": {config.PublicURL}, "X-Csrf-Token": {csrf(sessionB)}}, http.StatusForbidden)
+	request(http.MethodPost, "/api/v1/logout", sessionA, http.Header{"Origin": {config.PublicURL}, "X-Csrf-Token": {csrfA}, "Authorization": {"Bearer token"}}, http.StatusUnauthorized)
+	request(http.MethodPost, "/api/v1/logout", nil, http.Header{"Authorization": {"Bearer token"}}, http.StatusUnauthorized)
+	rec := request(http.MethodPost, "/api/v1/logout", sessionA, valid, http.StatusNoContent)
+	cookies := rec.Result().Cookies()
+	require(len(cookies) == 1 && cookies[0].Name == auth.SessionCookieName && cookies[0].MaxAge < 0, "logout cookies = %v", cookies)
+	request(http.MethodGet, "/api/v1/session", sessionA, nil, http.StatusUnauthorized)
+
+	activity := http.Header{"X-Moneyrows-Activity": {"1"}}
+	now = base.Add(14 * time.Minute)
+	request(http.MethodGet, "/api/v1/session", sessionB, activity, http.StatusOK)
+	require(scalar("SELECT last_activity_at FROM browser_sessions") == base.UnixMilli(), "early activity was written")
+	now = base.Add(15 * time.Minute)
+	request(http.MethodGet, "/api/v1/session", sessionB, activity, http.StatusOK)
+	require(scalar("SELECT last_activity_at FROM browser_sessions") == base.Add(15*time.Minute).UnixMilli(), "activity was not updated")
+	now = base.Add(35 * time.Minute)
+	request(http.MethodGet, "/api/v1/session", sessionB, nil, http.StatusOK)
+	require(scalar("SELECT last_activity_at FROM browser_sessions") == base.Add(15*time.Minute).UnixMilli(), "passive request updated activity")
+	must(db.Close())
+	db, err = database.Open(t.Context(), dbPath)
+	must(err)
+	a = auth.NewAuthenticator(config, db.Writer(), clock)
+	handler = httpapi.NewHandler(nil, a)
+	request(http.MethodGet, "/api/v1/session", sessionB, nil, http.StatusOK)
+	now = base.Add(15*time.Minute + 7*24*time.Hour)
+	request(http.MethodGet, "/api/v1/session", sessionB, nil, http.StatusUnauthorized)
+	callback, binding = login("/", "")
+	sessionC := finish(callback, binding, "/")
+	createdC := now
+	for day := 6; day < 30; day += 6 {
+		now = createdC.Add(time.Duration(day) * 24 * time.Hour)
+		request(http.MethodGet, "/api/v1/session", sessionC, activity, http.StatusOK)
+	}
+	now = createdC.Add(30 * 24 * time.Hour)
+	request(http.MethodGet, "/api/v1/session", sessionC, nil, http.StatusUnauthorized)
+	must(a.CleanupExpired(t.Context()))
+	require(scalar("SELECT count(*) FROM login_attempts") == 0 && scalar("SELECT count(*) FROM browser_sessions") == 0, "expired rows survived cleanup")
+}

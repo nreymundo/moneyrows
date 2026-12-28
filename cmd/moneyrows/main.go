@@ -9,9 +9,11 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
+	"github.com/nreymundo/moneyrows/internal/auth"
 	"github.com/nreymundo/moneyrows/internal/database"
 	"github.com/nreymundo/moneyrows/internal/httpapi"
 	"github.com/nreymundo/moneyrows/web"
@@ -42,10 +44,15 @@ func main() {
 	case "serve":
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
+		authConfig, configErr := loadAuthConfig()
+		if configErr != nil {
+			logger.Error("moneyrows failed", "code", "startup_failed", "message", configErr.Error())
+			os.Exit(1)
+		}
 		var probesListener net.Listener
 		probesListener, err = net.Listen("tcp", cmp.Or(os.Getenv("MONEYROWS_PROBES_ADDR"), ":9090"))
 		if err == nil {
-			err = run(ctx, dbPath, cmp.Or(os.Getenv("MONEYROWS_ADDR"), ":8080"), probesListener, nil)
+			err = run(ctx, dbPath, cmp.Or(os.Getenv("MONEYROWS_ADDR"), ":8080"), probesListener, authConfig, nil)
 		}
 	default:
 		logger.Error("moneyrows failed", "code", "invalid_command", "message", "use the init or serve command")
@@ -57,7 +64,16 @@ func main() {
 	}
 }
 
-func run(ctx context.Context, dbPath, addr string, probesListener net.Listener, ready chan<- struct{}) (err error) {
+func loadAuthConfig() (auth.Config, error) {
+	secret, err := os.ReadFile(os.Getenv("MONEYROWS_OIDC_CLIENT_SECRET_FILE"))
+	if err != nil {
+		return auth.Config{}, errors.New("MONEYROWS_OIDC_CLIENT_SECRET_FILE must reference a readable file")
+	}
+	config := auth.Config{PublicURL: os.Getenv("MONEYROWS_PUBLIC_URL"), OIDCIssuer: os.Getenv("MONEYROWS_OIDC_ISSUER"), OIDCClientID: os.Getenv("MONEYROWS_OIDC_CLIENT_ID"), OIDCSecret: strings.TrimSpace(string(secret))}
+	return config, config.Validate()
+}
+
+func run(ctx context.Context, dbPath, addr string, probesListener net.Listener, authConfig auth.Config, ready chan<- struct{}) (err error) {
 	defer probesListener.Close()
 
 	probes := &httpapi.Probes{}
@@ -83,19 +99,31 @@ func run(ctx context.Context, dbPath, addr string, probesListener net.Listener, 
 		close(ready)
 	}
 
-	appServer := &http.Server{Handler: httpapi.NewHandler(web.Dist), ReadHeaderTimeout: readHeaderTimeout}
+	authenticator := auth.NewAuthenticator(authConfig, db.Writer(), time.Now)
+	cleanup := time.NewTicker(time.Hour)
+	defer cleanup.Stop()
+
+	appServer := &http.Server{Handler: httpapi.NewHandler(web.Dist, authenticator), ReadHeaderTimeout: readHeaderTimeout}
 	go func() { errCh <- appServer.Serve(appListener) }()
 	slog.Info("serving")
 
 	var failed error
 	served := 0
-	select {
-	case serveErr := <-errCh:
-		served = 1
-		if !errors.Is(serveErr, http.ErrServerClosed) {
-			failed = serveErr
+	for {
+		select {
+		case serveErr := <-errCh:
+			served = 1
+			if !errors.Is(serveErr, http.ErrServerClosed) {
+				failed = serveErr
+			}
+		case <-cleanup.C:
+			if err := authenticator.CleanupExpired(ctx); err != nil && !errors.Is(err, context.Canceled) {
+				slog.Error("periodic cleanup failed")
+			}
+			continue
+		case <-ctx.Done():
 		}
-	case <-ctx.Done():
+		break
 	}
 	probes.Shutdown.Store(true)
 	slog.Info("shutdown")
