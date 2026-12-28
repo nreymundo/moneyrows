@@ -610,11 +610,24 @@ else
   cat "$fixture/output" >&2
 fi
 
-# 26. Safety (Medium): the validator rejects a dot-prefixed output component
-# (internal/.example/db) that globstar patterns miss and the Go toolchain
-# ignores, so generated sources there would never compile.
-make_fixture "$fixture/f26"
-cat > "$fixture/f26/sqlc.yaml" <<'EOF'
+# 26-30. Safety (Medium): the validator rejects output path components the Go
+# toolchain never compiles, so generated sources there would silently never
+# build: dot/underscore-prefixed directories (ignored by Go), whitespace
+# (ambiguous in shells and tools), and testdata/vendor directories (skipped
+# by go ./... package patterns). Each row is "out path|error pattern|label".
+invalid_output_paths=(
+  'internal/.example/db|ignored by the Go toolchain|dot-prefixed output components ignored by Go'
+  'internal/_example/db|ignored by the Go toolchain|underscore-prefixed output components ignored by Go'
+  'internal/my db|whitespace|whitespace in output paths'
+  'internal/testdata/db|testdata or vendor|testdata output components skipped by Go package patterns'
+  'internal/vendor/db|testdata or vendor|vendor output components skipped by Go package patterns'
+)
+case_number=26
+for row in "${invalid_output_paths[@]}"; do
+  IFS='|' read -r out pattern label <<< "$row"
+  dir="$fixture/f$case_number"
+  make_fixture "$dir"
+  cat > "$dir/sqlc.yaml" <<EOF
 version: "2"
 sql:
   - engine: sqlite
@@ -623,67 +636,24 @@ sql:
     gen:
       go:
         package: db
-        out: internal/.example/db
+        out: $out
 EOF
-run_script "$fixture/f26" generate.sh
-if [[ "$status" -ne 0 && ! -d "$fixture/f26/internal/.example" ]] && \
-   grep -qi 'ignored by the Go toolchain' "$fixture/output"; then
-  pass 'generate rejects dot-prefixed output components ignored by Go'
-else
-  fail 'generate accepted a dot-prefixed output component'
-  cat "$fixture/output" >&2
-fi
+  run_script "$dir" generate.sh
+  if [[ "$status" -ne 0 && ! -d "$dir/$out" ]] && \
+     grep -qi "$pattern" "$fixture/output"; then
+    pass "generate rejects $label"
+  else
+    fail "generate accepted $label"
+    cat "$fixture/output" >&2
+  fi
+  case_number=$((case_number + 1))
+done
 
-# 27. Safety (Medium): the validator rejects an underscore-prefixed output
-# component (internal/_example/db) that the Go toolchain ignores.
-make_fixture "$fixture/f27"
-cat > "$fixture/f27/sqlc.yaml" <<'EOF'
-version: "2"
-sql:
-  - engine: sqlite
-    schema: schema.sql
-    queries: queries/
-    gen:
-      go:
-        package: db
-        out: internal/_example/db
-EOF
-run_script "$fixture/f27" generate.sh
-if [[ "$status" -ne 0 && ! -d "$fixture/f27/internal/_example" ]] && \
-   grep -qi 'ignored by the Go toolchain' "$fixture/output"; then
-  pass 'generate rejects underscore-prefixed output components ignored by Go'
-else
-  fail 'generate accepted an underscore-prefixed output component'
-  cat "$fixture/output" >&2
-fi
-
-# 28. Safety (Medium): the validator rejects whitespace in output paths.
-make_fixture "$fixture/f28"
-cat > "$fixture/f28/sqlc.yaml" <<'EOF'
-version: "2"
-sql:
-  - engine: sqlite
-    schema: schema.sql
-    queries: queries/
-    gen:
-      go:
-        package: db
-        out: internal/my db
-EOF
-run_script "$fixture/f28" generate.sh
-if [[ "$status" -ne 0 && ! -d "$fixture/f28/internal/my db" ]] && \
-   grep -qi 'whitespace' "$fixture/output"; then
-  pass 'generate rejects whitespace in output paths'
-else
-  fail 'generate accepted whitespace in an output path'
-  cat "$fixture/output" >&2
-fi
-
-# 29. Safety (Medium): the validator rejects sqlc gen.go output_* overrides
+# 31. Safety (Medium): the validator rejects sqlc gen.go output_* overrides
 # that redirect generated files (output_models_path, output_files_suffix,
 # output_*_file_name).
-make_fixture "$fixture/f29"
-cat > "$fixture/f29/sqlc.yaml" <<'EOF'
+make_fixture "$fixture/f31"
+cat > "$fixture/f31/sqlc.yaml" <<'EOF'
 version: "2"
 sql:
   - engine: sqlite
@@ -696,7 +666,7 @@ sql:
         output_models_path: internal/db/models
         output_files_suffix: _gen
 EOF
-run_script "$fixture/f29" generate.sh
+run_script "$fixture/f31" generate.sh
 if [[ "$status" -ne 0 ]] && grep -qi 'output_*' "$fixture/output"; then
   pass 'generate rejects sqlc output_* file overrides'
 else
@@ -704,10 +674,10 @@ else
   cat "$fixture/output" >&2
 fi
 
-# 30. Safety (Medium): the validator rejects entry.codegen (only gen.go is
+# 32. Safety (Medium): the validator rejects entry.codegen (only gen.go is
 # supported).
-make_fixture "$fixture/f30"
-cat > "$fixture/f30/sqlc.yaml" <<'EOF'
+make_fixture "$fixture/f32"
+cat > "$fixture/f32/sqlc.yaml" <<'EOF'
 version: "2"
 sql:
   - engine: sqlite
@@ -718,7 +688,7 @@ sql:
       go:
         package: db
 EOF
-run_script "$fixture/f30" generate.sh
+run_script "$fixture/f32" generate.sh
 if [[ "$status" -ne 0 ]] && grep -qi 'codegen' "$fixture/output"; then
   pass 'generate rejects entry.codegen in sqlc.yaml'
 else

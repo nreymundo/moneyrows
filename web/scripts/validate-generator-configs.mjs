@@ -11,8 +11,9 @@
 // flow mappings, quoted keys and multiline scalars cannot bypass validation.
 //
 // Output paths must also be compilable Go: components starting with "." or
-// "_" are ignored by the Go toolchain, and whitespace or control characters
-// make paths ambiguous in shells, so all of these are rejected.
+// "_" are ignored by the Go toolchain, directories named testdata or vendor
+// are skipped by go ./... package patterns, and whitespace or control
+// characters make paths ambiguous in shells, so all of these are rejected.
 //
 // Usage: node web/scripts/validate-generator-configs.mjs <repo-root>
 
@@ -38,10 +39,11 @@ const isMapping = (value) =>
 // A safe output path is a non-empty relative path whose every component is a
 // name the Go toolchain actually compiles: no "" (from leading, trailing or
 // double slashes), "." or ".." components (so it cannot escape the repository
-// root), no components starting with "." or "_" (ignored by Go, so generated
-// sources there would never build), and no whitespace or control characters
-// (ambiguous in shells and tools). Returns the path on success, null after
-// reporting a failure.
+// root), no components starting with "." or "_" (ignored by Go), no testdata
+// or vendor components (skipped by go ./... package patterns), and no
+// whitespace or control characters (ambiguous in shells and tools) — in every
+// case generated sources there would never build. Returns the path on
+// success, null after reporting a failure.
 const safeRelativePath = (value, what) => {
   if (typeof value !== "string" || value === "") {
     fail(`${what} is missing`);
@@ -59,6 +61,12 @@ const safeRelativePath = (value, what) => {
   if (parts.some((part) => part.startsWith(".") || part.startsWith("_"))) {
     fail(
       `${what} must not contain components starting with "." or "_" (ignored by the Go toolchain): ${value}`,
+    );
+    return null;
+  }
+  if (parts.some((part) => part === "testdata" || part === "vendor")) {
+    fail(
+      `${what} must not contain testdata or vendor components (skipped by go ./... package patterns, so generated sources there would never build): ${value}`,
     );
     return null;
   }
