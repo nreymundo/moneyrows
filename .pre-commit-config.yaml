@@ -9,3 +9,9 @@ repos:
         additional_dependencies:
           - tree-sitter==0.25.2
           - tree-sitter-language-pack==0.13.0
+      - id: check-size
+        name: check-size
+        entry: bash scripts/check-size.sh --staged origin/main
+        language: system
+        pass_filenames: false
+        always_run: true
