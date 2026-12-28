@@ -2,6 +2,7 @@
   "name": "moneyrows",
   "dockerComposeFile": "../compose.yaml",
   "service": "dev",
+  "overrideCommand": true,
   "workspaceFolder": "/app",
   "initializeCommand": "make -C ${localWorkspaceFolder} setup",
   "shutdownAction": "stopCompose",

@@ -17,9 +17,9 @@ async function fetchSession(activity: boolean): Promise<string | null> {
   throw new Error("Session check failed");
 }
 
-const passiveSession = (path: string) => ({
+const sessionQuery = (path: string, activity: boolean) => ({
   queryKey: ["session", path],
-  queryFn: () => fetchSession(false),
+  queryFn: () => fetchSession(activity),
 });
 
 export default function App() {
@@ -32,8 +32,7 @@ export default function App() {
   const isAuth = path === "/signed-out" || path === "/sign-in-failed";
 
   const session = useQuery({
-    queryKey: ["session", path],
-    queryFn: () => fetchSession(true),
+    ...sessionQuery(path, true),
     retry: false,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
@@ -48,7 +47,7 @@ export default function App() {
       if (response.status !== 204 && response.status !== 401)
         throw new Error("Logout failed");
     },
-    onError: () => queryClient.prefetchQuery(passiveSession(path)),
+    onError: () => queryClient.prefetchQuery(sessionQuery(path, false)),
   });
 
   useEffect(() => {
@@ -65,7 +64,7 @@ export default function App() {
     }
     if (session.data) headingRef.current?.focus();
     const onFocus = () => {
-      void queryClient.prefetchQuery(passiveSession(path));
+      void queryClient.prefetchQuery(sessionQuery(path, false));
     };
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);

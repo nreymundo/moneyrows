@@ -159,14 +159,14 @@ func (p *provider) handleToken(w http.ResponseWriter, r *http.Request) {
 
 	code := r.Form.Get("code")
 	p.mu.Lock()
+	req, ok := p.authCodes[code]
+	delete(p.authCodes, code)
 	if p.failNext {
 		p.failNext = false
 		p.mu.Unlock()
 		writeOAuthError(w, "server_error", "simulated provider failure")
 		return
 	}
-	req, ok := p.authCodes[code]
-	delete(p.authCodes, code)
 	p.mu.Unlock()
 
 	if !ok {

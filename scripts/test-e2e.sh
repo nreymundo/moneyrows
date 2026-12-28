@@ -4,6 +4,9 @@ root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 source "$root/scripts/worktree-env.sh"
 work="$root/tmp/e2e"
 [[ -f "$root/bin/moneyrows" ]] || { printf 'FAIL: bin/moneyrows missing; run make build first\n' >&2; exit 1; }
+for path in "$root/tmp" "$work"; do
+  [[ ! -L "$path" ]] || { printf 'FAIL: refusing symlinked path: %s\n' "$path" >&2; exit 1; }
+done
 rm -rf "$work" && mkdir -p "$work/data" "$work/artifacts" && touch "$work/app.log" "$work/mock.log" "$work/proxy.log"
 bash "$root/scripts/tls-cert.sh" "$APP_HOST" "$OIDC_HOST" "$root/.run/tls" >/dev/null
 docker run --rm --user "$(id -u):$(id -g)" --volume "$root:/app" --env HOME=/tmp --env GOCACHE=/tmp/go-build \
@@ -35,8 +38,9 @@ https.createServer({ cert: fs.readFileSync("/tls/app-cert.pem"), key: fs.readFil
   req.pipe(up);
 }).listen(8443, "127.0.0.1");
 JS
-curl -sf --retry 60 --retry-delay 1 --retry-connrefused --cacert /tls/ca.pem -o /dev/null "$app_url/" || { tail -n 20 /work/*.log >&2; exit 1; }
-curl -sf --retry 60 --retry-delay 1 --retry-connrefused --cacert /tls/ca.pem -o /dev/null "$oidc_url/.well-known/openid-configuration" || { tail -n 20 /work/*.log >&2; exit 1; }
+for url in "$app_url/" "$oidc_url/.well-known/openid-configuration"; do
+  curl -sf --retry 60 --retry-delay 1 --retry-connrefused --cacert /tls/ca.pem -o /dev/null "$url" || { tail -n 20 /work/*.log >&2; exit 1; }
+done
 setpriv --reuid="$HOST_UID" --regid="$HOST_GID" --clear-groups env HOME=/tmp NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/e2e.crt MONEYROWS_E2E_FIREFOX_PROFILE=/tmp/ff-profile \
   MONEYROWS_E2E_BASE_URL="$app_url" PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
   node /app/web/node_modules/@playwright/test/cli.js test --config /app/web/e2e/playwright.config.mjs
