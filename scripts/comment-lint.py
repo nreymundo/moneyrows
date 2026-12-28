@@ -65,6 +65,27 @@ def heredoc_command_name(node):
     return name.text.rsplit(b"/", 1)[-1] if name else None
 
 
+def literal_shell_script(node):
+    name = node.child_by_field_name("name")
+    if name is None:
+        return None
+    arguments = list(node.children_by_field_name("argument"))
+    command = name.text.rsplit(b"/", 1)[-1]
+    if command in (b"run_in", b"env"):
+        index = len(arguments)
+        for i, arg in enumerate(arguments):
+            if arg.text.rsplit(b"/", 1)[-1] in (b"sh", b"bash"):
+                index = i
+                break
+        arguments = arguments[index + 1:]
+    elif command not in (b"sh", b"bash"):
+        return None
+    for arg, script in zip(arguments, arguments[1:]):
+        if arg.text == b"-c" and script.type in ("raw_string", "string"):
+            return script
+    return None
+
+
 def make_comments(node, base):
     text = node.text
     ranges = [(child.start_byte, child.end_byte) for child in node.named_children]
@@ -101,8 +122,14 @@ def scan(language, data, base=0, direct=True):
             yield base + node.start_point.row + 1, text
         elif language == "make" and node.type == "text":
             yield from make_comments(node, base)
-        elif language == "make" and node.type == "recipe":
-            yield from scan("bash", node.text.replace(b"$$", b"$"), node.start_point.row, False)
+        elif language == "make" and node.type == "recipe_line":
+            yield from scan("bash", node.text.lstrip(b"@+-").replace(b"$$", b"$"), base + node.start_point.row, False)
+        elif language == "bash" and node.type == "command":
+            script = literal_shell_script(node)
+            if script is not None:
+                body = script.text[1:-1]
+                if body:
+                    yield from scan("bash", body, base + script.start_point.row, False)
         elif language == "bash" and node.type == "heredoc_body":
             text = node.text
             first_line = text.split(b"\n", 1)[0].rstrip()

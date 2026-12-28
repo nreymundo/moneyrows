@@ -11,6 +11,7 @@ make_checkout() {
   mkdir -p "$1/scripts"
   cp "$TEST_ROOT/Makefile" "$TEST_ROOT/compose.yaml" "$1/"
   cp "$TEST_ROOT/scripts/worktree-env.sh" "$TEST_ROOT/scripts/inner.mk" "$1/scripts/"
+  [[ $# -lt 2 ]] || cp "$TEST_ROOT/scripts/$2" "$1/scripts/"
 }
 
 d="$TEST_TMP/env"
@@ -22,10 +23,8 @@ run_in "$d" bash -c 'bash scripts/worktree-env.sh --write-env; [[ $? -ne 0 ]] &&
 expect 'foreign .env is refused and preserved' ok
 
 inner="$TEST_TMP/inner"
-mkdir -p "$inner/scripts" "$inner/bin" "$inner/web"
-cp "$TEST_ROOT/Makefile" "$TEST_ROOT/compose.yaml" "$inner/"
-cp "$TEST_ROOT/scripts/worktree-env.sh" "$TEST_ROOT/scripts/inner.mk" \
-  "$TEST_ROOT/scripts/setup-go-modules.sh" "$inner/scripts/"
+make_checkout "$inner" setup-go-modules.sh
+mkdir -p "$inner/bin" "$inner/web"
 cp "$TEST_ROOT/go.mod" "$TEST_ROOT/go.sum" "$inner/"
 cat > "$inner/bin/fake" <<'EOF'
 #!/usr/bin/env bash
@@ -93,9 +92,7 @@ else
 fi
 
 d="$TEST_TMP/clean"
-mkdir -p "$d/scripts"
-cp "$TEST_ROOT/scripts/clean.sh" "$d/scripts/"
-cp "$TEST_ROOT/Makefile" "$TEST_ROOT/compose.yaml" "$d/"
+make_checkout "$d" clean.sh
 mkdir -p "$d/bin" "$d/tmp" "$d/web/dist"
 printf 'binary\n' > "$d/bin/moneyrows"
 printf 'air output\n' > "$d/tmp/main"
@@ -104,9 +101,7 @@ run_in "$d" env -u WORKTREE_ROOT -u INNER_ROOT bash -c 'bash scripts/clean.sh &&
 expect 'clean removes known outputs from verified root' ok
 
 d="$TEST_TMP/clean-symlink"
-mkdir -p "$d/scripts"
-cp "$TEST_ROOT/scripts/clean.sh" "$d/scripts/"
-cp "$TEST_ROOT/Makefile" "$TEST_ROOT/compose.yaml" "$d/"
+make_checkout "$d" clean.sh
 mkdir -p "$TEST_TMP/foreign-dist"
 printf 'foreign\n' > "$TEST_TMP/foreign-dist/important.txt"
 ln -s "$TEST_TMP/foreign-dist" "$d/web"
@@ -114,9 +109,7 @@ run_in "$d" env -u WORKTREE_ROOT -u INNER_ROOT bash -c 'bash scripts/clean.sh; [
 expect 'clean refuses symlinked ancestor and preserves foreign target' ok
 
 d="$TEST_TMP/clean-override"
-mkdir -p "$d/scripts"
-cp "$TEST_ROOT/scripts/clean.sh" "$d/scripts/"
-cp "$TEST_ROOT/Makefile" "$TEST_ROOT/compose.yaml" "$d/"
+make_checkout "$d" clean.sh
 run_in "$d" env WORKTREE_ROOT=/tmp/foreign bash scripts/clean.sh
 expect 'clean refuses WORKTREE_ROOT environment override' fail 'REFUSING'
 
