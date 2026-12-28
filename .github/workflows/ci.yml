@@ -37,6 +37,7 @@ jobs:
           fi
           docs_only="$(bash scripts/ci-docs-only.sh "$BASE_SHA" HEAD)"
           echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+          bash scripts/check-size.sh "$BASE_SHA"
 
   dev-image:
     name: dev-image

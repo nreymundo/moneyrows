@@ -20,10 +20,13 @@ This is the canonical guide for agents working in this repository. Apply it thro
 
 ### Change size
 
-- Before editing or delegating, identify the smallest complete change, existing code to reuse and the behaviour each test must prove. Include those constraints in implementation, fix and review briefs.
+- One implementer owns a ticket and its review corrections by default. The coordinator names the behaviour already covered, the behaviour still missing and the fixtures and files both share instead of delegating overlapping work.
+- Every implementation, fix and review brief states the smallest complete change, its scope, the existing code and fixtures to reuse, the behaviour each test must prove and the assigned budget. The coordinator chooses and passes the budget before edits, estimated in gross added lines (Markdown, `go.sum` and `web/pnpm-lock.yaml` excluded): small fix 100, ordinary change 400, substantial change 800, exceptional change 1500.
+- Measure cumulative size with `scripts/check-size.sh <base-revision> [budget]` during implementation after each small increment, after every review fix and before review. Inspect and simplify the diff from 75% of the budget, stop expanding at 100% and never raise the assigned budget; the script defaults to 1500, accepts nothing higher locally and the pull request CI workflow enforces 1500.
 - Before committing, publishing or approving, inspect the full diff against the target branch, including new files, delegated changes and review fixes. Use `git diff --stat` and read the largest handwritten changes. Account for generated output separately.
-- Remove speculative behaviour, unnecessary layers, repeated fixtures and duplicate checks. Extend existing tests where they cover the same behaviour. Preserve readability, safety checks and every acceptance criterion.
-- Reviewers should identify concrete code that can be removed. The coordinating agent must check the combined result, have excess work simplified before approval and explain substantial additions that remain in the PR.
+- Remove speculative behaviour and unnecessary layers. Preserve readability, safety checks and every acceptance criterion.
+- Reviewers must identify concrete removable code or shared fixtures; demonstrated duplication blocks approval until it is cut or justified. Requested fixes stay tied to a requirement, a reproducible defect, material risk or a repository rule.
+- Report user and coordinator interventions, duplication found, size against budget and any overruns, and safety impact in the PR; the coordinator explains substantial handwritten additions that remain.
 
 ### Implementation
 
@@ -36,6 +39,7 @@ This is the canonical guide for agents working in this repository. Apply it thro
 - Test observable behaviour, business rules, invariants and meaningful failures at the level that provides confidence most directly.
 - Prioritize risk over coverage targets. Avoid tests of framework behaviour, trivial plumbing or internal call sequences.
 - Hold tests to production code standards. Keep them deterministic, isolated and maintainable; use mocks sparingly.
+- Each test names the unique defect it catches that existing tests miss. Extend existing cases instead of adding parallel ones, cover one boundary per behaviour unless a distinct risk justifies more, and show the regression failing on the unfixed code where practical, without losing readability or safety.
 - Verify changes before reporting completion. State what was checked, what remains unverified and any uncertainty or limitations.
 
 ### Documentation

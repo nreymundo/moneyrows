@@ -94,6 +94,30 @@ printf 'name: ci v2\n' > .github/ci.yml
 git add -A && git commit -qm workflow
 expect_docs HEAD^ HEAD false 'docs-only detection rejects workflow changes'
 
+run_size() { run_in "$repo" bash "$TEST_ROOT/scripts/check-size.sh" "$@"; }
+run_size --octopus
+expect 'size check fails closed on an option-like base revision' fail
+run_size HEAD 1501
+expect 'size check rejects a budget above the local cap' fail
+run_size HEAD 99999999999999999999
+expect 'size check rejects a huge budget without arithmetic overflow' fail
+mkdir -p web internal/httpapi/generated
+printf 'a\nb\nc\nd\ne\n' > untracked.txt
+printf 'line %s\n' {1..40} | tee notes.md go.sum web/pnpm-lock.yaml >/dev/null
+run_size HEAD 5
+expect 'size check passes at exact budget, counting untracked files and excluding markdown, go.sum and the pnpm lockfile' ok
+run_size HEAD 4
+expect 'size check fails over budget' fail
+printf 'package main\nfunc main() {}\nextra\n' > src/main.go
+printf 's1\ns2\n' > staged.txt && git add staged.txt
+printf 'line %s\n' {1..7} > internal/httpapi/generated/gen.go
+run_size HEAD 15
+expect 'size check counts gross additions across unstaged, staged and untracked files, generated included' ok 'generated: 7'
+run_size HEAD 14
+expect 'size check fails one line under the gross total' fail
+run_size HEAD 20
+expect 'size check warns from 75 percent of the budget' ok 'inspect'
+
 cd "$TEST_ROOT"
 
 finish 'ci aggregate'
