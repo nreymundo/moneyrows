@@ -83,15 +83,21 @@ func TestOpenRefusesUnsuitableStorage(t *testing.T) {
 	stale := testPath(t)
 	checkErr(t, os.WriteFile(stale+"-wal", []byte("keep"), 0o600))
 	refuseUnchanged(t, Init, stale, ErrStaleSidecars, stale+"-wal")
-	empty := testPath(t)
-	checkErr(t, os.WriteFile(empty, nil, 0o600))
-	refuse(t, Open, empty, ErrInvalidStorage)
+	for _, content := range [][]byte{nil, []byte("not a SQLite database")} {
+		path := testPath(t)
+		checkErr(t, os.WriteFile(path, content, 0o600))
+		refuseUnchanged(t, Open, path, ErrInvalidStorage, path)
+	}
 	foreign := testPath(t)
 	raw := sqlDB(t, foreign)
 	_, err := raw.Exec(`CREATE TABLE unrelated (id INTEGER PRIMARY KEY) STRICT`)
 	checkErr(t, err)
 	checkErr(t, raw.Close())
 	refuseUnchanged(t, Open, foreign, ErrInvalidStorage, foreign)
+	journaled := testPath(t)
+	checkErr(t, openDB(t, Init, journaled).Close())
+	checkErr(t, os.WriteFile(journaled+"-journal", []byte("keep"), 0o600))
+	refuseUnchanged(t, Open, journaled, ErrStaleSidecars, journaled)
 	refuse(t, Init, "relative.db", ErrInvalidPath)
 	parent := filepath.Join(t.TempDir(), "parent")
 	checkErr(t, os.Symlink(t.TempDir(), parent))
@@ -109,7 +115,7 @@ func TestRefusesLinkedStorage(t *testing.T) {
 		checkErr(t, os.Remove(alias))
 	}
 	locked := testPath(t)
-	checkErr(t, os.Symlink(path, lockPath(locked)))
+	checkErr(t, os.Symlink(path, locked+".lock"))
 	refuseUnchanged(t, Init, locked, ErrInvalidStorage, path)
 	checkErr(t, os.Symlink(path, path+"-journal"))
 	refuseUnchanged(t, Reset, path, ErrInvalidStorage, path)
@@ -160,7 +166,7 @@ func TestPragmasAndPools(t *testing.T) {
 func TestContentionAndRecovery(t *testing.T) {
 	path := testPath(t)
 	db := openDB(t, Init, path)
-	blocker := sqlDB(t, buildDSN(path, false))
+	blocker := sqlDB(t, buildDSN(path, writerQuery))
 	blockingTx, err := blocker.BeginTx(t.Context(), nil)
 	checkErr(t, err)
 	t.Cleanup(func() { _ = blockingTx.Rollback() })
@@ -182,11 +188,11 @@ func TestContentionAndRecovery(t *testing.T) {
 
 func TestCanceledInitAndReadOnlyStorage(t *testing.T) {
 	path := testPath(t)
-	checkErr(t, os.WriteFile(lockPath(path), []byte("keep"), 0o600))
+	checkErr(t, os.WriteFile(path+".lock", []byte("keep"), 0o600))
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	refuseUnchanged(t, func(_ context.Context, p string) (*DB, error) { return Init(ctx, p) },
-		path, context.Canceled, lockPath(path))
+		path, context.Canceled, path+".lock")
 	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("canceled Init left a database")
 	}
@@ -198,5 +204,10 @@ func TestCanceledInitAndReadOnlyStorage(t *testing.T) {
 	checkErr(t, db.Close())
 	checkErr(t, os.Chmod(readOnly, 0o444))
 	t.Cleanup(func() { checkErr(t, os.Chmod(readOnly, 0o600)) })
+	refuseUnchanged(t, Open, readOnly, ErrInvalidStorage, readOnly)
+	// Writable db and lock in a read-only directory: sidecar creation must still be refused.
+	checkErr(t, os.Chmod(readOnly, 0o600))
+	checkErr(t, os.Chmod(filepath.Dir(readOnly), 0o555))
+	t.Cleanup(func() { checkErr(t, os.Chmod(filepath.Dir(readOnly), 0o755)) })
 	refuseUnchanged(t, Open, readOnly, ErrInvalidStorage, readOnly)
 }

@@ -87,6 +87,7 @@ func run(ctx context.Context, dbPath, addr string, probesListener net.Listener, 
 
 	appServer := &http.Server{Handler: httpapi.NewHandler(web.Dist), ReadHeaderTimeout: readHeaderTimeout}
 	go func() { errCh <- appServer.Serve(appListener) }()
+	slog.Info("serving")
 
 	var failed error
 	served := 0
@@ -99,6 +100,7 @@ func run(ctx context.Context, dbPath, addr string, probesListener net.Listener, 
 	case <-ctx.Done():
 	}
 	probes.Shutdown.Store(true)
+	slog.Info("shutdown")
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()

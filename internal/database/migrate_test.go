@@ -112,7 +112,7 @@ func TestMigrateFSCancellation(t *testing.T) {
 	sql.Register(driverName, d)
 	path := testPath(t)
 	checkErr(t, openDB(t, Init, path).Close())
-	raw, err := sql.Open(driverName, buildDSN(path, false))
+	raw, err := sql.Open(driverName, buildDSN(path, writerQuery))
 	checkErr(t, err)
 	t.Cleanup(func() { checkErr(t, raw.Close()) })
 	fsys := testMigrations(t, map[string]string{"0002_slow.sql": `

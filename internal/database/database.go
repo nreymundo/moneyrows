@@ -48,12 +48,11 @@ func Init(ctx context.Context, path string) (*DB, error)  { return open(ctx, pat
 func Reset(ctx context.Context, path string) (*DB, error) { return open(ctx, path, openReset) }
 
 func open(ctx context.Context, path string, mode int) (db *DB, err error) {
-	parent := filepath.Dir(path)
-	canonical, pathErr := filepath.EvalSymlinks(parent)
-	if !filepath.IsAbs(path) || filepath.Clean(path) != path || pathErr != nil || canonical != parent {
+	canonical, pathErr := filepath.EvalSymlinks(filepath.Dir(path))
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path || pathErr != nil || canonical != filepath.Dir(path) {
 		return nil, ErrInvalidPath
 	}
-	lock, err := os.OpenFile(lockPath(path), os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
+	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return nil, errors.Join(ErrInvalidStorage, err)
 	}
@@ -63,19 +62,17 @@ func open(ctx context.Context, path string, mode int) (db *DB, err error) {
 		if err == nil {
 			return
 		}
-		if writer != nil {
-			err = errors.Join(err, writer.Close())
-		}
-		if reader != nil {
-			err = errors.Join(err, reader.Close())
+		for _, pool := range []*sql.DB{writer, reader} {
+			if pool != nil {
+				err = errors.Join(err, pool.Close())
+			}
 		}
 		if created {
 			err = errors.Join(err, removeFiles(path))
 		}
 		err = errors.Join(err, lock.Close())
 	}()
-	info, err := lock.Stat()
-	if err != nil || !regularFile(info) {
+	if info, err := lock.Stat(); err != nil || !regularFile(info) {
 		return nil, ErrInvalidStorage
 	}
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
@@ -102,14 +99,13 @@ func open(ctx context.Context, path string, mode int) (db *DB, err error) {
 	if err != nil {
 		return nil, err
 	}
-	writer, err = openPool(ctx, path, false, maxWriterConns, "writer")
-	if err == nil {
-		err = prepareWriter(ctx, writer, mode != openExisting)
+	if writer, err = openPool(ctx, buildDSN(path, writerQuery), maxWriterConns); err != nil {
+		return nil, err
 	}
-	if err == nil {
-		reader, err = openPool(ctx, path, true, maxReaderConns, "reader")
+	if err = prepareWriter(ctx, writer, mode != openExisting); err != nil {
+		return nil, err
 	}
-	if err != nil {
+	if reader, err = openPool(ctx, buildDSN(path, readerQuery), maxReaderConns); err != nil {
 		return nil, err
 	}
 	return &DB{writer: writer, reader: reader, lock: lock}, nil
@@ -121,41 +117,35 @@ func prepareWriter(ctx context.Context, writer *sql.DB, initialize bool) error {
 		pragma += "=WAL"
 	}
 	var journal, synchronous string
-	err := writer.QueryRowContext(ctx, pragma).Scan(&journal)
-	if err == nil {
-		err = writer.QueryRowContext(ctx, `PRAGMA synchronous`).Scan(&synchronous)
+	if err := writer.QueryRowContext(ctx, pragma).Scan(&journal); err != nil {
+		return classifyError(err, ErrInvalidStorage)
 	}
-	if err != nil {
+	if err := writer.QueryRowContext(ctx, `PRAGMA synchronous`).Scan(&synchronous); err != nil {
 		return classifyError(err, ErrInvalidStorage)
 	}
 	if journal != "wal" || synchronous != "2" {
 		return fmt.Errorf("%w: journal_mode=%q synchronous=%s", ErrInvalidStorage, journal, synchronous)
 	}
-	err = migrateFS(ctx, writer, migrations, initialize)
-	if err == nil {
-		err = checkIntegrity(ctx, writer)
+	if err := migrateFS(ctx, writer, migrations, initialize); err != nil {
+		return err
 	}
-	return err
+	return checkIntegrity(ctx, writer)
 }
 
-func openPool(ctx context.Context, path string, readOnly bool, maxConns int, operation string) (db *sql.DB, err error) {
-	db, err = sql.Open("sqlite", buildDSN(path, readOnly))
+func openPool(ctx context.Context, dsn string, maxConns int) (*sql.DB, error) {
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
-		return nil, fmt.Errorf("open %s: %w", operation, classifyError(err, ErrInvalidStorage))
+		return nil, classifyError(err, ErrInvalidStorage)
 	}
 	db.SetMaxOpenConns(maxConns)
 	db.SetMaxIdleConns(maxConns)
-	if err = db.PingContext(ctx); err != nil {
-		return nil, fmt.Errorf("open %s: %w", operation, classifyError(errors.Join(err, db.Close()), ErrInvalidStorage))
+	if err := db.PingContext(ctx); err != nil {
+		return nil, classifyError(errors.Join(err, db.Close()), ErrInvalidStorage)
 	}
 	return db, nil
 }
 
-func buildDSN(path string, readOnly bool) string {
-	query := writerQuery
-	if readOnly {
-		query = readerQuery
-	}
+func buildDSN(path, query string) string {
 	return (&url.URL{Scheme: "file", Path: path, RawQuery: query}).String()
 }
 
@@ -226,8 +216,7 @@ func validateStorage(path string, mode int) error {
 	if err != nil {
 		return classifyError(err, ErrInvalidStorage)
 	}
-	name := probe.Name()
-	return classifyError(errors.Join(probe.Close(), os.Remove(name)), ErrInvalidStorage)
+	return classifyError(errors.Join(probe.Close(), os.Remove(probe.Name())), ErrInvalidStorage)
 }
 
 func removeFiles(path string) (err error) {
@@ -238,5 +227,3 @@ func removeFiles(path string) (err error) {
 	}
 	return err
 }
-
-func lockPath(path string) string { return filepath.Clean(path) + ".lock" }
