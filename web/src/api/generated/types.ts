@@ -79,7 +79,7 @@ export interface paths {
         put?: never;
         /**
          * Create an expense transaction
-         * @description Records an expense transaction with a client-generated UUIDv4 Idempotency-Key (uppercase or lowercase hex canonicalized to lowercase). First commit returns 201 and matching replay returns 200 with only the original transaction ID; changed inputs return 409 idempotency_conflict. Requires type expense (other types arrive separately), explicit YYYY-MM-DD transaction_date within 1900-01-01 through 2100-12-31 inclusive, integer amount_cents 1 through 999999999, EUR currency, active expense category_id, optional notes up to 4000 Unicode code points, and exactly one of counterparty_name or browser-only counterparty_id. Request JSON bodies are limited to 65536 bytes (larger payloads fail with 413 payload_too_large). External v1 compatibility operation; bearer credentials arrive separately.
+         * @description Records an expense transaction with a client-generated UUIDv4 Idempotency-Key (uppercase or lowercase hex canonicalized to lowercase). First commit returns 201 and matching replay returns 200 with only the original transaction ID; changed inputs return 409 idempotency_conflict. Requires type expense (other types arrive separately), explicit YYYY-MM-DD transaction_date within 1900-01-01 through 2100-12-31 inclusive, integer amount_cents 1 through 999999999, EUR currency, active expense category_id, counterparty_name, and optional notes up to 4000 Unicode code points. Request JSON bodies are limited to 65536 bytes (larger payloads fail with 413 payload_too_large). External v1 compatibility operation; bearer credentials arrive separately.
          */
         post: operations["createTransaction"];
         delete?: never;
@@ -116,7 +116,7 @@ export interface components {
             name: string;
             group: components["schemas"]["CategoryGroup"];
         };
-        /** @description Provide exactly one of counterparty_name or browser-only counterparty_id. Omit absent optional fields. */
+        /** @description Omit absent optional fields. */
         CreateTransactionRequest: {
             /**
              * @description Transaction type (expense only until multi-type entry lands).
@@ -134,10 +134,8 @@ export interface components {
             transaction_date: string;
             /** @description Active compatible category UUIDv4. */
             category_id: string;
-            /** @description Raw counterparty name; limited to 200 Unicode code points after display normalization. Mutually exclusive with counterparty_id. */
-            counterparty_name?: string;
-            /** @description Browser-only existing counterparty UUIDv4. Mutually exclusive with counterparty_name. */
-            counterparty_id?: string;
+            /** @description Raw counterparty name; limited to 200 Unicode code points after display normalization. */
+            counterparty_name: string;
             /** @description Optional notes limited to 4000 Unicode code points as entered; omitted and empty match on replay. */
             notes?: string;
         };
@@ -145,7 +143,7 @@ export interface components {
             /** @description Stable canonical lowercase UUIDv4 identifier of the created or replayed transaction. */
             id: string;
         };
-        /** @description Field error codes: name (required, too_long, invalid_name, category_exists), group (required, invalid_group), type (required, invalid_type), amount_cents (required, out_of_range), currency (required, invalid_currency), transaction_date (required, invalid_date, out_of_range), category_id (required, invalid_category), counterparty (required, invalid_counterparty), counterparty_id (required, invalid_counterparty), counterparty_name (required, too_long, invalid_name), notes (too_long, invalid_notes). */
+        /** @description Field error codes: name (required, too_long, invalid_name, category_exists), group (required, invalid_group), type (required, invalid_type), amount_cents (required, out_of_range), currency (required, invalid_currency), transaction_date (required, invalid_date, out_of_range), category_id (required, invalid_category), counterparty_name (required, too_long, invalid_name), notes (too_long, invalid_notes). */
         FieldError: {
             field: string;
             code: string;

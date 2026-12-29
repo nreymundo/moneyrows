@@ -109,19 +109,6 @@ func (q *Queries) GetCategoryForEntry(ctx context.Context, id string) (GetCatego
 	return i, err
 }
 
-const getCounterpartyByID = `-- name: GetCounterpartyByID :one
-SELECT id
-FROM counterparties
-WHERE id = ?
-`
-
-func (q *Queries) GetCounterpartyByID(ctx context.Context, id string) (string, error) {
-	row := q.db.QueryRowContext(ctx, getCounterpartyByID, id)
-	var id_2 string
-	err := row.Scan(&id_2)
-	return id_2, err
-}
-
 const getCounterpartyByNormalizedName = `-- name: GetCounterpartyByNormalizedName :one
 SELECT id
 FROM counterparties

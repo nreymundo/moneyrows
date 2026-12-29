@@ -89,7 +89,7 @@ type CreateCategoryRequest struct {
 	Name string `json:"name"`
 }
 
-// CreateTransactionRequest Provide exactly one of counterparty_name or browser-only counterparty_id. Omit absent optional fields.
+// CreateTransactionRequest Omit absent optional fields.
 type CreateTransactionRequest struct {
 	// AmountCents Positive integer EUR minor units (EUR 0.01 through EUR 9,999,999.99 inclusive).
 	AmountCents int `json:"amount_cents"`
@@ -97,11 +97,8 @@ type CreateTransactionRequest struct {
 	// CategoryId Active compatible category UUIDv4.
 	CategoryId string `json:"category_id"`
 
-	// CounterpartyId Browser-only existing counterparty UUIDv4. Mutually exclusive with counterparty_name.
-	CounterpartyId *string `json:"counterparty_id,omitempty"`
-
-	// CounterpartyName Raw counterparty name; limited to 200 Unicode code points after display normalization. Mutually exclusive with counterparty_id.
-	CounterpartyName *string `json:"counterparty_name,omitempty"`
+	// CounterpartyName Raw counterparty name; limited to 200 Unicode code points after display normalization.
+	CounterpartyName string `json:"counterparty_name"`
 
 	// Currency Supported ISO 4217 currency code.
 	Currency CreateTransactionRequestCurrency `json:"currency"`
@@ -128,7 +125,7 @@ type CreatedTransaction struct {
 	Id string `json:"id"`
 }
 
-// FieldError Field error codes: name (required, too_long, invalid_name, category_exists), group (required, invalid_group), type (required, invalid_type), amount_cents (required, out_of_range), currency (required, invalid_currency), transaction_date (required, invalid_date, out_of_range), category_id (required, invalid_category), counterparty (required, invalid_counterparty), counterparty_id (required, invalid_counterparty), counterparty_name (required, too_long, invalid_name), notes (too_long, invalid_notes).
+// FieldError Field error codes: name (required, too_long, invalid_name, category_exists), group (required, invalid_group), type (required, invalid_type), amount_cents (required, out_of_range), currency (required, invalid_currency), transaction_date (required, invalid_date, out_of_range), category_id (required, invalid_category), counterparty_name (required, too_long, invalid_name), notes (too_long, invalid_notes).
 type FieldError struct {
 	Code  string `json:"code"`
 	Field string `json:"field"`
