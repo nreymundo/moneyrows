@@ -32,7 +32,7 @@ Keep model and orchestration choices outside this agreement.
 
 Run CI on every PR and push to `main`. Require an up-to-date branch and passing applicable checks on the reviewed revision, including owner and release PRs. Automated path filtering may skip irrelevant checks for docs-only changes.
 
-The workflow is `.github/workflows/ci.yml` and the required aggregate check is `ci`; `make check-ci` reproduces the suite locally. Configuring branch protection that requires it remains an owner step.
+The workflow is `.github/workflows/ci.yml` and the required aggregate check is `ci`; `make check-ci` reproduces the suite locally. Branch ruleset protection on `main` requires PRs, up-to-date branches, resolved conversations, signed commits, squash-only merges and passing `ci` (#32).
 
 Agents may never bypass or weaken checks to pass. Only the owner may override CI in an emergency; document why on the PR and track outstanding remediation in an issue.
 
