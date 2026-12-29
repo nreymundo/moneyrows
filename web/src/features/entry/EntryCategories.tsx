@@ -155,11 +155,10 @@ export default function EntryCategories(p: Props) {
     if (refApi.onAuth(st, p, deny) || !sameForm(d)) return;
     if (st === 200 && !item?.archived_at) {
       setArchived(null);
-      return setAlert(
-        item
-          ? `"${item.name}" is already active.`
-          : refApi.deletedMsg("categories"),
-      );
+      const msg = item
+        ? `"${item.name}" is already active.`
+        : refApi.deletedMsg("categories");
+      return setAlert(msg);
     }
     const found = st === 200 ? item : undefined;
     if (rev) {
@@ -173,6 +172,8 @@ export default function EntryCategories(p: Props) {
     nameRef.current?.focus();
   };
   const restore = useMutation({
+    networkMode: "always",
+    retry: false,
     mutationFn: ({ item }: { item: refApi.ManagedRef; draft: CatDraft }) =>
       refApi.sendRef(p.csrf, "categories", item, { archived: false }),
     onSuccess: async ({ st }, { item, draft }) => {
@@ -288,7 +289,7 @@ export default function EntryCategories(p: Props) {
   };
   const restOff = !canCreate || create.isPending;
   const rest = (item: refApi.ManagedRef, draft = form.getValues()) =>
-    restore.mutate({ item, draft });
+    !restore.isPending && restore.mutate({ item, draft });
   const goRest = () => archived && rest(archived.item);
   const cflOn = {
     discard: () => {

@@ -130,20 +130,21 @@ func mapManagedRef(r sqlcdb.ListManagedReferencesRow) ManagedReference {
 }
 
 func metricErr(err error) error {
-	if errors.Is(err, ErrCategoryExists) || errors.Is(err, ErrCategoryInUse) || errors.Is(err, ErrCounterpartyExists) || errors.Is(err, ErrCounterpartyInUse) {
+	if errors.Is(err, ErrCategoryExists) || errors.Is(err, ErrCategoryInUse) || errors.Is(err, ErrCounterpartyExists) || errors.Is(err, ErrCounterpartyInUse) || errors.Is(err, ErrNotFound) || errors.Is(err, ErrPreconditionFailed) {
 		return nil
 	}
 	return err
 }
 
 func catUniqueErr(ctx context.Context, q *sqlcdb.Queries, group, normName string) error {
-	if ex, err := q.GetCategoryByGroupAndNormalizedName(ctx, group, normName); errors.Is(err, sql.ErrNoRows) {
+	ex, err := q.GetCategoryByGroupAndNormalizedName(ctx, group, normName)
+	if errors.Is(err, sql.ErrNoRows) {
 		return ErrCategoryExists
-	} else if err != nil {
-		return err
-	} else {
-		return &CategoryConflictError{Archived: ex.ArchivedAt.Valid, CategoryID: ex.ID}
 	}
+	if err != nil {
+		return err
+	}
+	return &CategoryConflictError{Archived: ex.ArchivedAt.Valid, CategoryID: ex.ID}
 }
 
 type Service struct {
@@ -235,40 +236,37 @@ func (s *Service) ListReferences(ctx context.Context) (ReferenceDirectories, err
 	return out, err
 }
 
-func (s *Service) refTx(ctx context.Context, verb string, kind ReferenceKind, id, ifMatch string, fn func(context.Context, *sqlcdb.Queries, sqlcdb.ListManagedReferencesRow) (bool, error)) error {
+func (s *Service) refTx(ctx context.Context, verb string, kind ReferenceKind, id, ifMatch string, fn func(context.Context, *sqlcdb.Queries, sqlcdb.ListManagedReferencesRow) (bool, error)) (err error) {
 	if _, ok := parseUUIDv4(id, false); !ok || (kind != KindCategories && kind != KindCounterparties) {
 		return ErrInvalidRequest
 	}
 	op := map[ReferenceKind]string{KindCategories: verb + "_category", KindCounterparties: verb + "_counterparty"}[kind]
 	txCtx, cancel := context.WithTimeout(ctx, dbTimeout)
 	defer cancel()
-	start, sqlErr := time.Now(), error(nil)
-	defer func() { s.metrics.ObserveSQLOperation(op, start, sqlErr) }()
+	start := time.Now()
+	defer func() { s.metrics.ObserveSQLOperation(op, start, metricErr(err)) }()
 	tx, err := s.writer.BeginTx(txCtx, nil)
-	if err == nil {
-		defer func() { _ = tx.Rollback() }()
-		q := sqlcdb.New(tx)
-		var rows []sqlcdb.ListManagedReferencesRow
-		if rows, err = q.ListManagedReferences(txCtx, id); err == nil {
-			for _, r := range rows {
-				if r.Kind == string(kind) {
-					if formatETag(kind, id, r.Revision) != ifMatch {
-						return ErrPreconditionFailed
-					}
-					if commit, fnErr := fn(txCtx, q, r); fnErr != nil {
-						sqlErr = metricErr(fnErr)
-						return fnErr
-					} else if commit {
-						sqlErr = tx.Commit()
-					}
-					return sqlErr
-				}
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	q := sqlcdb.New(tx)
+	rows, err := q.ListManagedReferences(txCtx, id)
+	if err != nil {
+		return err
+	}
+	for _, r := range rows {
+		if r.Kind == string(kind) {
+			if formatETag(kind, id, r.Revision) != ifMatch {
+				return ErrPreconditionFailed
 			}
-			return ErrNotFound
+			if commit, fnErr := fn(txCtx, q, r); fnErr != nil || !commit {
+				return fnErr
+			}
+			return tx.Commit()
 		}
 	}
-	sqlErr = err
-	return err
+	return ErrNotFound
 }
 
 func (s *Service) UpdateReference(ctx context.Context, kind ReferenceKind, id, ifMatch string, in UpdateReferenceInput) (ManagedReference, error) {
@@ -318,11 +316,10 @@ func (s *Service) DeleteReference(ctx context.Context, kind ReferenceKind, id, i
 		if r.InUse != 0 {
 			return false, inUse
 		}
-		del := map[ReferenceKind]func(context.Context, string) error{KindCategories: q.DeleteCategory, KindCounterparties: q.DeleteCounterparty}[kind]
-		if err := del(txCtx, id); isSQLiteCode(err, sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY) {
+		err := map[ReferenceKind]func(context.Context, string) error{KindCategories: q.DeleteCategory, KindCounterparties: q.DeleteCounterparty}[kind](txCtx, id)
+		if isSQLiteCode(err, sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY) {
 			return false, inUse
-		} else {
-			return err == nil, err
 		}
+		return err == nil, err
 	})
 }

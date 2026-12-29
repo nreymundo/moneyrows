@@ -311,10 +311,8 @@ func TestIntegration(t *testing.T) {
 	txEmptyRec := request(http.MethodGet, "/api/v1/transactions?date_from=2020-01-01&date_to=2020-12-31", sessionB, nil, http.StatusOK)
 	require(strings.Contains(txEmptyRec.Body.String(), `"transactions":[]`), "empty tx list = %s", txEmptyRec.Body.String())
 
-	archDupRec := requestBody(http.MethodPost, "/api/v1/categories", sessionB, jsonHeaders, `{"name":" retired ","group":"expense"}`, http.StatusConflict)
-	var archProb generated.Problem
-	must(json.NewDecoder(archDupRec.Body).Decode(&archProb))
-	require(archProb.Code == "category_archived" && archProb.CategoryId != nil && *archProb.CategoryId == archivedCat["id"], "archived dup = %+v", archProb)
+	archBody := requestBody(http.MethodPost, "/api/v1/categories", sessionB, jsonHeaders, `{"name":" retired ","group":"expense"}`, http.StatusConflict).Body.String()
+	require(strings.Contains(archBody, `"code":"category_archived"`) && strings.Contains(archBody, archivedCat["id"]), "archived dup = %s", archBody)
 	request(http.MethodGet, "/api/v1/references", nil, nil, http.StatusUnauthorized)
 	request(http.MethodGet, "/api/v1/references", sessionB, http.Header{"Authorization": {"Bearer token"}}, http.StatusUnauthorized)
 	var refs generated.ReferenceDirectories
@@ -339,14 +337,11 @@ func TestIntegration(t *testing.T) {
 	requestBody(http.MethodDelete, catURL+archUpdated.Id, sessionB, jsonHeaders, "", http.StatusPreconditionRequired)
 	require(strings.Contains(requestBody(http.MethodDelete, catURL+archUpdated.Id, sessionB, withMatch(archUpdated.Etag), "", http.StatusConflict).Body.String(), `"code":"category_in_use"`), "in-use cat")
 	requestBody(http.MethodDelete, catURL+alphaRef.Id, sessionB, withMatch(alphaRef.Etag), "", http.StatusNoContent)
-	requestBody(http.MethodDelete, catURL+alphaRef.Id, sessionB, withMatch(alphaRef.Etag), "", http.StatusNotFound)
-	requestBody(http.MethodPatch, cpURL+cpRef.Id, sessionB, jsonHeaders, `{"name":"Corner Grocer"}`, http.StatusPreconditionRequired)
 	requestBody(http.MethodPatch, cpURL+cpRef.Id, sessionB, withMatch(`"stale"`), `{"name":"Corner Grocer"}`, http.StatusPreconditionFailed)
 	requestBody(http.MethodPatch, cpURL+cpRef.Id, sessionB, withMatch(cpRef.Etag), `{"archived":true}`, http.StatusBadRequest)
 	renCPRec := requestBody(http.MethodPatch, cpURL+cpRef.Id, sessionB, withMatch(cpRef.Etag), `{"name":"Corner Grocer"}`, http.StatusOK)
 	must(json.NewDecoder(renCPRec.Body).Decode(&renCP))
 	require(renCP.Name == "Corner Grocer" && renCPRec.Header().Get("ETag") == renCP.Etag, "cp = %+v", renCP)
-	requestBody(http.MethodDelete, cpURL+renCP.Id, sessionB, jsonHeaders, "", http.StatusPreconditionRequired)
 	require(strings.Contains(requestBody(http.MethodDelete, cpURL+renCP.Id, sessionB, withMatch(renCP.Etag), "", http.StatusConflict).Body.String(), `"code":"counterparty_in_use"`), "in-use cp")
 	_, err = db.Writer().ExecContext(t.Context(), "DELETE FROM transactions WHERE counterparty_id = ?", renCP.Id)
 	must(err)

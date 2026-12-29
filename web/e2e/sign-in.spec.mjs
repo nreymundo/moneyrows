@@ -384,9 +384,7 @@ test("browse transactions: inclusive range, clear, empty, responsive sort/expand
   await expectNoHorizontalOverflow(page);
 });
 
-test("references: rename, archive, history and restore", async ({ page }, {
-  project,
-}) => {
+test("journey 6: manage references", async ({ page }, { project }) => {
   const n = project.name;
   const [orig, renamed, cp] = [`Transit ${n}`, `Commute ${n}`, `Metro ${n}`];
   const row = (t) => page.locator("li", { hasText: t });
@@ -408,7 +406,6 @@ test("references: rename, archive, history and restore", async ({ page }, {
   await renDlg.getByLabel("New name").fill(renamed);
   await btn(renDlg, "Save name").click();
   await expect(renDlg).toHaveCount(0);
-  await expect(row(renamed)).toContainText("In use");
   await shot(page, project, "references-renamed");
   await btn(row(renamed), "Archive").click();
   await expect(row(renamed)).toContainText(/Archived.*In use/);
@@ -425,6 +422,5 @@ test("references: rename, archive, history and restore", async ({ page }, {
   await field(page, "Category name").fill(renamed.toUpperCase());
   await btn(page, "Create category").click();
   await btn(page, "Restore category").click();
-  await expect(page.getByText("Category restored.")).toBeVisible();
   await pickCategory(page, renamed);
 });

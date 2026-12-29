@@ -1035,12 +1035,12 @@ it("references: entry review, uncertain gate, conflicts, restore and 401 in moda
   const setRef = (r: R, name: string, etag: string) =>
     Object.assign(r, { name, etag });
   const refRes: Response[] = [];
-  const writes: (() => Response)[] = [];
+  const writes: (() => Response | Promise<Response>)[] = [];
   const reqs: R[] = [];
   const queue = (s: number, patch?: () => void, body: unknown = {}) =>
     writes.push(() => {
       patch?.();
-      return s === 204 ? new Response(null, { status: s }) : jsonRes(body, s);
+      return jsonRes(body, s);
     });
   const archErr = { code: "category_archived", category_id: archId };
   vi.stubGlobal("fetch", async (req: Request) => {
@@ -1145,12 +1145,22 @@ it("references: entry review, uncertain gate, conflicts, restore and 401 in moda
   expect(btnIn(cpLi, "Rename").disabled).toBe(true);
   await user.click(roleBtn("Retry"));
   await waitFor(() => expect(btnIn(cpLi, "Rename").disabled).toBe(false));
-  queue(204, () => (dir.counterparties = []));
-  queue(404);
-  await hit(cpLi, "Delete");
-  await actDialog(user, /delete counterparty/i, "Delete");
-  await hit(await row("Hauptstraße"), "Delete");
-  await actDialog(user, /delete category/i, "Delete");
-  expect(reqs.at(-2)).toMatchObject({ method: "DELETE", etag: '"p3"' });
+  let resolveDel!: (r: Response) => void;
+  writes.push(() => new Promise((r) => (resolveDel = r)));
+  window.dispatchEvent(new Event("offline"));
+  try {
+    await hit(cpLi, "Delete");
+    const delDlg = await screen.findByRole("dialog");
+    await hit(delDlg, "Delete");
+    await waitFor(() => lastIs({ method: "DELETE", etag: '"p3"' }));
+    for (const n of ["Cancel", "Close dialog", "Delete"])
+      expect(btnIn(delDlg, n).disabled).toBe(true);
+    await user.keyboard("{Escape}");
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    resolveDel(jsonRes({}, 404));
+    await noDlg();
+  } finally {
+    window.dispatchEvent(new Event("online"));
+  }
   await expectAlert(/deleted elsewhere/i);
 });

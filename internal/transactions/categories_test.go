@@ -184,6 +184,7 @@ func TestReferenceLifecycleETagAndDeletion(t *testing.T) {
 	mkTx := func(cid, cp string) (transactions.CreateTransactionResult, error) {
 		return svc.CreateTransaction(ctx, txIn{IdempotencyKey: uuid.NewString(), Type: transactions.TypeExpense, AmountCents: ip(1500), Currency: "EUR", TransactionDate: "2026-01-10", CategoryID: cid, CounterpartyName: sp(cp)})
 	}
+	tx := func(cid, cp string) string { r, err := mkTx(cid, cp); must(err); return r.ID }
 	upd := func(k transactions.ReferenceKind, id, etag string, name *string, arch *bool) transactions.ManagedReference {
 		r, err := svc.UpdateReference(ctx, k, id, etag, transactions.UpdateReferenceInput{Name: name, Archived: arch})
 		must(err)
@@ -191,12 +192,10 @@ func TestReferenceLifecycleETagAndDeletion(t *testing.T) {
 	}
 	exp, other, inc := mkCat("Groceries", transactions.GroupExpense), mkCat("Straße", transactions.GroupExpense), mkCat("Salary", transactions.GroupIncome)
 	t1Upd, t2Upd := now.UnixMilli(), now.Add(time.Hour).UnixMilli()
-	r1, err := mkTx(exp.ID, "Corner Shop")
-	must(err)
+	r1 := tx(exp.ID, "Corner Shop")
 	*now = now.Add(time.Hour)
-	r2, err := mkTx(exp.ID, "Corner Shop")
-	must(err)
-	exec("UPDATE transactions SET deleted_at = ? WHERE id = ?", now.UnixMilli(), r2.ID)
+	r2 := tx(exp.ID, "Corner Shop")
+	exec("UPDATE transactions SET deleted_at = ? WHERE id = ?", now.UnixMilli(), r2)
 	refs, err := svc.ListReferences(ctx)
 	must(err)
 	catRef, otherRef, incRef, cpRef := refs.Categories[0], refs.Categories[1], refs.Categories[2], refs.Counterparties[0]
@@ -232,19 +231,18 @@ func TestReferenceLifecycleETagAndDeletion(t *testing.T) {
 	check(restoredExp.ArchivedAt == nil && upd(cpK, cpRef.ID, cpRef.ETag, sp("  Corner   Shop "), nil).ETag == cpRef.ETag, "restore/cp no-op")
 	renCP := upd(cpK, cpRef.ID, cpRef.ETag, sp("  Corner   Market "), nil)
 	check(renCP.Name == "Corner Market" && renCP.ETag != cpRef.ETag, "renCP=%+v", renCP)
-	r3, err := mkTx(restoredExp.ID, "Corner Shop")
-	must(err)
+	r3 := tx(restoredExp.ID, "Corner Shop")
 	_, err = svc.UpdateReference(ctx, cpK, cpRef.ID, renCP.ETag, transactions.UpdateReferenceInput{Name: sp(" corner shop ")})
 	check(errors.Is(err, transactions.ErrCounterpartyExists), "cp dup err=%v", err)
-	for id, want := range map[string]int64{r1.ID: t1Upd, r2.ID: t2Upd} {
+	for id, want := range map[string]int64{r1: t1Upd, r2: t2Upd} {
 		var cn, pn string
 		var rev, uAt int64
 		must(db.Reader().QueryRowContext(ctx, "SELECT c.name, p.name, t.revision, t.updated_at FROM transactions t JOIN categories c ON c.id=t.category_id JOIN counterparties p ON p.id=t.counterparty_id WHERE t.id=?", id).Scan(&cn, &pn, &rev, &uAt))
 		check(cn == "SUPERMARKET" && pn == "Corner Market" && rev == 1 && uAt == want, "tx %s=%q %q %d %d", id, cn, pn, rev, uAt)
 	}
-	exec("DELETE FROM transactions WHERE id IN (?, ?)", r1.ID, r3.ID)
+	exec("DELETE FROM transactions WHERE id IN (?, ?)", r1, r3)
 	check(errors.Is(svc.DeleteReference(ctx, catK, exp.ID, restoredExp.ETag), transactions.ErrCategoryInUse) && errors.Is(svc.DeleteReference(ctx, cpK, cpRef.ID, renCP.ETag), transactions.ErrCounterpartyInUse), "trashed ref deleted")
-	exec("DELETE FROM transactions WHERE id = ?", r2.ID)
+	exec("DELETE FROM transactions WHERE id = ?", r2)
 	check(errors.Is(svc.DeleteReference(ctx, catK, exp.ID, caseCat.ETag), transactions.ErrPreconditionFailed) && errors.Is(svc.DeleteReference(ctx, cpK, cpRef.ID, cpRef.ETag), transactions.ErrPreconditionFailed), "stale del")
 	must(svc.DeleteReference(ctx, catK, exp.ID, restoredExp.ETag))
 	must(svc.DeleteReference(ctx, cpK, cpRef.ID, renCP.ETag))

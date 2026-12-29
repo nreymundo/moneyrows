@@ -47,6 +47,7 @@ export const sendRef = async (
   const opt = {
     params: { path: { kind, id: ref.id }, header: { "If-Match": ref.etag } },
     headers: { "X-CSRF-Token": csrf ?? "" },
+    signal: AbortSignal.timeout(15_000),
   };
   const r = body
     ? await api.PATCH("/references/{kind}/{id}", { ...opt, body })
@@ -97,16 +98,19 @@ export const ConflictActions = (p: {
   applyOff: boolean;
   pending: boolean;
   on: Record<"discard" | "review" | "apply" | "retry", () => void>;
-}) => (
-  <>
-    {btn(p.cfl.saved ? "Use saved version" : "Cancel", p.on.discard)}
-    {!p.cfl.saved
-      ? btn("Retry refresh", p.on.retry, "primary", p.retryOff)
-      : p.cfl.reviewing
-        ? btn("Apply my changes", p.on.apply, "primary", p.applyOff, p.pending)
-        : btn("Review my changes", p.on.review, "primary")}
-  </>
-);
+}) => {
+  const { cfl, on, pending } = p;
+  return (
+    <>
+      {btn(cfl.saved ? "Use saved version" : "Cancel", on.discard, "", pending)}
+      {!cfl.saved
+        ? btn("Retry refresh", on.retry, "primary", p.retryOff || pending)
+        : cfl.reviewing
+          ? btn("Apply my changes", on.apply, "primary", p.applyOff, pending)
+          : btn("Review my changes", on.review, "primary", pending)}
+    </>
+  );
+};
 
 export default function ReferencesView(
   props: Session & {
@@ -161,6 +165,8 @@ export default function ReferencesView(
     setDialog({ ...act, draft, error, conflict: {} });
   };
   const mut = useMutation({
+    networkMode: "always",
+    retry: false,
     mutationFn: ({ act, etag }: { act: Act; etag: string }) => {
       const b =
         act.op === "rename"
@@ -202,22 +208,22 @@ export default function ReferencesView(
     },
     onError: onUnc,
   });
-  const run = (act: Act, etag = act.item.etag) => mut.mutate({ act, etag });
+  const run = (act: Act, etag = act.item.etag) =>
+    !mut.isPending && mut.mutate({ act, etag });
   const saveRename = (act: Act, name: string, etag: string) => {
     const err = validateName(name, `${lbl(act.kind)} name`);
     if (err) setErr(err);
     else run({ ...act, op: "rename", name }, etag);
   };
-  const valid = props.sessionState === "valid";
-  const pending = mut.isPending;
-  const ready = refs.isSuccess && refs.fetchStatus === "idle" && !stale;
-  const off = !valid || pending || !ready;
+  const [valid, pending] = [props.sessionState === "valid", mut.isPending];
+  const actOff = !valid || pending;
+  const off = actOff || stale || !refs.isSuccess || refs.fetchStatus !== "idle";
   const cfl = dialog?.conflict;
   const saved = cfl?.saved;
   const del = dialog?.op === "delete";
   const delOff = Boolean(saved?.in_use && del);
   const showName = Boolean(dialog?.op === "rename" && (!cfl || cfl.reviewing));
-  const close = () => setDialog(null);
+  const close = () => !pending && setDialog(null);
   const sessionAlert = !valid && (
     <div role="alert">
       Session unavailable.{" "}
@@ -281,29 +287,28 @@ export default function ReferencesView(
   }
   const onSubmit = (e: FormEvent) => {
     e.preventDefault();
-    if (dialog && !cfl && dialog.op === "rename")
+    if (dialog && !pending && !cfl && dialog.op === "rename")
       saveRename(dialog, dialog.draft, dialog.item.etag);
   };
   const onDraft = (draft: string) =>
     dialog && setDialog({ ...dialog, draft, error: null, match: null });
-  const onRestore = () => {
-    const m = dialog?.match;
-    if (m) run({ kind: "categories", op: "restore", item: m }, m.etag);
-  };
+  const m = dialog?.match;
+  const onRestore = () =>
+    m && run({ kind: "categories", op: "restore", item: m }, m.etag);
   const onDel = () => dialog && run(dialog);
   const loadErr = stale
     ? "Outcome uncertain. Could not refresh references."
     : "Could not load references.";
+  const closeBtn = { "aria-label": "Close dialog", disabled: pending };
   const onCfl = {
     discard: saved ? () => void finish("ok", "Loaded saved version.") : close,
     review: () =>
       dialog && setDialog({ ...dialog, conflict: { ...cfl, reviewing: true } }),
-    apply: () =>
-      dialog &&
-      saved &&
-      (dialog.op === "rename"
-        ? saveRename(dialog, dialog.draft, saved.etag)
-        : run({ ...dialog, item: saved }, saved.etag)),
+    apply: () => {
+      if (!dialog || !saved) return;
+      if (dialog.op === "rename") saveRename(dialog, dialog.draft, saved.etag);
+      else run({ ...dialog, item: saved }, saved.etag);
+    },
     retry: () => dialog && void refresh(dialog, dialog.draft),
   };
   return (
@@ -326,8 +331,10 @@ export default function ReferencesView(
         title={title}
         trapFocus
         returnFocus
+        closeOnEscape={!pending}
+        closeOnClickOutside={!pending}
         transitionProps={{ duration: 0 }}
-        closeButtonProps={{ "aria-label": "Close dialog" }}
+        closeButtonProps={closeBtn}
       >
         {dialog && (
           <form noValidate onSubmit={onSubmit}>
@@ -339,11 +346,12 @@ export default function ReferencesView(
                   label="New name"
                   value={dialog.draft}
                   error={dialog.error}
-                  onChange={(e) => onDraft(e.currentTarget.value)}
+                  disabled={pending}
+                  onChange={(e) => !pending && onDraft(e.currentTarget.value)}
                 />
               )}
               {!showName && dialog.error && <p role="alert">{dialog.error}</p>}
-              {dialog.match && btn("Restore category", onRestore, "", off)}
+              {m && btn("Restore category", onRestore, "", off)}
               {delOff && <p role="alert">In use; cannot delete.</p>}
               <Group gap="sm" justify="flex-end">
                 {cfl ? (
@@ -356,10 +364,10 @@ export default function ReferencesView(
                   />
                 ) : (
                   <>
-                    {btn("Cancel", close)}
+                    {btn("Cancel", close, "", pending)}
                     {del
-                      ? btn("Delete", onDel, "dangerFill", !valid, pending)
-                      : btn("Save name", undefined, "submit", !valid, pending)}
+                      ? btn("Delete", onDel, "dangerFill", actOff, pending)
+                      : btn("Save name", undefined, "submit", actOff, pending)}
                   </>
                 )}
               </Group>
