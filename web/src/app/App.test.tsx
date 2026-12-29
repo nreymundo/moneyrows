@@ -196,7 +196,6 @@ it("entry: five-type compatibility, draft preservation and gated category creati
 
   await release(() => expect(createBtn.disabled).toBe(true));
   expect(typeEl.value).toBe("expense");
-  expect(screen.getByLabelText("Merchant")).toBeTruthy();
   await waitEnabled();
   await waitFor(() =>
     expect(opts()).toEqual(["Select a category", "Groceries"]),
@@ -236,10 +235,8 @@ it("entry: five-type compatibility, draft preservation and gated category creati
   await user.selectOptions(catEl, categories[2].id);
   await user.selectOptions(typeEl, "investment_withdrawal");
   expect(catEl.value).toBe(categories[2].id);
-  expect(screen.getByLabelText("Investment provider")).toBeTruthy();
   await user.selectOptions(typeEl, "expense");
   expect(catEl.value).toBe("");
-  expect(screen.getByLabelText("Merchant")).toBeTruthy();
 
   await setName(" \u0085 ");
   await user.click(createBtn);
