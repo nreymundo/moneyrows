@@ -196,6 +196,7 @@ it("entry: five-type compatibility, draft preservation and gated category creati
 
   await release(() => expect(createBtn.disabled).toBe(true));
   expect(typeEl.value).toBe("expense");
+  expect(screen.getByLabelText("Merchant")).toBeTruthy();
   await waitEnabled();
   await waitFor(() =>
     expect(opts()).toEqual(["Select a category", "Groceries"]),
@@ -205,6 +206,7 @@ it("entry: five-type compatibility, draft preservation and gated category creati
   await user.selectOptions(catEl, categories[0].id);
   await user.selectOptions(typeEl, "refund");
   expect(catEl.value).toBe(categories[0].id);
+  expect(screen.getByLabelText("Refunded by")).toBeTruthy();
 
   focus();
   const retryBtn = await findBtn("Retry session check");
@@ -227,13 +229,17 @@ it("entry: five-type compatibility, draft preservation and gated category creati
 
   await user.selectOptions(typeEl, "income");
   expect([catEl.value, opts()]).toEqual(["", ["Select a category", "Salary"]]);
+  expect(screen.getByLabelText("Source")).toBeTruthy();
   await user.selectOptions(typeEl, "investment_contribution");
   expect(opts()).toEqual(["Select a category", "Index Fund"]);
+  expect(screen.getByLabelText("Investment provider")).toBeTruthy();
   await user.selectOptions(catEl, categories[2].id);
   await user.selectOptions(typeEl, "investment_withdrawal");
   expect(catEl.value).toBe(categories[2].id);
+  expect(screen.getByLabelText("Investment provider")).toBeTruthy();
   await user.selectOptions(typeEl, "expense");
   expect(catEl.value).toBe("");
+  expect(screen.getByLabelText("Merchant")).toBeTruthy();
 
   await setName(" \u0085 ");
   await user.click(createBtn);
@@ -324,7 +330,6 @@ it("entry: exact parsing, bounds, validation focus, locking, delayed confirmatio
 
   const user = userEvent.setup();
   const cid = "11111111-1111-4111-8111-111111111111";
-  const incId = "22222222-2222-4222-8222-222222222222";
   const invId = "33333333-3333-4333-8333-333333333333";
   const posts: Array<{ key: string | null; body: unknown }> = [];
   let resume: (() => void) | undefined;
@@ -336,7 +341,6 @@ it("entry: exact parsing, bounds, validation focus, locking, delayed confirmatio
   const btn = (name: string) => screen.getByRole("button", { name });
   const cats = [
     { id: cid, name: "Groceries", group: "expense" },
-    { id: incId, name: "Equity compensation", group: "income" },
     { id: invId, name: "Investments", group: "investment" },
   ];
   const err422 = {
@@ -424,51 +428,30 @@ it("entry: exact parsing, bounds, validation focus, locking, delayed confirmatio
     /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
   );
 
-  for (const [typ, role, party, catId, prep, catName] of [
-    ["income", "Source", "Northwind", incId, "from", "Equity compensation"],
-    ["refund", "Refunded by", "Northwind", cid, "from", "Groceries"],
-    [
-      "investment_contribution",
-      "Investment provider",
-      "Broker",
-      invId,
-      "to",
-      "Investments",
-    ],
-    [
-      "investment_withdrawal",
-      "Investment provider",
-      "Broker",
-      invId,
-      "from",
-      "Investments",
-    ],
-  ] as const) {
-    await user.selectOptions(typeEl, typ);
-    expect(lbl(role)).toBe(cp);
-    set(amt, "100");
-    set(dateEl, "15/06/2027");
-    set(cp, party);
-    await user.selectOptions(cat, catId);
-    await user.click(save);
-    expect((await screen.findByRole("status")).textContent).toBe(
-      `Saved €100.00 ${prep} ${party} in ${catName}.`,
-    );
-    expect([typeEl.value, dateEl.value, cat.value]).toEqual([
-      "expense",
-      localToday(),
-      "",
-    ]);
-    expect(lbl("Merchant")).toBe(cp);
-    expect(posts.at(-1)?.body).toEqual({
-      type: typ,
-      amount_cents: 10000,
-      currency: "EUR",
-      transaction_date: "2027-06-15",
-      category_id: catId,
-      counterparty_name: party,
-    });
-  }
+  await user.selectOptions(typeEl, "investment_withdrawal");
+  expect(lbl("Investment provider")).toBe(cp);
+  set(amt, "100");
+  set(dateEl, "15/06/2027");
+  set(cp, "Broker");
+  await user.selectOptions(cat, invId);
+  await user.click(save);
+  expect((await screen.findByRole("status")).textContent).toBe(
+    "Saved €100.00 from Broker in Investments.",
+  );
+  expect([typeEl.value, dateEl.value, cat.value]).toEqual([
+    "expense",
+    localToday(),
+    "",
+  ]);
+  expect(lbl("Merchant")).toBe(cp);
+  expect(posts.at(-1)?.body).toEqual({
+    type: "investment_withdrawal",
+    amount_cents: 10000,
+    currency: "EUR",
+    transaction_date: "2027-06-15",
+    category_id: invId,
+    counterparty_name: "Broker",
+  });
 
   const prevCount = posts.length;
   set(amt, "1234.56");

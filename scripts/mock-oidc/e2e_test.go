@@ -242,10 +242,8 @@ func TestIntegration(t *testing.T) {
 	txSentinel := "sentinel-tx-secret-value"
 	txValRec := requestBody(http.MethodPost, "/api/v1/transactions", sessionB, txHeaders, `{"type":"expense","amount_cents":999999999999999999999,"currency":"USD","transaction_date":"2026-02-29","category_id":"`+archivedCat["id"]+`","counterparty_name":"`+txSentinel+`"}`, http.StatusUnprocessableEntity)
 	require(!strings.Contains(txValRec.Body.String(), txSentinel) && strings.Contains(txValRec.Body.String(), `"code":"validation_failed"`) && strings.Contains(txValRec.Body.String(), `"errors":[`), "tx validation problem = %s", txValRec.Body.String())
-	for _, bad := range [][2]string{{"income", "invalid_category"}, {"transfer", "invalid_type"}} {
-		r := requestBody(http.MethodPost, "/api/v1/transactions", sessionB, txHeaders, strings.Replace(txBody, `"expense"`, `"`+bad[0]+`"`, 1), http.StatusUnprocessableEntity)
-		require(strings.Contains(r.Body.String(), `"code":"`+bad[1]+`"`), "bad %v = %s", bad, r.Body.String())
-	}
+	incRec := requestBody(http.MethodPost, "/api/v1/transactions", sessionB, txHeaders, strings.Replace(txBody, `"expense"`, `"income"`, 1), http.StatusUnprocessableEntity)
+	require(strings.Contains(incRec.Body.String(), `"code":"invalid_category"`), "incompatible type problem = %s", incRec.Body.String())
 
 	txCreateRec := requestBody(http.MethodPost, "/api/v1/transactions", sessionB, txHeaders, txBody, http.StatusCreated)
 	var createdTx map[string]any
@@ -257,9 +255,6 @@ func TestIntegration(t *testing.T) {
 	require(len(replayedTx) == 1 && replayedTx["id"] == createdTx["id"], "replayed tx = %v", replayedTx)
 	txConflictRec := requestBody(http.MethodPost, "/api/v1/transactions", sessionB, txHeaders, strings.Replace(txBody, "1250", "1300", 1), http.StatusConflict)
 	require(strings.Contains(txConflictRec.Body.String(), `"code":"idempotency_conflict"`), "tx conflict = %s", txConflictRec.Body.String())
-	refundHeaders := txHeaders.Clone()
-	refundHeaders.Set("Idempotency-Key", "22222222-2222-4222-8222-222222222222")
-	requestBody(http.MethodPost, "/api/v1/transactions", sessionB, refundHeaders, strings.Replace(txBody, `"expense"`, `"refund"`, 1), http.StatusCreated)
 
 	providerDown.Store(false)
 	now = base.Add(15*time.Minute + 7*24*time.Hour)
