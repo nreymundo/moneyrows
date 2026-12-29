@@ -50,32 +50,41 @@ const sheetNames = (dialog: HTMLElement) =>
     .filter((b) => b.getAttribute("aria-label") !== "Close category picker")
     .map((b) => b.textContent?.replace(/^✓ /, "") ?? "");
 
+const openCategorySheet = async (user: ReturnType<typeof userEvent.setup>) => {
+  await user.click(screen.getByLabelText("Category"));
+  return screen.findByRole("dialog", { name: "Select category" });
+};
+
+const waitCategorySheetClosed = () =>
+  waitFor(() =>
+    expect(
+      screen.queryByRole("dialog", { name: "Select category" }),
+    ).toBeNull(),
+  );
+
+const closeCategorySheet = async (
+  user: ReturnType<typeof userEvent.setup>,
+  dialog: HTMLElement,
+) => {
+  await user.click(
+    within(dialog).getByRole("button", { name: "Close category picker" }),
+  );
+  await waitCategorySheetClosed();
+};
+
 async function pickCategory(
   user: ReturnType<typeof userEvent.setup>,
   name: string,
 ) {
-  await user.click(screen.getByLabelText("Category"));
-  const dialog = await screen.findByRole("dialog", { name: "Select category" });
+  const dialog = await openCategorySheet(user);
   await user.click(within(dialog).getByRole("button", { name }));
-  await waitFor(() =>
-    expect(
-      screen.queryByRole("dialog", { name: "Select category" }),
-    ).toBeNull(),
-  );
+  await waitCategorySheetClosed();
 }
 
 async function listSheetCategories(user: ReturnType<typeof userEvent.setup>) {
-  await user.click(screen.getByLabelText("Category"));
-  const dialog = await screen.findByRole("dialog", { name: "Select category" });
+  const dialog = await openCategorySheet(user);
   const names = sheetNames(dialog);
-  await user.click(
-    within(dialog).getByRole("button", { name: "Close category picker" }),
-  );
-  await waitFor(() =>
-    expect(
-      screen.queryByRole("dialog", { name: "Select category" }),
-    ).toBeNull(),
-  );
+  await closeCategorySheet(user, dialog);
   return names;
 }
 
@@ -581,10 +590,13 @@ it("entry: recent counterparties, autocomplete, category sheet and stable ID tra
   const catTrigger = screen.getByLabelText<HTMLButtonElement>("Category");
   const save = screen.getByRole("button", { name: "Save transaction" });
 
-  await user.click(catTrigger);
-  const sheet = await screen.findByRole("dialog", { name: "Select category" });
+  const sheet = await openCategorySheet(user);
   const searchInput =
     within(sheet).getByLabelText<HTMLInputElement>("Search categories");
+  await waitFor(() =>
+    expect(sheet.contains(document.activeElement)).toBe(true),
+  );
+  expect(screen.queryByText("Select a category.")).toBeNull();
   expect(sheetNames(sheet)).toEqual(["Travel", "Groceries", "Alpha", "Café"]);
 
   await user.type(searchInput, "cafe\u0301");
@@ -592,15 +604,16 @@ it("entry: recent counterparties, autocomplete, category sheet and stable ID tra
   await user.clear(searchInput);
   await user.type(searchInput, "zzzz");
   expect(within(sheet).getByText("No matching categories.")).toBeTruthy();
-  await user.click(
-    within(sheet).getByRole("button", { name: "Close category picker" }),
-  );
-  await waitFor(() =>
-    expect(
-      screen.queryByRole("dialog", { name: "Select category" }),
-    ).toBeNull(),
-  );
+  await closeCategorySheet(user, sheet);
   expect(catTrigger.textContent).toBe("Select a category");
+
+  catTrigger.focus();
+  await user.tab();
+  const catErr = await screen.findByText("Select a category.");
+  expect(catTrigger.getAttribute("aria-invalid")).toBe("true");
+  expect(catTrigger.getAttribute("aria-describedby")?.split(/\s+/)).toContain(
+    catErr.id,
+  );
 
   await user.type(amt, "10");
   await user.click(recentBtn);

@@ -112,8 +112,13 @@ export default function EntryForm(p: {
   const [notice, setNotice] = useState<Notice>(["", ""]);
   const [focusField, setFocusField] = useState<F | null>(null);
   const keyRef = useRef<string | null>(null);
+  const sheetOpenRef = useRef(false);
   const formRef = useRef<HTMLFormElement>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
+  const setSheet = (open: boolean) => {
+    sheetOpenRef.current = open;
+    setSheetOpen(open);
+  };
   const combobox = useCombobox({
     onDropdownClose: () => combobox.resetSelectedOption(),
   });
@@ -174,7 +179,7 @@ export default function EntryForm(p: {
       if ((code === 201 || code === 200) && r.data?.id) {
         keyRef.current = null;
         setNotesOpen(false);
-        setSheetOpen(false);
+        setSheet(false);
         setCatSearch("");
         setSelectedCp(null);
         setFocusField(null);
@@ -290,6 +295,13 @@ export default function EntryForm(p: {
   };
   const cpInputProps = form.getInputProps("cp");
   const selectedCat = p.categories.find((c) => c.id === catId);
+  const catDescribedBy =
+    [
+      form.errors["cat"] ? "entry-category-error" : "",
+      p.emptyDesc ? "entry-category-description" : "",
+    ]
+      .filter(Boolean)
+      .join(" ") || undefined;
   const catQuery = foldSearch(catSearch);
   const matchCat = (c: S["ActiveCategory"]) =>
     !catQuery || foldSearch(c.name).includes(catQuery);
@@ -315,7 +327,7 @@ export default function EntryForm(p: {
               setNotice(["", ""]);
               form.setFieldValue("cat", c.id);
               form.clearFieldError("cat");
-              setSheetOpen(false);
+              setSheet(false);
             }}
           >
             {active && <span aria-hidden="true">✓ </span>}
@@ -442,10 +454,14 @@ export default function EntryForm(p: {
             aria-haspopup="dialog"
             aria-expanded={sheetOpen && !locked}
             aria-invalid={Boolean(form.errors["cat"]) || undefined}
+            aria-describedby={catDescribedBy}
             disabled={locked}
             onClick={() => {
               setCatSearch("");
-              setSheetOpen(true);
+              setSheet(true);
+            }}
+            onBlur={() => {
+              if (!sheetOpenRef.current) form.validateField("cat");
             }}
           >
             {selectedCat?.name ?? "Select a category"}
@@ -453,7 +469,7 @@ export default function EntryForm(p: {
         </Input.Wrapper>
         <Drawer
           opened={sheetOpen && !locked}
-          onClose={() => setSheetOpen(false)}
+          onClose={() => setSheet(false)}
           position="bottom"
           title="Select category"
           size="70dvh"

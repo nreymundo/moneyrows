@@ -26,24 +26,31 @@ type (
 func sp(s string) *string { return &s }
 func ip(v int64) *int64   { return &v }
 
-func TestCreateTransactionAtomicityReplayAndBounds(t *testing.T) {
-	t.Parallel()
-	db, svc, _, _ := openTestService(t)
-	ctx := t.Context()
+func txTestHelpers(t *testing.T, svc *transactions.Service) (func(error), func(string, transactions.CategoryGroup) transactions.Category) {
+	t.Helper()
 	must := func(err error) {
 		t.Helper()
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
+	mkCat := func(name string, g transactions.CategoryGroup) transactions.Category {
+		t.Helper()
+		c, err := svc.CreateCategory(t.Context(), name, g)
+		must(err)
+		return c
+	}
+	return must, mkCat
+}
+
+func TestCreateTransactionAtomicityReplayAndBounds(t *testing.T) {
+	t.Parallel()
+	db, svc, _, _ := openTestService(t)
+	ctx := t.Context()
+	must, mkCat := txTestHelpers(t, svc)
 	scalar := func(q string, args ...any) (n int64) {
 		must(db.Writer().QueryRowContext(ctx, q, args...).Scan(&n))
 		return n
-	}
-	mkCat := func(name string, g transactions.CategoryGroup) transactions.Category {
-		c, err := svc.CreateCategory(ctx, name, g)
-		must(err)
-		return c
 	}
 	expCat, incCat, archCat := mkCat("Groceries", transactions.GroupExpense), mkCat("Salary", transactions.GroupIncome), mkCat("Old Food", transactions.GroupExpense)
 	_, err := db.Writer().ExecContext(ctx, "UPDATE categories SET archived_at=1700000000000 WHERE id=?", archCat.ID)
@@ -298,17 +305,7 @@ func TestEntrySuggestionsRankingAndExclusions(t *testing.T) {
 	t.Parallel()
 	db, svc, _, now := openTestService(t)
 	ctx := t.Context()
-	must := func(err error) {
-		t.Helper()
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	mkCat := func(name string, g transactions.CategoryGroup) transactions.Category {
-		c, err := svc.CreateCategory(ctx, name, g)
-		must(err)
-		return c
-	}
+	must, mkCat := txTestHelpers(t, svc)
 	record := func(atSec int64, typ transactions.TransactionType, date, catID, cp string) string {
 		*now = time.Unix(atSec, 0).UTC()
 		res, err := svc.CreateTransaction(ctx, txIn{
