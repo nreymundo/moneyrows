@@ -11,19 +11,49 @@ import (
 
 // Defines values for CategoryGroup.
 const (
-	Expense    CategoryGroup = "expense"
-	Income     CategoryGroup = "income"
-	Investment CategoryGroup = "investment"
+	CategoryGroupExpense    CategoryGroup = "expense"
+	CategoryGroupIncome     CategoryGroup = "income"
+	CategoryGroupInvestment CategoryGroup = "investment"
 )
 
 // Valid indicates whether the value is a known member of the CategoryGroup enum.
 func (e CategoryGroup) Valid() bool {
 	switch e {
-	case Expense:
+	case CategoryGroupExpense:
 		return true
-	case Income:
+	case CategoryGroupIncome:
 		return true
-	case Investment:
+	case CategoryGroupInvestment:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for CreateTransactionRequestCurrency.
+const (
+	EUR CreateTransactionRequestCurrency = "EUR"
+)
+
+// Valid indicates whether the value is a known member of the CreateTransactionRequestCurrency enum.
+func (e CreateTransactionRequestCurrency) Valid() bool {
+	switch e {
+	case EUR:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for CreateTransactionRequestType.
+const (
+	CreateTransactionRequestTypeExpense CreateTransactionRequestType = "expense"
+)
+
+// Valid indicates whether the value is a known member of the CreateTransactionRequestType enum.
+func (e CreateTransactionRequestType) Valid() bool {
+	switch e {
+	case CreateTransactionRequestTypeExpense:
 		return true
 	default:
 		return false
@@ -59,13 +89,52 @@ type CreateCategoryRequest struct {
 	Name string `json:"name"`
 }
 
-// FieldError Field error codes: name (required, too_long, invalid_name, category_exists), group (required, invalid_group).
+// CreateTransactionRequest Provide exactly one of counterparty_name or browser-only counterparty_id. Omit absent optional fields.
+type CreateTransactionRequest struct {
+	// AmountCents Positive integer EUR minor units (EUR 0.01 through EUR 9,999,999.99 inclusive).
+	AmountCents int `json:"amount_cents"`
+
+	// CategoryId Active compatible category UUIDv4.
+	CategoryId string `json:"category_id"`
+
+	// CounterpartyId Browser-only existing counterparty UUIDv4. Mutually exclusive with counterparty_name.
+	CounterpartyId *string `json:"counterparty_id,omitempty"`
+
+	// CounterpartyName Raw counterparty name; limited to 200 Unicode code points after display normalization. Mutually exclusive with counterparty_id.
+	CounterpartyName *string `json:"counterparty_name,omitempty"`
+
+	// Currency Supported ISO 4217 currency code.
+	Currency CreateTransactionRequestCurrency `json:"currency"`
+
+	// Notes Optional notes limited to 4000 Unicode code points as entered; omitted and empty match on replay.
+	Notes *string `json:"notes,omitempty"`
+
+	// TransactionDate Fixed local calendar date in YYYY-MM-DD from 1900-01-01 through 2100-12-31 inclusive.
+	TransactionDate string `json:"transaction_date"`
+
+	// Type Transaction type (expense only until multi-type entry lands).
+	Type CreateTransactionRequestType `json:"type"`
+}
+
+// CreateTransactionRequestCurrency Supported ISO 4217 currency code.
+type CreateTransactionRequestCurrency string
+
+// CreateTransactionRequestType Transaction type (expense only until multi-type entry lands).
+type CreateTransactionRequestType string
+
+// CreatedTransaction defines model for CreatedTransaction.
+type CreatedTransaction struct {
+	// Id Stable canonical lowercase UUIDv4 identifier of the created or replayed transaction.
+	Id string `json:"id"`
+}
+
+// FieldError Field error codes: name (required, too_long, invalid_name, category_exists), group (required, invalid_group), type (required, invalid_type), amount_cents (required, out_of_range), currency (required, invalid_currency), transaction_date (required, invalid_date, out_of_range), category_id (required, invalid_category), counterparty (required, invalid_counterparty), counterparty_id (required, invalid_counterparty), counterparty_name (required, too_long, invalid_name), notes (too_long, invalid_notes).
 type FieldError struct {
 	Code  string `json:"code"`
 	Field string `json:"field"`
 }
 
-// Problem RFC 9457 problem details. Status/code: 400 invalid_request, 401 unauthorized, 403 forbidden, 409 category_exists, 413 payload_too_large, 415 unsupported_media_type, 422 validation_failed, 503 service_unavailable.
+// Problem RFC 9457 problem details. Status/code: 400 invalid_request, 401 unauthorized, 403 forbidden, 409 category_exists or idempotency_conflict, 413 payload_too_large, 415 unsupported_media_type, 422 validation_failed, 503 service_unavailable.
 type Problem struct {
 	// Code Stable machine-readable error code.
 	Code   string        `json:"code"`
@@ -81,26 +150,27 @@ type Session struct {
 	CsrfToken string `json:"csrf_token"`
 }
 
-// ProblemResponse RFC 9457 problem details. Status/code: 400 invalid_request, 401 unauthorized, 403 forbidden, 409 category_exists, 413 payload_too_large, 415 unsupported_media_type, 422 validation_failed, 503 service_unavailable.
+// ProblemResponse RFC 9457 problem details. Status/code: 400 invalid_request, 401 unauthorized, 403 forbidden, 409 category_exists or idempotency_conflict, 413 payload_too_large, 415 unsupported_media_type, 422 validation_failed, 503 service_unavailable.
 type ProblemResponse = Problem
+
+// CreateTransactionParams defines parameters for CreateTransaction.
+type CreateTransactionParams struct {
+	// IdempotencyKey Client-generated random UUIDv4 per creation intent; uppercase and lowercase hex are accepted and canonicalized to lowercase.
+	IdempotencyKey string `json:"Idempotency-Key"`
+}
 
 // CreateCategoryJSONRequestBody defines body for CreateCategory for application/json ContentType.
 type CreateCategoryJSONRequestBody = CreateCategoryRequest
 
-// ServerInterface represents all server handlers.
+// CreateTransactionJSONRequestBody defines body for CreateTransaction for application/json ContentType.
+type CreateTransactionJSONRequestBody = CreateTransactionRequest
+
 type ServerInterface interface {
-	// ListCategories List active categories
-	// (GET /categories)
 	ListCategories(w http.ResponseWriter, r *http.Request)
-	// CreateCategory Create a category
-	// (POST /categories)
 	CreateCategory(w http.ResponseWriter, r *http.Request)
-	// Logout Revoke the current browser session
-	// (POST /logout)
 	Logout(w http.ResponseWriter, r *http.Request)
-	// GetSession Return the current browser session and CSRF token
-	// (GET /session)
 	GetSession(w http.ResponseWriter, r *http.Request)
+	CreateTransaction(w http.ResponseWriter, r *http.Request)
 }
 
 func Register(m *http.ServeMux, baseURL string, server ServerInterface) {
@@ -108,5 +178,6 @@ func Register(m *http.ServeMux, baseURL string, server ServerInterface) {
 	m.HandleFunc(http.MethodPost+" "+baseURL+"/logout", server.Logout)
 	m.HandleFunc(http.MethodGet+" "+baseURL+"/categories", server.ListCategories)
 	m.HandleFunc(http.MethodPost+" "+baseURL+"/categories", server.CreateCategory)
+	m.HandleFunc(http.MethodPost+" "+baseURL+"/transactions", server.CreateTransaction)
 
 }

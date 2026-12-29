@@ -68,6 +68,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/transactions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create an expense transaction
+         * @description Records an expense transaction with a client-generated UUIDv4 Idempotency-Key (uppercase or lowercase hex canonicalized to lowercase). First commit returns 201 and matching replay returns 200 with only the original transaction ID; changed inputs return 409 idempotency_conflict. Requires type expense (other types arrive separately), explicit YYYY-MM-DD transaction_date within 1900-01-01 through 2100-12-31 inclusive, integer amount_cents 1 through 999999999, EUR currency, active expense category_id, optional notes up to 4000 Unicode code points, and exactly one of counterparty_name or browser-only counterparty_id. Request JSON bodies are limited to 65536 bytes (larger payloads fail with 413 payload_too_large). External v1 compatibility operation; bearer credentials arrive separately.
+         */
+        post: operations["createTransaction"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -96,12 +116,41 @@ export interface components {
             name: string;
             group: components["schemas"]["CategoryGroup"];
         };
-        /** @description Field error codes: name (required, too_long, invalid_name, category_exists), group (required, invalid_group). */
+        /** @description Provide exactly one of counterparty_name or browser-only counterparty_id. Omit absent optional fields. */
+        CreateTransactionRequest: {
+            /**
+             * @description Transaction type (expense only until multi-type entry lands).
+             * @enum {string}
+             */
+            type: "expense";
+            /** @description Positive integer EUR minor units (EUR 0.01 through EUR 9,999,999.99 inclusive). */
+            amount_cents: number;
+            /**
+             * @description Supported ISO 4217 currency code.
+             * @enum {string}
+             */
+            currency: "EUR";
+            /** @description Fixed local calendar date in YYYY-MM-DD from 1900-01-01 through 2100-12-31 inclusive. */
+            transaction_date: string;
+            /** @description Active compatible category UUIDv4. */
+            category_id: string;
+            /** @description Raw counterparty name; limited to 200 Unicode code points after display normalization. Mutually exclusive with counterparty_id. */
+            counterparty_name?: string;
+            /** @description Browser-only existing counterparty UUIDv4. Mutually exclusive with counterparty_name. */
+            counterparty_id?: string;
+            /** @description Optional notes limited to 4000 Unicode code points as entered; omitted and empty match on replay. */
+            notes?: string;
+        };
+        CreatedTransaction: {
+            /** @description Stable canonical lowercase UUIDv4 identifier of the created or replayed transaction. */
+            id: string;
+        };
+        /** @description Field error codes: name (required, too_long, invalid_name, category_exists), group (required, invalid_group), type (required, invalid_type), amount_cents (required, out_of_range), currency (required, invalid_currency), transaction_date (required, invalid_date, out_of_range), category_id (required, invalid_category), counterparty (required, invalid_counterparty), counterparty_id (required, invalid_counterparty), counterparty_name (required, too_long, invalid_name), notes (too_long, invalid_notes). */
         FieldError: {
             field: string;
             code: string;
         };
-        /** @description RFC 9457 problem details. Status/code: 400 invalid_request, 401 unauthorized, 403 forbidden, 409 category_exists, 413 payload_too_large, 415 unsupported_media_type, 422 validation_failed, 503 service_unavailable. */
+        /** @description RFC 9457 problem details. Status/code: 400 invalid_request, 401 unauthorized, 403 forbidden, 409 category_exists or idempotency_conflict, 413 payload_too_large, 415 unsupported_media_type, 422 validation_failed, 503 service_unavailable. */
         Problem: {
             /** Format: uri */
             type: string;
@@ -214,6 +263,50 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ActiveCategory"];
+                };
+            };
+            400: components["responses"]["ProblemResponse"];
+            401: components["responses"]["ProblemResponse"];
+            403: components["responses"]["ProblemResponse"];
+            409: components["responses"]["ProblemResponse"];
+            413: components["responses"]["ProblemResponse"];
+            415: components["responses"]["ProblemResponse"];
+            422: components["responses"]["ProblemResponse"];
+            default: components["responses"]["ProblemResponse"];
+        };
+    };
+    createTransaction: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Client-generated random UUIDv4 per creation intent; uppercase and lowercase hex are accepted and canonicalized to lowercase. */
+                "Idempotency-Key": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateTransactionRequest"];
+            };
+        };
+        responses: {
+            /** @description Matching replay of an already committed submission. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreatedTransaction"];
+                };
+            };
+            /** @description Created transaction. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreatedTransaction"];
                 };
             };
             400: components["responses"]["ProblemResponse"];
