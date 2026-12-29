@@ -65,10 +65,8 @@ export default function EntryCategories(p: Props) {
   const [selectedId, setSelectedId] = useState("");
   const [status, setStatus] = useState("");
   const [alert, setAlert] = useState("");
-  const [freshSeq, setFreshSeq] = useState(0);
-  const [uncertainSeq, setUncertainSeq] = useState<number | null>(null);
+  const [uncertain, setUncertain] = useState(false);
   const nameRef = useRef<HTMLInputElement>(null);
-  const seqRef = useRef(0);
 
   const form = useForm<{ name: string; group: CategoryGroup }>({
     mode: "controlled",
@@ -78,7 +76,11 @@ export default function EntryCategories(p: Props) {
   });
 
   const { onDraftChange } = p;
-  const hasDraft = form.values.name !== "" || form.values.group !== "expense";
+  const hasDraft =
+    txType !== "expense" ||
+    selectedId !== "" ||
+    form.values.name !== "" ||
+    form.values.group !== "expense";
   useEffect(() => {
     onDraftChange(hasDraft);
   }, [hasDraft, onDraftChange]);
@@ -89,12 +91,8 @@ export default function EntryCategories(p: Props) {
     enabled: p.csrf !== null,
     retry: false,
     queryFn: async () => {
-      const seq = ++seqRef.current;
       const r = await api.GET("/categories");
-      if (r.response.status === 200 && r.data) {
-        setFreshSeq((prev) => Math.max(prev, seq));
-        return r.data.categories;
-      }
+      if (r.response.status === 200 && r.data) return r.data.categories;
       if (r.response.status === 401) {
         p.onSessionExpired();
         throw new Error("Session expired.");
@@ -103,14 +101,13 @@ export default function EntryCategories(p: Props) {
     },
   });
 
-  const needsRefresh = uncertainSeq !== null && freshSeq <= uncertainSeq;
   const clearMsg = () => {
     setStatus("");
     setAlert("");
   };
   const markUncertain = () => {
     clearMsg();
-    setUncertainSeq(++seqRef.current);
+    setUncertain(true);
     void categories.refetch();
   };
 
@@ -126,7 +123,7 @@ export default function EntryCategories(p: Props) {
         if (form.getValues().name === submitted.name)
           form.setFieldValue("name", "");
         form.clearErrors();
-        setUncertainSeq(null);
+        setUncertain(false);
         setAlert("");
         setStatus("Category created.");
         await qc.invalidateQueries({ queryKey: ["categories"] });
@@ -134,7 +131,7 @@ export default function EntryCategories(p: Props) {
       }
       if (code >= 500) return markUncertain();
       clearMsg();
-      setUncertainSeq(null);
+      setUncertain(false);
       const err = nameErr(r.error);
       if (code === 401) p.onSessionExpired();
       else if (code === 403) {
@@ -159,7 +156,10 @@ export default function EntryCategories(p: Props) {
   const effectiveId = eligible.some((c) => c.id === selectedId)
     ? selectedId
     : "";
-  const canCreate = p.csrf !== null && !needsRefresh;
+  const categoriesReady =
+    categories.isSuccess && categories.fetchStatus === "idle";
+  const canCreate = p.csrf !== null && categoriesReady;
+  const needsRefresh = uncertain && !categoriesReady;
   const catOptions = [
     { value: "", label: "Select a category" },
     ...eligible.map((c) => ({ value: c.id, label: c.name })),
@@ -214,7 +214,7 @@ export default function EntryCategories(p: Props) {
           </Group>
         </div>
       )}
-      {valid && categories.status === "error" && !needsRefresh && (
+      {valid && categories.status === "error" && !uncertain && (
         <div role="alert">
           <p>Could not load categories.</p>
           <Button onClick={() => void categories.refetch()}>Retry</Button>
@@ -244,7 +244,7 @@ export default function EntryCategories(p: Props) {
         <h2 id="create-category-heading">Create category</h2>
         <form noValidate onSubmit={onSubmit}>
           <Stack gap="sm">
-            {valid && uncertainSeq !== null && (
+            {valid && uncertain && (
               <div role="alert">
                 <p>{uncertainMsg}</p>
                 {needsRefresh && !categories.isFetching && (

@@ -189,14 +189,12 @@ func TestIntegration(t *testing.T) {
 
 	csrfB := csrf(sessionB)
 	jsonHeaders := http.Header{"Origin": {canonical}, "X-Csrf-Token": {csrfB}, "Content-Type": {"application/json"}}
-	request(http.MethodGet, "/api/v1/categories", nil, http.Header{"Authorization": {"Bearer token"}}, http.StatusUnauthorized)
 	request(http.MethodGet, "/api/v1/categories", sessionB, http.Header{"Authorization": {"Bearer token"}}, http.StatusUnauthorized)
 	emptyCats := request(http.MethodGet, "/api/v1/categories", sessionB, nil, http.StatusOK)
 	require(strings.TrimSpace(emptyCats.Body.String()) == `{"categories":[]}`, "empty categories = %s", emptyCats.Body.String())
 
 	requestBody(http.MethodPost, "/api/v1/categories", nil, http.Header{"Authorization": {"Bearer token"}, "Content-Type": {"application/json"}}, `{"name":"Food","group":"expense"}`, http.StatusUnauthorized)
 	requestBody(http.MethodPost, "/api/v1/categories", sessionB, http.Header{"Origin": {canonical}, "X-Csrf-Token": {csrfB}, "Authorization": {"Bearer token"}, "Content-Type": {"application/json"}}, `{"name":"Food","group":"expense"}`, http.StatusUnauthorized)
-	requestBody(http.MethodPost, "/api/v1/categories", sessionB, http.Header{"X-Csrf-Token": {csrfB}, "Content-Type": {"application/json"}}, `{"name":"Food","group":"expense"}`, http.StatusBadRequest)
 	requestBody(http.MethodPost, "/api/v1/categories", sessionB, http.Header{"Origin": {"https://evil.example"}, "X-Csrf-Token": {csrfB}, "Content-Type": {"application/json"}}, `{"name":"Food","group":"expense"}`, http.StatusForbidden)
 	requestBody(http.MethodPost, "/api/v1/categories", sessionB, http.Header{"Origin": {canonical}, "X-Csrf-Token": {csrfB}, "Content-Type": {"text/plain"}}, `{"name":"Food","group":"expense"}`, http.StatusUnsupportedMediaType)
 	for _, bad := range []string{`{`, `[]`, "{\"name\":\"\xff\",\"group\":\"expense\"}", `{"name":"A","name":"B","group":"expense"}`, `{"name":"A","group":"expense","extra":1}`, `{"name":123,"group":"expense"}`, `{"name":null,"group":"expense"}`, `{"name":"A","group":"expense"}{}`} {

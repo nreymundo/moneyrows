@@ -88,16 +88,7 @@ type Service struct {
 }
 
 func NewService(writer, reader *sql.DB, now func() time.Time, metrics *diagnostics.Metrics) *Service {
-	if now == nil {
-		now = time.Now
-	}
 	return &Service{writer: writer, read: sqlcdb.New(reader), now: now, metrics: metrics}
-}
-
-func (s *Service) observeSQL(op string, start time.Time, err error) {
-	if s.metrics != nil {
-		s.metrics.ObserveSQLOperation(op, start, err)
-	}
 }
 
 func (s *Service) ListActiveCategories(ctx context.Context) ([]Category, error) {
@@ -105,7 +96,7 @@ func (s *Service) ListActiveCategories(ctx context.Context) ([]Category, error) 
 	defer cancel()
 	start := time.Now()
 	rows, err := s.read.ListActiveCategories(qCtx)
-	s.observeSQL("list_active_categories", start, err)
+	s.metrics.ObserveSQLOperation("list_active_categories", start, err)
 	if err != nil {
 		return nil, err
 	}
@@ -139,20 +130,20 @@ func (s *Service) CreateCategory(ctx context.Context, name string, group Categor
 	start := time.Now()
 	tx, err := s.writer.BeginTx(txCtx, nil)
 	if err != nil {
-		s.observeSQL("create_category", start, err)
+		s.metrics.ObserveSQLOperation("create_category", start, err)
 		return Category{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
 	err = sqlcdb.New(tx).CreateCategory(txCtx, id.String(), string(group), display, normalized, s.now().UnixMilli())
 	var sqliteErr *sqlite.Error
 	if errors.As(err, &sqliteErr) && sqliteErr.Code() == sqlite3.SQLITE_CONSTRAINT_UNIQUE {
-		s.observeSQL("create_category", start, nil)
+		s.metrics.ObserveSQLOperation("create_category", start, nil)
 		return Category{}, ErrCategoryExists
 	}
 	if err == nil {
 		err = tx.Commit()
 	}
-	s.observeSQL("create_category", start, err)
+	s.metrics.ObserveSQLOperation("create_category", start, err)
 	if err != nil {
 		return Category{}, err
 	}

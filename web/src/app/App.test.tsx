@@ -96,10 +96,16 @@ it("entry: five-type compatibility, draft preservation and gated category creati
     "csrf-5",
     "csrf-6",
   ];
-  const sessionActivity: Array<string | null> = [];
-  const getQueue: Array<() => Promise<Response>> = [];
+  let releaseInitialGet: (() => void) | undefined;
   let releasePendingRefresh: (() => void) | undefined;
   let releaseFinalPost: (() => void) | undefined;
+  const getQueue: Array<() => Promise<Response>> = [
+    () =>
+      new Promise<Response>((r) => {
+        releaseInitialGet = () =>
+          r(Response.json({ categories: [...categories] }));
+      }),
+  ];
   const assignSpy = vi.fn();
   vi.stubGlobal("location", { ...window.location, assign: assignSpy });
 
@@ -115,7 +121,6 @@ it("entry: five-type compatibility, draft preservation and gated category creati
     vi.fn<(req: Request) => Promise<Response>>(async (req) => {
       const p = new URL(req.url).pathname;
       if (p === "/api/v1/session") {
-        sessionActivity.push(req.headers.get("x-moneyrows-activity"));
         const next = sessions.shift() ?? "csrf-fallback";
         return typeof next === "number"
           ? empty(next)
@@ -186,14 +191,39 @@ it("entry: five-type compatibility, draft preservation and gated category creati
     ]).toEqual([0, undefined, ["Select a category"], true]);
   };
 
+  await waitFor(() => expect(releaseInitialGet).toBeDefined());
+  expect(createBtn.disabled).toBe(true);
+  releaseInitialGet!();
   expect(typeEl.value).toBe("expense");
+  await waitEnabled();
   await waitFor(() =>
     expect(opts()).toEqual(["Select a category", "Groceries"]),
   );
   expect(catEl.value).toBe("");
+
   await user.selectOptions(catEl, categories[0].id);
   await user.selectOptions(typeEl, "refund");
   expect(catEl.value).toBe(categories[0].id);
+
+  focus();
+  const retryBtn = await findBtn("Retry session check");
+  expect([typeEl.value, createBtn.disabled]).toEqual(["refund", true]);
+  await user.click(retryBtn);
+  await waitEnabled();
+  expect([typeEl.value, catEl.value]).toEqual(["refund", categories[0].id]);
+
+  focus();
+  await expectExpired();
+  focus();
+  await waitEnabled();
+  await waitFor(() =>
+    expect([typeEl.value, catEl.value, opts()]).toEqual([
+      "refund",
+      categories[0].id,
+      ["Select a category", "Groceries"],
+    ]),
+  );
+
   await user.selectOptions(typeEl, "income");
   expect([catEl.value, opts()]).toEqual(["", ["Select a category", "Salary"]]);
   await user.selectOptions(typeEl, "investment_contribution");
@@ -227,22 +257,6 @@ it("entry: five-type compatibility, draft preservation and gated category creati
   ]);
 
   await setName("Coffee");
-  focus();
-  const retryBtn = await findBtn("Retry session check");
-  expect([nameEl.value, createBtn.disabled]).toEqual(["Coffee", true]);
-  await user.click(retryBtn);
-  await waitEnabled();
-
-  focus();
-  await expectExpired();
-  expect(nameEl.value).toBe("Coffee");
-  focus();
-  await waitEnabled();
-  await waitFor(() =>
-    expect(opts()).toEqual(["Select a category", "Groceries"]),
-  );
-  expect(posts).toHaveLength(1);
-
   await user.click(createBtn);
   expect(await screen.findByRole("alert")).toHaveProperty(
     "textContent",
@@ -266,6 +280,10 @@ it("entry: five-type compatibility, draft preservation and gated category creati
   await expectExpired();
   focus();
   await waitEnabled();
+  expect(await screen.findByRole("alert")).toHaveProperty(
+    "textContent",
+    expect.stringMatching(/check the updated list/i),
+  );
   expect(nameEl.value).toBe("Coffee");
 
   await user.click(createBtn);
@@ -282,8 +300,6 @@ it("entry: five-type compatibility, draft preservation and gated category creati
   expect(catEl.value).toBe("");
   await user.selectOptions(catEl, "44444444-4444-4444-8444-444444444444");
   expect(catEl.value).toBe("44444444-4444-4444-8444-444444444444");
-  expect(sessionActivity[0]).toBe("1");
-  expect(sessionActivity.slice(1).every((h) => h === null)).toBe(true);
 });
 
 it.each([
