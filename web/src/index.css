@@ -7,8 +7,44 @@ nav {
 nav a,
 .mantine-Button-root,
 .mantine-Input-input,
-[role="menuitem"] {
+.mantine-CloseButton-root,
+[role="menuitem"],
+[role="option"] {
   min-height: 44px;
+}
+.mantine-Button-root,
+.mantine-CloseButton-root,
+nav a {
+  min-width: 44px;
+}
+main {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+[role="option"] {
+  display: flex;
+  align-items: center;
+}
+.entry-choice {
+  height: auto;
+  max-width: 100%;
+  padding-block: 8px;
+  white-space: normal;
+  text-align: left;
+}
+.entry-choice .mantine-Button-inner,
+.entry-choice .mantine-Button-label,
+[role="option"] {
+  height: auto;
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  overflow-wrap: anywhere;
+  line-height: 1.3;
+}
+.sheet-heading {
+  margin: 0 0 6px;
+  font-size: 0.875rem;
 }
 .mantine-InputWrapper-description {
   color: var(--mantine-color-gray-7);

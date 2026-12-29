@@ -82,6 +82,7 @@ export default function App() {
     }
     if (expired) {
       queryClient.removeQueries({ queryKey: ["categories"] });
+      queryClient.removeQueries({ queryKey: ["entry-suggestions"] });
       if (!hasDraft) {
         window.location.assign(loginPath(path));
         return;

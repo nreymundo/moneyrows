@@ -18,6 +18,7 @@ import (
 	"github.com/nreymundo/moneyrows/internal/database"
 	"github.com/nreymundo/moneyrows/internal/diagnostics"
 	"github.com/nreymundo/moneyrows/internal/httpapi"
+	"github.com/nreymundo/moneyrows/internal/httpapi/generated"
 	"github.com/nreymundo/moneyrows/internal/transactions"
 )
 
@@ -256,6 +257,31 @@ func TestIntegration(t *testing.T) {
 	txConflictRec := requestBody(http.MethodPost, "/api/v1/transactions", sessionB, txHeaders, strings.Replace(txBody, "1250", "1300", 1), http.StatusConflict)
 	require(strings.Contains(txConflictRec.Body.String(), `"code":"idempotency_conflict"`), "tx conflict = %s", txConflictRec.Body.String())
 
+	request(http.MethodGet, "/api/v1/entry-suggestions", nil, nil, http.StatusUnauthorized)
+	request(http.MethodGet, "/api/v1/entry-suggestions", sessionB, http.Header{"Authorization": {"Bearer token"}}, http.StatusUnauthorized)
+	sugRec := request(http.MethodGet, "/api/v1/entry-suggestions", sessionB, nil, http.StatusOK)
+	var sug generated.EntrySuggestions
+	must(json.NewDecoder(sugRec.Body).Decode(&sug))
+	require(len(sug.Counterparties) == 1 && sug.Counterparties[0].Name == "Corner Market" && len(sug.RecentCounterpartyIds) == 1 && sug.RecentCounterpartyIds[0] == sug.Counterparties[0].Id && len(sug.RecentCategoryIds.Expense) == 1 && sug.RecentCategoryIds.Expense[0] == expCatID && len(sug.RecentCategoryIds.Income) == 0 && len(sug.RecentCategoryIds.Investment) == 0, "entry suggestions = %+v", sug)
+
+	cpID := sug.Counterparties[0].Id
+	idTxHeaders := http.Header{"Origin": {canonical}, "X-Csrf-Token": {csrfB}, "Content-Type": {"application/json"}, "Idempotency-Key": {"22222222-2222-4222-8222-222222222222"}}
+	idBody := `{"type":"expense","amount_cents":500,"currency":"EUR","transaction_date":"2026-01-16","category_id":"` + expCatID + `","counterparty_id":"` + cpID + `"}`
+	requestBody(http.MethodPost, "/api/v1/transactions", sessionB, idTxHeaders, strings.Replace(idBody, `"}`, `","counterparty_name":""}`, 1), http.StatusBadRequest)
+	missRec := requestBody(http.MethodPost, "/api/v1/transactions", sessionB, idTxHeaders, strings.Replace(idBody, cpID, "33333333-3333-4333-8333-333333333333", 1), http.StatusUnprocessableEntity)
+	require(strings.Contains(missRec.Body.String(), `"code":"invalid_counterparty"`), "missing cp = %s", missRec.Body.String())
+	idCreateRec := requestBody(http.MethodPost, "/api/v1/transactions", sessionB, idTxHeaders, idBody, http.StatusCreated)
+	var idTx, idReplayed generated.CreatedTransaction
+	must(json.NewDecoder(idCreateRec.Body).Decode(&idTx))
+	must(json.NewDecoder(requestBody(http.MethodPost, "/api/v1/transactions", sessionB, idTxHeaders, idBody, http.StatusOK).Body).Decode(&idReplayed))
+	require(idTx.Id != "" && idReplayed.Id == idTx.Id, "id replay = %+v vs %+v", idReplayed, idTx)
+	requestBody(http.MethodPost, "/api/v1/transactions", sessionB, txHeaders, strings.Replace(txBody, `"counterparty_name":"Corner Market"`, `"counterparty_id":"`+cpID+`"`, 1), http.StatusConflict)
+
+	listAfterRec := request(http.MethodGet, "/api/v1/categories", sessionB, nil, http.StatusOK)
+	var listAfter generated.ActiveCategoryList
+	must(json.NewDecoder(listAfterRec.Body).Decode(&listAfter))
+	require(len(listAfter.Categories) == 2 && listAfter.Categories[0].Name == "Alpha" && listAfter.Categories[1].Name == "Café", "categories order changed: %+v", listAfter.Categories)
+
 	providerDown.Store(false)
 	now = base.Add(15*time.Minute + 7*24*time.Hour)
 	request(http.MethodGet, "/api/v1/session", sessionB, nil, http.StatusUnauthorized)
@@ -274,9 +300,10 @@ func TestIntegration(t *testing.T) {
 	metrics.Handler().ServeHTTP(metricsRec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	body := metricsRec.Body.String()
 	require(strings.Contains(body, `operation="get_session"`), "sqlite operation metrics missing")
+	require(strings.Contains(body, `operation="list_entry_suggestions"`), "entry suggestions metrics missing")
 	require(strings.Contains(body, `reason="unauthorized"`), "auth rejection metrics missing")
 	require(strings.Contains(body, "moneyrows_auth_sign_in_failures_total") && !strings.Contains(body, "moneyrows_auth_sign_in_failures_total 0"), "sign-in failure counter not incremented")
-	for _, secret := range []string{sessionB.Value, sessionC.Value, csrfA, syntheticSubject, "Café", archivedCat["id"], txKey, txSentinel, "Corner Market", createdTx["id"].(string)} {
+	for _, secret := range []string{sessionB.Value, sessionC.Value, csrfA, syntheticSubject, "Café", archivedCat["id"], txKey, txSentinel, "Corner Market", cpID, createdTx["id"].(string)} {
 		require(!strings.Contains(body, secret), "sensitive value leaked into metrics")
 	}
 }

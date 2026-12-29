@@ -79,9 +79,29 @@ export interface paths {
         put?: never;
         /**
          * Create a transaction
-         * @description Records a transaction across all five TransactionType values with a client-generated UUIDv4 Idempotency-Key (uppercase or lowercase hex canonicalized to lowercase). First commit returns 201 and matching replay returns 200 with only the original transaction ID; changed inputs return 409 idempotency_conflict. Requires explicit YYYY-MM-DD transaction_date within 1900-01-01 through 2100-12-31 inclusive (future dates allowed), integer amount_cents 1 through 999999999, EUR currency, active compatible category_id (income -> income; expense and refund -> expense; investment_contribution and investment_withdrawal -> investment), counterparty_name, and optional notes up to 4000 Unicode code points. Request JSON bodies are limited to 65536 bytes (larger payloads fail with 413 payload_too_large). External v1 compatibility operation; bearer credentials arrive separately.
+         * @description Records a transaction across all five TransactionType values with a client-generated UUIDv4 Idempotency-Key (uppercase or lowercase hex canonicalized to lowercase). First commit returns 201 and matching replay returns 200 with only the original transaction ID; changed inputs return 409 idempotency_conflict. Requires explicit YYYY-MM-DD transaction_date within 1900-01-01 through 2100-12-31 inclusive (future dates allowed), integer amount_cents 1 through 999999999, EUR currency, active compatible category_id (income -> income; expense and refund -> expense; investment_contribution and investment_withdrawal -> investment), exactly one of counterparty_name or browser-only counterparty_id (supplying both returns 400 invalid_request; selected counterparty_id and typed counterparty_name stay distinct on replay), and optional notes up to 4000 Unicode code points. Request JSON bodies are limited to 65536 bytes (larger payloads fail with 413 payload_too_large). External v1 compatibility operation; bearer credentials arrive separately and may only use counterparty_name.
          */
         post: operations["createTransaction"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/entry-suggestions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List recent entry choices and counterparties
+         * @description Browser-only. Returns up to five distinct recent counterparties across all transaction types, all counterparties in deterministic normalized-name order for autocomplete, and up to five recent active categories per category group ranked by latest active transaction creation timestamp with deterministic normalized-name and ID ties. Excludes trashed transactions and archived categories from recency.
+         */
+        get: operations["getEntrySuggestions"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -121,7 +141,24 @@ export interface components {
             name: string;
             group: components["schemas"]["CategoryGroup"];
         };
-        /** @description Omit absent optional fields. */
+        /** @description Stable canonical lowercase UUIDv4 identifier. */
+        UUIDv4: string;
+        Counterparty: {
+            id: components["schemas"]["UUIDv4"];
+            /** @description Display name after trimming, collapsing whitespace, and NFC normalization. */
+            name: string;
+        };
+        RecentCategoryIDsByGroup: {
+            income: components["schemas"]["UUIDv4"][];
+            expense: components["schemas"]["UUIDv4"][];
+            investment: components["schemas"]["UUIDv4"][];
+        };
+        EntrySuggestions: {
+            recent_counterparty_ids: components["schemas"]["UUIDv4"][];
+            counterparties: components["schemas"]["Counterparty"][];
+            recent_category_ids: components["schemas"]["RecentCategoryIDsByGroup"];
+        };
+        /** @description Omit absent optional fields. Supply exactly one of counterparty_name or browser-only counterparty_id. */
         CreateTransactionRequest: {
             type: components["schemas"]["TransactionType"];
             /** @description Positive integer EUR minor units (EUR 0.01 through EUR 9,999,999.99 inclusive). */
@@ -135,8 +172,10 @@ export interface components {
             transaction_date: string;
             /** @description Active compatible category UUIDv4. */
             category_id: string;
+            /** @description Browser-only stable counterparty UUIDv4 selected from recents or autocomplete. */
+            counterparty_id?: string;
             /** @description Raw counterparty name; limited to 200 Unicode code points after display normalization. */
-            counterparty_name: string;
+            counterparty_name?: string;
             /** @description Optional notes limited to 4000 Unicode code points as entered; omitted and empty match on replay. */
             notes?: string;
         };
@@ -144,7 +183,7 @@ export interface components {
             /** @description Stable canonical lowercase UUIDv4 identifier of the created or replayed transaction. */
             id: string;
         };
-        /** @description Field error codes: name (required, too_long, invalid_name, category_exists), group (required, invalid_group), type (required, invalid_type), amount_cents (required, out_of_range), currency (required, invalid_currency), transaction_date (required, invalid_date, out_of_range), category_id (required, invalid_category), counterparty_name (required, too_long, invalid_name), notes (too_long, invalid_notes). */
+        /** @description Field error codes: name (required, too_long, invalid_name, category_exists), group (required, invalid_group), type (required, invalid_type), amount_cents (required, out_of_range), currency (required, invalid_currency), transaction_date (required, invalid_date, out_of_range), category_id (required, invalid_category), counterparty_id (required, invalid_counterparty), counterparty_name (required, too_long, invalid_name), notes (too_long, invalid_notes). */
         FieldError: {
             field: string;
             code: string;
@@ -315,6 +354,28 @@ export interface operations {
             413: components["responses"]["ProblemResponse"];
             415: components["responses"]["ProblemResponse"];
             422: components["responses"]["ProblemResponse"];
+            default: components["responses"]["ProblemResponse"];
+        };
+    };
+    getEntrySuggestions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Browser entry recency and counterparty choices. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EntrySuggestions"];
+                };
+            };
+            401: components["responses"]["ProblemResponse"];
             default: components["responses"]["ProblemResponse"];
         };
     };

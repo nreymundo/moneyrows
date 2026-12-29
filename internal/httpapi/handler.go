@@ -138,7 +138,7 @@ func writeProblem(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, auth.ErrUnauthorized):
 		status, code = http.StatusUnauthorized, "unauthorized"
-	case errors.Is(err, auth.ErrMalformedHeader), errors.Is(err, errInvalidRequest), errors.Is(err, transactions.ErrInvalidIdempotencyKey):
+	case errors.Is(err, auth.ErrMalformedHeader), errors.Is(err, errInvalidRequest), errors.Is(err, transactions.ErrInvalidIdempotencyKey), errors.Is(err, transactions.ErrConflictingCounterparty):
 		status, code = http.StatusBadRequest, "invalid_request"
 	case errors.Is(err, auth.ErrForbidden):
 		status, code = http.StatusForbidden, "forbidden"
@@ -175,7 +175,7 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 
 var (
 	categoryFields    = map[string]bool{"name": false, "group": false}
-	transactionFields = map[string]bool{"type": false, "amount_cents": true, "currency": false, "transaction_date": false, "category_id": false, "counterparty_name": false, "notes": false}
+	transactionFields = map[string]bool{"type": false, "amount_cents": true, "currency": false, "transaction_date": false, "category_id": false, "counterparty_id": false, "counterparty_name": false, "notes": false}
 )
 
 func decodeStrictJSON(w http.ResponseWriter, r *http.Request, intField map[string]bool) (map[string]any, error) {
@@ -255,6 +255,31 @@ func (h *Handler) ListCategories(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, generated.ActiveCategoryList{Categories: items})
 }
 
+func (h *Handler) GetEntrySuggestions(w http.ResponseWriter, r *http.Request) {
+	if _, err := h.auth.Session(r); err != nil {
+		writeProblem(w, err)
+		return
+	}
+	sug, err := h.transactions.EntrySuggestions(r.Context())
+	if err != nil {
+		writeProblem(w, err)
+		return
+	}
+	cps := make([]generated.Counterparty, len(sug.Counterparties))
+	for i, cp := range sug.Counterparties {
+		cps[i] = generated.Counterparty{Id: cp.ID, Name: cp.Name}
+	}
+	writeJSON(w, http.StatusOK, generated.EntrySuggestions{
+		RecentCounterpartyIds: sug.RecentCounterpartyIDs,
+		Counterparties:        cps,
+		RecentCategoryIds: generated.RecentCategoryIDsByGroup{
+			Income:     sug.RecentCategoryIDs.Income,
+			Expense:    sug.RecentCategoryIDs.Expense,
+			Investment: sug.RecentCategoryIDs.Investment,
+		},
+	})
+}
+
 func (h *Handler) CreateCategory(w http.ResponseWriter, r *http.Request) {
 	if err := h.auth.AuthorizeBrowserWrite(r); err != nil {
 		writeProblem(w, err)
@@ -294,7 +319,12 @@ func (h *Handler) CreateTransaction(w http.ResponseWriter, r *http.Request) {
 	in := transactions.CreateTransactionInput{
 		IdempotencyKey: keys[0], Type: transactions.TransactionType(str("type")), Currency: str("currency"),
 		TransactionDate: str("transaction_date"), CategoryID: str("category_id"),
-		CounterpartyName: str("counterparty_name"),
+	}
+	if s, ok := fields["counterparty_id"].(string); ok {
+		in.CounterpartyID = &s
+	}
+	if s, ok := fields["counterparty_name"].(string); ok {
+		in.CounterpartyName = &s
 	}
 	if s, ok := fields["notes"].(string); ok {
 		in.Notes = &s

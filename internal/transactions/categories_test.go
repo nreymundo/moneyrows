@@ -17,7 +17,7 @@ import (
 	"github.com/nreymundo/moneyrows/internal/transactions"
 )
 
-func openTestService(t *testing.T) (*database.DB, *transactions.Service, string) {
+func openTestService(t *testing.T) (*database.DB, *transactions.Service, string, *time.Time) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "moneyrows.db")
 	db, err := database.Init(t.Context(), path)
@@ -25,8 +25,8 @@ func openTestService(t *testing.T) (*database.DB, *transactions.Service, string)
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	now := func() time.Time { return time.Date(2026, time.January, 15, 12, 0, 0, 0, time.UTC) }
-	return db, transactions.NewService(db.Writer(), db.Reader(), now, diagnostics.NewMetrics()), path
+	now := time.Date(2026, time.January, 15, 12, 0, 0, 0, time.UTC)
+	return db, transactions.NewService(db.Writer(), db.Reader(), func() time.Time { return now }, diagnostics.NewMetrics()), path, &now
 }
 
 func requireFieldError(t *testing.T, err error, want transactions.FieldError) {
@@ -39,7 +39,7 @@ func requireFieldError(t *testing.T, err error, want transactions.FieldError) {
 
 func TestCategoriesNormalizationPersistenceAndConcurrency(t *testing.T) {
 	t.Parallel()
-	db, svc, path := openTestService(t)
+	db, svc, path, _ := openTestService(t)
 	ctx := t.Context()
 	must := func(err error) {
 		t.Helper()
@@ -130,7 +130,7 @@ func TestCategoriesNormalizationPersistenceAndConcurrency(t *testing.T) {
 
 func TestCategoryBoundsAndEligibleGroup(t *testing.T) {
 	t.Parallel()
-	_, svc, _ := openTestService(t)
+	_, svc, _, _ := openTestService(t)
 	ctx := t.Context()
 
 	for _, blank := range []string{"", "\t\n\r\u0085\u00a0"} {

@@ -82,13 +82,14 @@ func normalizeName(raw string) (string, string, string) {
 
 type Service struct {
 	writer  *sql.DB
+	reader  *sql.DB
 	read    *sqlcdb.Queries
 	now     func() time.Time
 	metrics *diagnostics.Metrics
 }
 
 func NewService(writer, reader *sql.DB, now func() time.Time, metrics *diagnostics.Metrics) *Service {
-	return &Service{writer: writer, read: sqlcdb.New(reader), now: now, metrics: metrics}
+	return &Service{writer: writer, reader: reader, read: sqlcdb.New(reader), now: now, metrics: metrics}
 }
 
 func (s *Service) ListActiveCategories(ctx context.Context) ([]Category, error) {

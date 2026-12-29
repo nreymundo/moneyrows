@@ -92,6 +92,15 @@ type ActiveCategoryList struct {
 // CategoryGroup Immutable category group determining compatible transaction types.
 type CategoryGroup string
 
+// Counterparty defines model for Counterparty.
+type Counterparty struct {
+	// Id Stable canonical lowercase UUIDv4 identifier.
+	Id UUIDv4 `json:"id"`
+
+	// Name Display name after trimming, collapsing whitespace, and NFC normalization.
+	Name string `json:"name"`
+}
+
 // CreateCategoryRequest defines model for CreateCategoryRequest.
 type CreateCategoryRequest struct {
 	// Group Immutable category group determining compatible transaction types.
@@ -101,7 +110,7 @@ type CreateCategoryRequest struct {
 	Name string `json:"name"`
 }
 
-// CreateTransactionRequest Omit absent optional fields.
+// CreateTransactionRequest Omit absent optional fields. Supply exactly one of counterparty_name or browser-only counterparty_id.
 type CreateTransactionRequest struct {
 	// AmountCents Positive integer EUR minor units (EUR 0.01 through EUR 9,999,999.99 inclusive).
 	AmountCents int `json:"amount_cents"`
@@ -109,8 +118,11 @@ type CreateTransactionRequest struct {
 	// CategoryId Active compatible category UUIDv4.
 	CategoryId string `json:"category_id"`
 
+	// CounterpartyId Browser-only stable counterparty UUIDv4 selected from recents or autocomplete.
+	CounterpartyId *string `json:"counterparty_id,omitempty"`
+
 	// CounterpartyName Raw counterparty name; limited to 200 Unicode code points after display normalization.
-	CounterpartyName string `json:"counterparty_name"`
+	CounterpartyName *string `json:"counterparty_name,omitempty"`
 
 	// Currency Supported ISO 4217 currency code.
 	Currency CreateTransactionRequestCurrency `json:"currency"`
@@ -134,7 +146,14 @@ type CreatedTransaction struct {
 	Id string `json:"id"`
 }
 
-// FieldError Field error codes: name (required, too_long, invalid_name, category_exists), group (required, invalid_group), type (required, invalid_type), amount_cents (required, out_of_range), currency (required, invalid_currency), transaction_date (required, invalid_date, out_of_range), category_id (required, invalid_category), counterparty_name (required, too_long, invalid_name), notes (too_long, invalid_notes).
+// EntrySuggestions defines model for EntrySuggestions.
+type EntrySuggestions struct {
+	Counterparties        []Counterparty           `json:"counterparties"`
+	RecentCategoryIds     RecentCategoryIDsByGroup `json:"recent_category_ids"`
+	RecentCounterpartyIds []UUIDv4                 `json:"recent_counterparty_ids"`
+}
+
+// FieldError Field error codes: name (required, too_long, invalid_name, category_exists), group (required, invalid_group), type (required, invalid_type), amount_cents (required, out_of_range), currency (required, invalid_currency), transaction_date (required, invalid_date, out_of_range), category_id (required, invalid_category), counterparty_id (required, invalid_counterparty), counterparty_name (required, too_long, invalid_name), notes (too_long, invalid_notes).
 type FieldError struct {
 	Code  string `json:"code"`
 	Field string `json:"field"`
@@ -150,6 +169,13 @@ type Problem struct {
 	Type   string        `json:"type"`
 }
 
+// RecentCategoryIDsByGroup defines model for RecentCategoryIDsByGroup.
+type RecentCategoryIDsByGroup struct {
+	Expense    []UUIDv4 `json:"expense"`
+	Income     []UUIDv4 `json:"income"`
+	Investment []UUIDv4 `json:"investment"`
+}
+
 // Session defines model for Session.
 type Session struct {
 	// CsrfToken Session-bound CSRF token for X-CSRF-Token on browser writes.
@@ -158,6 +184,9 @@ type Session struct {
 
 // TransactionType Transaction type determining financial direction and eligible category group.
 type TransactionType string
+
+// UUIDv4 Stable canonical lowercase UUIDv4 identifier.
+type UUIDv4 = string
 
 // ProblemResponse RFC 9457 problem details. Status/code: 400 invalid_request, 401 unauthorized, 403 forbidden, 409 category_exists or idempotency_conflict, 413 payload_too_large, 415 unsupported_media_type, 422 validation_failed, 503 service_unavailable.
 type ProblemResponse = Problem
@@ -177,6 +206,7 @@ type CreateTransactionJSONRequestBody = CreateTransactionRequest
 type ServerInterface interface {
 	ListCategories(w http.ResponseWriter, r *http.Request)
 	CreateCategory(w http.ResponseWriter, r *http.Request)
+	GetEntrySuggestions(w http.ResponseWriter, r *http.Request)
 	Logout(w http.ResponseWriter, r *http.Request)
 	GetSession(w http.ResponseWriter, r *http.Request)
 	CreateTransaction(w http.ResponseWriter, r *http.Request)
@@ -188,5 +218,6 @@ func Register(m *http.ServeMux, baseURL string, server ServerInterface) {
 	m.HandleFunc(http.MethodGet+" "+baseURL+"/categories", server.ListCategories)
 	m.HandleFunc(http.MethodPost+" "+baseURL+"/categories", server.CreateCategory)
 	m.HandleFunc(http.MethodPost+" "+baseURL+"/transactions", server.CreateTransaction)
+	m.HandleFunc(http.MethodGet+" "+baseURL+"/entry-suggestions", server.GetEntrySuggestions)
 
 }
