@@ -1,4 +1,5 @@
 import { Button, Group, Stack, TextInput } from "@mantine/core";
+import { useForm } from "@mantine/form";
 import { useQuery } from "@tanstack/react-query";
 import {
   Fragment,
@@ -69,12 +70,13 @@ function TxDetails({ tx }: { tx: S["Transaction"] }) {
   );
 }
 
+const optDate = (v: string) =>
+  v.trim() && !parseDate(v) ? "Enter DD/MM/YYYY (1900–2100)." : null;
+
 export default function TransactionsPage(p: {
   isPhone: boolean;
   onSessionExpired: () => void;
 }) {
-  const [draft, setDraft] = useState({ from: "", to: "" });
-  const [errs, setErrs] = useState({ from: "", to: "" });
   const [range, setRange] = useState({ from: "", to: "" });
   const [sort, setSort] = useState<{ by: SortBy; dir: SortDir }>({
     by: "transaction_date",
@@ -84,6 +86,24 @@ export default function TransactionsPage(p: {
   const [openMap, setOpenMap] = useState<Record<string, boolean>>({});
   const fromRef = useRef<HTMLInputElement>(null);
   const toRef = useRef<HTMLInputElement>(null);
+
+  const form = useForm({
+    mode: "controlled",
+    initialValues: { from: "", to: "" },
+    validateInputOnBlur: true,
+    validate: {
+      from: optDate,
+      to: (v, vals) => {
+        const err = optDate(v);
+        if (err) return err;
+        const f = vals.from.trim() ? parseDate(vals.from) : null;
+        const t = v.trim() ? parseDate(v) : null;
+        return f && t && f > t
+          ? "End date must be on or after start date."
+          : null;
+      },
+    },
+  });
 
   const query = {
     ...(range.from ? { date_from: range.from } : {}),
@@ -112,27 +132,19 @@ export default function TransactionsPage(p: {
 
   const applyRange = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    const pFrom = draft.from.trim() ? parseDate(draft.from) : "";
-    const pTo = draft.to.trim() ? parseDate(draft.to) : "";
-    const next = {
-      from: draft.from.trim() && !pFrom ? "Enter DD/MM/YYYY (1900–2100)." : "",
-      to:
-        draft.to.trim() && !pTo
-          ? "Enter DD/MM/YYYY (1900–2100)."
-          : pFrom && pTo && pFrom > pTo
-            ? "End date must be on or after start date."
-            : "",
-    };
-    setErrs(next);
-    if (next.from) return fromRef.current?.focus();
-    if (next.to) return toRef.current?.focus();
-    setRange({ from: pFrom || "", to: pTo || "" });
+    const res = form.validate();
+    if (res.hasErrors)
+      return (res.errors["from"] ? fromRef : toRef).current?.focus();
+    const v = form.getValues();
+    setRange({
+      from: v.from.trim() ? (parseDate(v.from) ?? "") : "",
+      to: v.to.trim() ? (parseDate(v.to) ?? "") : "",
+    });
     setPage(1);
   };
 
   const clearRange = () => {
-    setDraft({ from: "", to: "" });
-    setErrs({ from: "", to: "" });
+    form.reset();
     setRange({ from: "", to: "" });
     setPage(1);
   };
@@ -159,13 +171,7 @@ export default function TransactionsPage(p: {
       ref={ref}
       label={label}
       placeholder="DD/MM/YYYY"
-      value={draft[k]}
-      error={errs[k] || undefined}
-      onChange={(e) => {
-        const v = e.currentTarget.value;
-        setDraft((d) => ({ ...d, [k]: v }));
-        if (errs[k]) setErrs((x) => ({ ...x, [k]: "" }));
-      }}
+      {...form.getInputProps(k)}
     />
   );
 
@@ -181,7 +187,7 @@ export default function TransactionsPage(p: {
           {dateField("from", "From date", fromRef)}
           {dateField("to", "To date", toRef)}
           <Button type="submit">Apply</Button>
-          {(draft.from || draft.to || hasFilter) && (
+          {(form.values.from || form.values.to || hasFilter) && (
             <Button type="button" variant="default" onClick={clearRange}>
               Clear range
             </Button>

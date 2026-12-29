@@ -962,18 +962,14 @@ it("transactions: fixed dates, local instants, archived badge, pagination and in
   const tx2 = {
     ...tx1,
     id: "33333333-3333-4333-8333-333333333333",
-    category_archived: false,
-    notes: "",
-    etag: '"1"',
+    counterparty_name: "Northwind GmbH",
   };
-  const qs: URLSearchParams[] = [];
   vi.stubGlobal("fetch", (req: Request) => {
     const u = new URL(req.url);
     if (u.pathname === "/api/v1/session")
       return Promise.resolve(jsonRes({ csrf_token: "csrf-1" }));
     if (u.pathname !== "/api/v1/transactions")
       return Promise.resolve(new Response(null, { status: 404 }));
-    qs.push(u.searchParams);
     const page = Number(u.searchParams.get("page") ?? "1");
     return Promise.resolve(
       jsonRes({
@@ -989,6 +985,7 @@ it("transactions: fixed dates, local instants, archived badge, pagination and in
   renderApp("/transactions");
   const table = await screen.findByRole("table");
   expect(within(table).getByText("31/12/1999")).toBeTruthy();
+  expect(within(table).getByText("Corner Market")).toBeTruthy();
   expect(within(table).getByText("Archived")).toBeTruthy();
 
   await user.click(within(table).getByRole("button", { name: "Details" }));
@@ -997,15 +994,22 @@ it("transactions: fixed dates, local instants, archived badge, pagination and in
   expect(screen.getByText("16/01/2026 08:05")).toBeTruthy();
 
   await user.click(roleBtn("Next"));
-  await waitFor(() => expect(qs.at(-1)?.get("page")).toBe("2"));
+  expect(
+    await screen.findByRole("cell", { name: "Northwind GmbH" }),
+  ).toBeTruthy();
+  expect(screen.queryByRole("cell", { name: "Corner Market" })).toBeNull();
   await user.click(roleBtn("Previous"));
-  await waitFor(() => expect(qs.at(-1)?.get("page")).toBe("1"));
+  expect(
+    await screen.findByRole("cell", { name: "Corner Market" }),
+  ).toBeTruthy();
+  expect(screen.queryByRole("cell", { name: "Northwind GmbH" })).toBeNull();
 
   const fromEl = screen.getByLabelText<HTMLInputElement>("From date");
   const toEl = screen.getByLabelText<HTMLInputElement>("To date");
   set(fromEl, "31/02/2026");
-  await user.click(roleBtn("Apply"));
+  fireEvent.blur(fromEl);
   await screen.findByText(/DD\/MM\/YYYY/i);
+  await user.click(roleBtn("Apply"));
   expect(document.activeElement).toBe(fromEl);
   set(fromEl, "10/01/2026");
   set(toEl, "05/01/2026");

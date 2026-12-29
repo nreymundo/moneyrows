@@ -74,7 +74,6 @@ SELECT t.id, t.transaction_type, t.amount_cents, t.currency, t.transaction_date,
 FROM transactions t JOIN counterparties cp ON cp.id = t.counterparty_id JOIN categories cat ON cat.id = t.category_id
 WHERE t.deleted_at IS NULL AND (sqlc.arg(date_from) = '' OR t.transaction_date >= sqlc.arg(date_from)) AND (sqlc.arg(date_to) = '' OR t.transaction_date <= sqlc.arg(date_to))
 ORDER BY
-  CASE WHEN sqlc.arg(sort_by) = 'transaction_date' AND sqlc.arg(sort_dir) = 'desc' THEN t.transaction_date END DESC,
   CASE WHEN sqlc.arg(sort_by) = 'transaction_date' AND sqlc.arg(sort_dir) = 'asc'  THEN t.transaction_date END ASC,
   CASE WHEN sqlc.arg(sort_by) = 'amount_cents'     AND sqlc.arg(sort_dir) = 'desc' THEN t.amount_cents END DESC,
   CASE WHEN sqlc.arg(sort_by) = 'amount_cents'     AND sqlc.arg(sort_dir) = 'asc'  THEN t.amount_cents END ASC,

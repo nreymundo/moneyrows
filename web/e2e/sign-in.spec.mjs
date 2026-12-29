@@ -50,6 +50,14 @@ const pickCategory = async (page, name) => {
   await sheet.getByRole("button", { name, exact: true }).click();
   await expect(sheet).toHaveCount(0);
 };
+const submitTx = async (page) => {
+  const [res] = await Promise.all([
+    page.waitForResponse(isTxPost),
+    page.getByRole("button", { name: "Save transaction" }).click(),
+  ]);
+  expect(res.status()).toBe(201);
+  return res;
+};
 
 test("sign-in and logout journey", async ({ page, request }, { project }) => {
   const heading = (name) => page.getByRole("heading", { name });
@@ -110,11 +118,7 @@ test("record expense, recents, searchable category sheet, rotation and 44px cont
   await page.getByRole("button", { name: "Add notes" }).click();
   await f("Notes").fill("Sourdough 🍞");
 
-  const [res] = await Promise.all([
-    page.waitForResponse(isTxPost),
-    page.getByRole("button", { name: "Save transaction" }).click(),
-  ]);
-  expect(res.status()).toBe(201);
+  await submitTx(page);
 
   const msg = `Saved €12.50 at ${cp} in ${cat}.`;
   await expect(page.getByText(msg)).toBeInViewport();
@@ -201,11 +205,7 @@ test("record expense, recents, searchable category sheet, rotation and 44px cont
   await expectFits(page.getByRole("button", { name: "Save transaction" }));
   if (orig) await page.setViewportSize(orig);
 
-  const [res2] = await Promise.all([
-    page.waitForResponse(isTxPost),
-    page.getByRole("button", { name: "Save transaction" }).click(),
-  ]);
-  expect(res2.status()).toBe(201);
+  const res2 = await submitTx(page);
   const payload = res2.request().postDataJSON();
   expect(typeof payload.counterparty_id).toBe("string");
   expect(payload.counterparty_name).toBeUndefined();
@@ -304,11 +304,7 @@ test("browse transactions: inclusive range, clear, empty, responsive sort/expand
       await page.getByRole("button", { name: "Add notes" }).click();
       await field(page, "Notes").fill(n);
     }
-    const [res] = await Promise.all([
-      page.waitForResponse(isTxPost),
-      page.getByRole("button", { name: "Save transaction" }).click(),
-    ]);
-    expect(res.status()).toBe(201);
+    await submitTx(page);
   };
 
   await page.goto("/entry");
