@@ -37,6 +37,7 @@ type (
 	}
 	normalizedExpense struct {
 		key, date, categoryID, cpDisplay, cpNorm, notes string
+		group                                           CategoryGroup
 		amountCents                                     int64
 	}
 )
@@ -65,7 +66,9 @@ func validateTransactionInput(in CreateTransactionInput) (normalizedExpense, err
 		return !empty && !bad
 	}
 
-	req(in.Type == "", in.Type != TypeExpense, "type", "invalid_type")
+	if g, gErr := EligibleGroup(in.Type); req(in.Type == "", in.Type != TypeExpense || gErr != nil, "type", "invalid_type") {
+		out.group = g
+	}
 	if req(in.AmountCents == nil, in.AmountCents != nil && (*in.AmountCents < 1 || *in.AmountCents > 999_999_999), "amount_cents", "out_of_range") {
 		out.amountCents = *in.AmountCents
 	}
@@ -134,7 +137,7 @@ func (s *Service) CreateTransaction(ctx context.Context, input CreateTransaction
 		return fail(subErr)
 	}
 
-	if cat, catErr := q.GetCategoryForEntry(txCtx, normTx.categoryID); errors.Is(catErr, sql.ErrNoRows) || (catErr == nil && (cat.ArchivedAt.Valid || CategoryGroup(cat.CategoryGroup) != GroupExpense)) {
+	if cat, catErr := q.GetCategoryForEntry(txCtx, normTx.categoryID); errors.Is(catErr, sql.ErrNoRows) || (catErr == nil && (cat.ArchivedAt.Valid || CategoryGroup(cat.CategoryGroup) != normTx.group)) {
 		return CreateTransactionResult{}, &ValidationError{Errors: []FieldError{{Field: "category_id", Code: "invalid_category"}}}
 	} else if catErr != nil {
 		return fail(catErr)

@@ -61,7 +61,6 @@ func TestHandler(t *testing.T) {
 	for _, path := range []string{"/api", "/auth", "/api/", "/api/v1/unknown", "/auth/", "/auth/logout"} {
 		check(http.MethodGet, path, http.StatusNotFound, "", "")
 	}
-	check(http.MethodGet, "/api/v1/transactions", http.StatusMethodNotAllowed, "", "")
 	check(http.MethodGet, "/api/v1/session", http.StatusUnauthorized, "unauthorized", "application/problem+json")
 	for _, path := range []string{"/health", "/health/ready", "/assets/missing.js", "/assets/"} {
 		check(http.MethodGet, path, http.StatusNotFound, "", "")

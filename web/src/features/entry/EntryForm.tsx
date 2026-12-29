@@ -223,7 +223,7 @@ export default function EntryForm(p: {
       return focusOn(ORDER.find((k) => Boolean(res.errors[k])));
     const v = form.getValues();
     const cents = parseAmount(v.amt) as number;
-    keyRef.current ??= crypto.randomUUID().toLowerCase();
+    keyRef.current ??= crypto.randomUUID();
     const cat = p.categories.find((c) => c.id === catId)?.name ?? "";
     save.mutate({
       key: keyRef.current,
