@@ -7,6 +7,7 @@ package generated
 
 import (
 	"net/http"
+	"time"
 )
 
 // Defines values for CategoryGroup.
@@ -32,13 +33,73 @@ func (e CategoryGroup) Valid() bool {
 
 // Defines values for CreateTransactionRequestCurrency.
 const (
-	EUR CreateTransactionRequestCurrency = "EUR"
+	CreateTransactionRequestCurrencyEUR CreateTransactionRequestCurrency = "EUR"
 )
 
 // Valid indicates whether the value is a known member of the CreateTransactionRequestCurrency enum.
 func (e CreateTransactionRequestCurrency) Valid() bool {
 	switch e {
-	case EUR:
+	case CreateTransactionRequestCurrencyEUR:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SortDirection.
+const (
+	Asc  SortDirection = "asc"
+	Desc SortDirection = "desc"
+)
+
+// Valid indicates whether the value is a known member of the SortDirection enum.
+func (e SortDirection) Valid() bool {
+	switch e {
+	case Asc:
+		return true
+	case Desc:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TransactionCurrency.
+const (
+	TransactionCurrencyEUR TransactionCurrency = "EUR"
+)
+
+// Valid indicates whether the value is a known member of the TransactionCurrency enum.
+func (e TransactionCurrency) Valid() bool {
+	switch e {
+	case TransactionCurrencyEUR:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for TransactionSortBy.
+const (
+	TransactionSortByAmountCents     TransactionSortBy = "amount_cents"
+	TransactionSortByCategory        TransactionSortBy = "category"
+	TransactionSortByCounterparty    TransactionSortBy = "counterparty"
+	TransactionSortByTransactionDate TransactionSortBy = "transaction_date"
+	TransactionSortByType            TransactionSortBy = "type"
+)
+
+// Valid indicates whether the value is a known member of the TransactionSortBy enum.
+func (e TransactionSortBy) Valid() bool {
+	switch e {
+	case TransactionSortByAmountCents:
+		return true
+	case TransactionSortByCategory:
+		return true
+	case TransactionSortByCounterparty:
+		return true
+	case TransactionSortByTransactionDate:
+		return true
+	case TransactionSortByType:
 		return true
 	default:
 		return false
@@ -153,7 +214,7 @@ type EntrySuggestions struct {
 	RecentCounterpartyIds []UUIDv4                 `json:"recent_counterparty_ids"`
 }
 
-// FieldError Field error codes: name (required, too_long, invalid_name, category_exists), group (required, invalid_group), type (required, invalid_type), amount_cents (required, out_of_range), currency (required, invalid_currency), transaction_date (required, invalid_date, out_of_range), category_id (required, invalid_category), counterparty_id (required, invalid_counterparty), counterparty_name (required, too_long, invalid_name), notes (too_long, invalid_notes).
+// FieldError Field error codes: name (required, too_long, invalid_name, category_exists), group (required, invalid_group), type (required, invalid_type), amount_cents (required, out_of_range), currency (required, invalid_currency), transaction_date (required, invalid_date, out_of_range), category_id (required, invalid_category), counterparty_id (required, invalid_counterparty), counterparty_name (required, too_long, invalid_name), notes (too_long, invalid_notes), date_from (invalid_date, out_of_range), date_to (invalid_date, out_of_range, invalid_range), sort_by (invalid_sort_by), sort_dir (invalid_sort_dir), page (out_of_range), page_size (out_of_range).
 type FieldError struct {
 	Code  string `json:"code"`
 	Field string `json:"field"`
@@ -182,6 +243,65 @@ type Session struct {
 	CsrfToken string `json:"csrf_token"`
 }
 
+// SortDirection Sort direction for active transaction listings.
+type SortDirection string
+
+// Transaction defines model for Transaction.
+type Transaction struct {
+	// AmountCents Positive integer EUR minor units.
+	AmountCents int `json:"amount_cents"`
+
+	// CategoryArchived True when the transaction's category has been archived.
+	CategoryArchived bool `json:"category_archived"`
+
+	// CategoryGroup Immutable category group determining compatible transaction types.
+	CategoryGroup CategoryGroup `json:"category_group"`
+
+	// CategoryId Stable canonical lowercase UUIDv4 identifier.
+	CategoryId   UUIDv4 `json:"category_id"`
+	CategoryName string `json:"category_name"`
+
+	// CounterpartyId Stable canonical lowercase UUIDv4 identifier.
+	CounterpartyId   UUIDv4 `json:"counterparty_id"`
+	CounterpartyName string `json:"counterparty_name"`
+
+	// CreatedAt UTC RFC 3339 creation timestamp ending in Z.
+	CreatedAt time.Time `json:"created_at"`
+
+	// Currency Supported ISO 4217 currency code.
+	Currency TransactionCurrency `json:"currency"`
+
+	// Etag Opaque strong HTTP ETag representing the reviewed integer revision, independent of updated_at.
+	Etag string `json:"etag"`
+
+	// Id Stable canonical lowercase UUIDv4 identifier.
+	Id    UUIDv4 `json:"id"`
+	Notes string `json:"notes"`
+
+	// TransactionDate Fixed local calendar date in YYYY-MM-DD.
+	TransactionDate string `json:"transaction_date"`
+
+	// Type Transaction type determining financial direction and eligible category group.
+	Type TransactionType `json:"type"`
+
+	// UpdatedAt UTC RFC 3339 last modification timestamp ending in Z.
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// TransactionCurrency Supported ISO 4217 currency code.
+type TransactionCurrency string
+
+// TransactionList defines model for TransactionList.
+type TransactionList struct {
+	Page         int           `json:"page"`
+	PageSize     int           `json:"page_size"`
+	TotalCount   int           `json:"total_count"`
+	Transactions []Transaction `json:"transactions"`
+}
+
+// TransactionSortBy Sort column for active transaction listings.
+type TransactionSortBy string
+
 // TransactionType Transaction type determining financial direction and eligible category group.
 type TransactionType string
 
@@ -190,6 +310,27 @@ type UUIDv4 = string
 
 // ProblemResponse RFC 9457 problem details. Status/code: 400 invalid_request, 401 unauthorized, 403 forbidden, 409 category_exists or idempotency_conflict, 413 payload_too_large, 415 unsupported_media_type, 422 validation_failed, 503 service_unavailable.
 type ProblemResponse = Problem
+
+// ListTransactionsParams defines parameters for ListTransactions.
+type ListTransactionsParams struct {
+	// DateFrom Optional inclusive lower transaction_date bound (YYYY-MM-DD, 1900-01-01 through 2100-12-31).
+	DateFrom *string `form:"date_from,omitempty" json:"date_from,omitempty"`
+
+	// DateTo Optional inclusive upper transaction_date bound (YYYY-MM-DD, 1900-01-01 through 2100-12-31).
+	DateTo *string `form:"date_to,omitempty" json:"date_to,omitempty"`
+
+	// SortBy Sort column; defaults to transaction_date.
+	SortBy *TransactionSortBy `form:"sort_by,omitempty" json:"sort_by,omitempty"`
+
+	// SortDir Sort direction; defaults to desc.
+	SortDir *SortDirection `form:"sort_dir,omitempty" json:"sort_dir,omitempty"`
+
+	// Page 1-indexed page number; defaults to 1.
+	Page *int `form:"page,omitempty" json:"page,omitempty"`
+
+	// PageSize Page size (1 through 100); defaults to 25.
+	PageSize *int `form:"page_size,omitempty" json:"page_size,omitempty"`
+}
 
 // CreateTransactionParams defines parameters for CreateTransaction.
 type CreateTransactionParams struct {
@@ -209,6 +350,7 @@ type ServerInterface interface {
 	GetEntrySuggestions(w http.ResponseWriter, r *http.Request)
 	Logout(w http.ResponseWriter, r *http.Request)
 	GetSession(w http.ResponseWriter, r *http.Request)
+	ListTransactions(w http.ResponseWriter, r *http.Request)
 	CreateTransaction(w http.ResponseWriter, r *http.Request)
 }
 
@@ -217,6 +359,7 @@ func Register(m *http.ServeMux, baseURL string, server ServerInterface) {
 	m.HandleFunc(http.MethodPost+" "+baseURL+"/logout", server.Logout)
 	m.HandleFunc(http.MethodGet+" "+baseURL+"/categories", server.ListCategories)
 	m.HandleFunc(http.MethodPost+" "+baseURL+"/categories", server.CreateCategory)
+	m.HandleFunc(http.MethodGet+" "+baseURL+"/transactions", server.ListTransactions)
 	m.HandleFunc(http.MethodPost+" "+baseURL+"/transactions", server.CreateTransaction)
 	m.HandleFunc(http.MethodGet+" "+baseURL+"/entry-suggestions", server.GetEntrySuggestions)
 
