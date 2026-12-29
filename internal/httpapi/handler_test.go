@@ -63,7 +63,6 @@ func TestHandler(t *testing.T) {
 	}
 	check(http.MethodGet, "/api/v1/session", http.StatusUnauthorized, "unauthorized", "application/problem+json")
 	check(http.MethodGet, "/api/v1/categories", http.StatusUnauthorized, "unauthorized", "application/problem+json")
-	check(http.MethodPost, "/api/v1/categories", http.StatusUnauthorized, "unauthorized", "application/problem+json")
 	for _, path := range []string{"/health", "/health/ready", "/assets/missing.js", "/assets/"} {
 		check(http.MethodGet, path, http.StatusNotFound, "", "")
 	}

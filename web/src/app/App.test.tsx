@@ -82,71 +82,63 @@ it("entry: five-type compatibility, draft preservation and gated category creati
     c("33333333-3333-4333-8333-333333333333", "Index Fund", "investment"),
   ];
   const posts: Array<{ csrf: string | null; body: unknown }> = [];
-  const ok = (body: unknown, status = 200) =>
-    Promise.resolve(Response.json(body, { status }));
-  const empty = (status: number) =>
-    Promise.resolve(new Response(null, { status }));
-  const sessions: Array<string | number> = [
-    "csrf-1",
-    500,
-    "csrf-2",
-    401,
-    "csrf-3",
-    "csrf-4",
-    "csrf-5",
-    "csrf-6",
-  ];
-  let releaseInitialGet: (() => void) | undefined;
-  let releasePendingRefresh: (() => void) | undefined;
-  let releaseFinalPost: (() => void) | undefined;
-  const getQueue: Array<() => Promise<Response>> = [
-    () =>
-      new Promise<Response>((r) => {
-        releaseInitialGet = () =>
-          r(Response.json({ categories: [...categories] }));
-      }),
-  ];
+  const ok = (body: unknown, status = 200) => Response.json(body, { status });
+  let sessionCall = 0;
+  let resume: (() => void) | undefined;
+  const hold = () =>
+    new Promise<void>((r) => {
+      resume = r;
+    });
+  const release = async (before?: () => void | Promise<void>) => {
+    await waitFor(() => expect(resume).toBeDefined());
+    const done = resume!;
+    resume = undefined;
+    if (before) await before();
+    done();
+  };
+  let initialHeld = false;
+  let uncertainGets = 0;
   const assignSpy = vi.fn();
   vi.stubGlobal("location", { ...window.location, assign: assignSpy });
 
-  const conflict = {
-    type: "about:blank",
-    title: "Conflict",
-    status: 409,
-    code: "category_exists",
-    errors: [{ field: "name", code: "category_exists" }],
-  };
   vi.stubGlobal(
     "fetch",
     vi.fn<(req: Request) => Promise<Response>>(async (req) => {
       const p = new URL(req.url).pathname;
       if (p === "/api/v1/session") {
-        const next = sessions.shift() ?? "csrf-fallback";
-        return typeof next === "number"
-          ? empty(next)
-          : ok({ csrf_token: next });
+        sessionCall += 1;
+        if (sessionCall === 2) return new Response(null, { status: 500 });
+        if (sessionCall === 4) return new Response(null, { status: 401 });
+        return ok({ csrf_token: `csrf-${sessionCall}` });
       }
-      if (p === "/api/v1/categories" && req.method === "GET")
-        return getQueue.shift()?.() ?? ok({ categories: [...categories] });
+      if (p === "/api/v1/categories" && req.method === "GET") {
+        if (!initialHeld) {
+          initialHeld = true;
+          await hold();
+        } else if (posts.length === 5 && uncertainGets++ < 2) {
+          if (uncertainGets === 1) await hold();
+          return new Response(null, {
+            status: uncertainGets === 1 ? 500 : 401,
+          });
+        }
+        return ok({ categories: [...categories] });
+      }
       const body = (await req.json()) as { name: string; group: string };
       posts.push({ csrf: req.headers.get("x-csrf-token"), body });
-      if (posts.length === 1) return ok(conflict, 409);
-      if (posts.length === 2) return ok({ code: "forbidden" }, 403);
-      if (posts.length === 3) return ok({ code: "unauthorized" }, 401);
-      if (posts.length === 4) {
-        getQueue.push(
-          () =>
-            new Promise<Response>((r) => {
-              releasePendingRefresh = () =>
-                r(new Response(null, { status: 500 }));
-            }),
-          () => empty(401),
+      if (posts.length <= 2) {
+        if (posts.length === 2) await hold();
+        return ok(
+          {
+            code: "category_exists",
+            errors: [{ field: "name", code: "category_exists" }],
+          },
+          409,
         );
-        return Promise.reject(new Error("network lost"));
       }
-      await new Promise<void>((r) => {
-        releaseFinalPost = r;
-      });
+      if (posts.length === 3) return ok({ code: "forbidden" }, 403);
+      if (posts.length === 4) return ok({ code: "unauthorized" }, 401);
+      if (posts.length === 5) return Promise.reject(new Error("network lost"));
+      await hold();
       const created = c(
         "44444444-4444-4444-8444-444444444444",
         "Coffee",
@@ -169,6 +161,8 @@ it("entry: five-type compatibility, draft preservation and gated category creati
   const opts = () => Array.from(catEl.options).map((o) => o.text);
   const focus = () => window.dispatchEvent(new Event("focus"));
   const findBtn = (name: string) => screen.findByRole("button", { name });
+  const expectAlert = async (re: RegExp) =>
+    expect((await screen.findByRole("alert")).textContent).toMatch(re);
   const waitEnabled = () =>
     waitFor(() => expect(createBtn.disabled).toBe(false));
   const setName = async (text: string) => {
@@ -179,10 +173,7 @@ it("entry: five-type compatibility, draft preservation and gated category creati
     const link = await screen.findByRole("link", {
       name: "Sign in in a new tab",
     });
-    expect(link).toHaveProperty(
-      "href",
-      expect.stringContaining("/auth/login?return_to=/entry"),
-    );
+    expect(link.getAttribute("href")).toBe("/auth/login?return_to=/entry");
     expect([
       assignSpy.mock.calls.length,
       qc.getQueryData(["categories"]),
@@ -191,9 +182,7 @@ it("entry: five-type compatibility, draft preservation and gated category creati
     ]).toEqual([0, undefined, ["Select a category"], true]);
   };
 
-  await waitFor(() => expect(releaseInitialGet).toBeDefined());
-  expect(createBtn.disabled).toBe(true);
-  releaseInitialGet!();
+  await release(() => expect(createBtn.disabled).toBe(true));
   expect(typeEl.value).toBe("expense");
   await waitEnabled();
   await waitFor(() =>
@@ -236,7 +225,7 @@ it("entry: five-type compatibility, draft preservation and gated category creati
 
   await setName(" \u0085 ");
   await user.click(createBtn);
-  expect(await screen.findByText("Enter a category name.")).toBeTruthy();
+  await screen.findByText("Enter a category name.");
   expect([nameEl.value, document.activeElement, posts.length]).toEqual([
     " \u0085 ",
     nameEl,
@@ -244,56 +233,55 @@ it("entry: five-type compatibility, draft preservation and gated category creati
   ]);
 
   await setName("Old Coffee");
-  await user.selectOptions(groupEl, "expense");
   await user.click(createBtn);
-  expect(
-    await screen.findByText(
-      "A category with this name already exists in this group.",
-    ),
-  ).toBeTruthy();
+  await screen.findByText(
+    "A category with this name already exists in this group.",
+  );
   expect([nameEl.value, document.activeElement]).toEqual([
     "Old Coffee",
     nameEl,
   ]);
 
+  await user.selectOptions(groupEl, "income");
+  expect(screen.queryByText(/already exists/i)).toBeNull();
+
+  await user.click(createBtn);
+  await release(async () => {
+    await user.selectOptions(groupEl, "expense");
+    groupEl.focus();
+  });
+  await expectAlert(/previous category could not be created/i);
+  expect(screen.queryByText(/already exists/i)).toBeNull();
+  expect(document.activeElement).toBe(groupEl);
+
   await setName("Coffee");
   await user.click(createBtn);
-  expect(await screen.findByRole("alert")).toHaveProperty(
-    "textContent",
-    expect.stringMatching(/denied/i),
-  );
+  await expectAlert(/denied/i);
   expect(nameEl.value).toBe("Coffee");
 
   await user.click(createBtn);
   await expectExpired();
   await user.click(await findBtn("Check session"));
   await waitEnabled();
-  expect(posts).toHaveLength(3);
+  expect(posts).toHaveLength(4);
 
   await user.click(createBtn);
-  await waitFor(() => expect(releasePendingRefresh).toBeDefined());
-  expect(createBtn.disabled).toBe(true);
-  releasePendingRefresh!();
+  await release(() => expect(createBtn.disabled).toBe(true));
   const refreshBtn = await findBtn("Refresh categories");
   expect(createBtn.disabled).toBe(true);
   await user.click(refreshBtn);
   await expectExpired();
   focus();
   await waitEnabled();
-  expect(await screen.findByRole("alert")).toHaveProperty(
-    "textContent",
-    expect.stringMatching(/check the updated list/i),
-  );
+  await expectAlert(/check the updated list/i);
   expect(nameEl.value).toBe("Coffee");
 
   await user.click(createBtn);
-  await waitFor(() => expect(releaseFinalPost).toBeDefined());
-  await user.type(nameEl, " Beans");
-  releaseFinalPost!();
-  expect(await screen.findByText("Category created.")).toBeTruthy();
-  expect(nameEl.value).toBe("Coffee Beans");
-  expect(posts[4]).toEqual({
-    csrf: "csrf-6",
+  await release(() => user.selectOptions(groupEl, "income"));
+  await screen.findByText("Category created.");
+  expect([nameEl.value, groupEl.value]).toEqual(["Coffee", "income"]);
+  expect(posts[5]).toEqual({
+    csrf: "csrf-8",
     body: { name: "Coffee", group: "expense" },
   });
   await waitFor(() => expect(opts()).toContain("Coffee"));

@@ -219,7 +219,7 @@ func decodeStrictStringFields(w http.ResponseWriter, r *http.Request, allowed ..
 }
 
 func (h *Handler) ListCategories(w http.ResponseWriter, r *http.Request) {
-	if err := h.auth.AuthorizeBrowserRead(r); err != nil {
+	if _, err := h.auth.Session(r); err != nil {
 		writeProblem(w, err)
 		return
 	}
@@ -259,8 +259,7 @@ func (h *Handler) GetSession(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, err)
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(generated.Session{CsrfToken: csrfToken})
+	writeJSON(w, http.StatusOK, generated.Session{CsrfToken: csrfToken})
 }
 
 func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {

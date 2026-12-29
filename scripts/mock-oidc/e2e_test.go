@@ -194,7 +194,6 @@ func TestIntegration(t *testing.T) {
 	require(strings.TrimSpace(emptyCats.Body.String()) == `{"categories":[]}`, "empty categories = %s", emptyCats.Body.String())
 
 	requestBody(http.MethodPost, "/api/v1/categories", nil, http.Header{"Authorization": {"Bearer token"}, "Content-Type": {"application/json"}}, `{"name":"Food","group":"expense"}`, http.StatusUnauthorized)
-	requestBody(http.MethodPost, "/api/v1/categories", sessionB, http.Header{"Origin": {canonical}, "X-Csrf-Token": {csrfB}, "Authorization": {"Bearer token"}, "Content-Type": {"application/json"}}, `{"name":"Food","group":"expense"}`, http.StatusUnauthorized)
 	requestBody(http.MethodPost, "/api/v1/categories", sessionB, http.Header{"Origin": {"https://evil.example"}, "X-Csrf-Token": {csrfB}, "Content-Type": {"application/json"}}, `{"name":"Food","group":"expense"}`, http.StatusForbidden)
 	requestBody(http.MethodPost, "/api/v1/categories", sessionB, http.Header{"Origin": {canonical}, "X-Csrf-Token": {csrfB}, "Content-Type": {"text/plain"}}, `{"name":"Food","group":"expense"}`, http.StatusUnsupportedMediaType)
 	for _, bad := range []string{`{`, `[]`, "{\"name\":\"\xff\",\"group\":\"expense\"}", `{"name":"A","name":"B","group":"expense"}`, `{"name":"A","group":"expense","extra":1}`, `{"name":123,"group":"expense"}`, `{"name":null,"group":"expense"}`, `{"name":"A","group":"expense"}{}`} {

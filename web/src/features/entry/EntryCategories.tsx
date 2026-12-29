@@ -76,11 +76,7 @@ export default function EntryCategories(p: Props) {
   });
 
   const { onDraftChange } = p;
-  const hasDraft =
-    txType !== "expense" ||
-    selectedId !== "" ||
-    form.values.name !== "" ||
-    form.values.group !== "expense";
+  const hasDraft = txType !== "expense" || selectedId !== "" || form.isDirty();
   useEffect(() => {
     onDraftChange(hasDraft);
   }, [hasDraft, onDraftChange]);
@@ -118,11 +114,15 @@ export default function EntryCategories(p: Props) {
         body,
       }),
     onSuccess: async (r, submitted) => {
+      const cur = form.getValues();
+      const sameDraft =
+        cur.name === submitted.name && cur.group === submitted.group;
       const code = r.response.status;
       if (code === 201 && r.data) {
-        if (form.getValues().name === submitted.name)
+        if (sameDraft) {
           form.setFieldValue("name", "");
-        form.clearErrors();
+          form.clearErrors();
+        }
         setUncertain(false);
         setAlert("");
         setStatus("Category created.");
@@ -139,10 +139,15 @@ export default function EntryCategories(p: Props) {
         setAlert(
           "Access denied for this request. Confirm your session and origin before trying again.",
         );
-      } else if (err) {
+      } else if (err && sameDraft) {
         form.setFieldError("name", err);
         nameRef.current?.focus();
-      } else setAlert("Could not create category. Try again.");
+      } else
+        setAlert(
+          sameDraft
+            ? "Could not create category. Try again."
+            : "The previous category could not be created. Your changes are still here.",
+        );
     },
     onError: markUncertain,
   });
@@ -266,6 +271,14 @@ export default function EntryCategories(p: Props) {
               description="Group cannot be changed after creation."
               data={GROUP_OPTIONS}
               {...form.getInputProps("group")}
+              onChange={(e) => {
+                form.setFieldValue(
+                  "group",
+                  e.currentTarget.value as CategoryGroup,
+                );
+                if (form.errors["name"] === ERRORS["category_exists"])
+                  form.clearFieldError("name");
+              }}
             />
             <Button
               type="submit"

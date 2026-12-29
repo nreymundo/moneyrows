@@ -214,13 +214,6 @@ func (a *Authenticator) Session(r *http.Request) (string, error) {
 	return csrfToken, err
 }
 
-func (a *Authenticator) AuthorizeBrowserRead(r *http.Request) error {
-	ctx, cancel := context.WithTimeout(r.Context(), dbTimeout)
-	defer cancel()
-	_, _, err := a.session(ctx, r)
-	return err
-}
-
 func (a *Authenticator) browserWriteSession(ctx context.Context, r *http.Request) (string, error) {
 	idHash, csrfToken, err := a.session(ctx, r)
 	origin, header := r.Header.Values("Origin"), r.Header.Values("X-CSRF-Token")
