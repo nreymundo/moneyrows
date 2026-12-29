@@ -55,7 +55,7 @@ paths:
     post:
       operationId: createTransaction
       summary: Create a transaction
-      description: "Records a transaction across all five TransactionType values with a client-generated UUIDv4 Idempotency-Key (uppercase or lowercase hex canonicalized to lowercase). First commit returns 201 and matching replay returns 200 with only the original transaction ID; changed inputs return 409 idempotency_conflict. Requires explicit YYYY-MM-DD transaction_date within 1900-01-01 through 2100-12-31 inclusive (future dates allowed), integer amount_cents 1 through 999999999, EUR currency, active compatible category_id (income -> income; expense and refund -> expense; investment_contribution and investment_withdrawal -> investment), counterparty_name, and optional notes up to 4000 Unicode code points. Request JSON bodies are limited to 65536 bytes (larger payloads fail with 413 payload_too_large). External v1 compatibility operation; bearer credentials arrive separately."
+      description: "Records a transaction across all five TransactionType values with a client-generated UUIDv4 Idempotency-Key (uppercase or lowercase hex canonicalized to lowercase). First commit returns 201 and matching replay returns 200 with only the original transaction ID; changed inputs return 409 idempotency_conflict. Requires explicit YYYY-MM-DD transaction_date within 1900-01-01 through 2100-12-31 inclusive (future dates allowed), integer amount_cents 1 through 999999999, EUR currency, active compatible category_id (income -> income; expense and refund -> expense; investment_contribution and investment_withdrawal -> investment), exactly one of counterparty_name or browser-only counterparty_id (supplying both returns 400 invalid_request; selected counterparty_id and typed counterparty_name stay distinct on replay), and optional notes up to 4000 Unicode code points. Request JSON bodies are limited to 65536 bytes (larger payloads fail with 413 payload_too_large). External v1 compatibility operation; bearer credentials arrive separately and may only use counterparty_name."
       x-moneyrows-automation: true
       security: [{cookieAuth: [], csrfHeader: []}]
       parameters:
@@ -71,6 +71,16 @@ paths:
         "413": {$ref: "#/components/responses/ProblemResponse"}
         "415": {$ref: "#/components/responses/ProblemResponse"}
         "422": {$ref: "#/components/responses/ProblemResponse"}
+        default: {$ref: "#/components/responses/ProblemResponse"}
+  /entry-suggestions:
+    get:
+      operationId: getEntrySuggestions
+      summary: List recent entry choices and counterparties
+      description: "Browser-only. Returns up to five distinct recent counterparties across all transaction types, all counterparties in deterministic normalized-name order for autocomplete, and up to five recent active categories per category group ranked by latest active transaction creation timestamp with deterministic normalized-name and ID ties. Excludes trashed transactions and archived categories from recency."
+      security: [{cookieAuth: []}]
+      responses:
+        "200": {description: Browser entry recency and counterparty choices., content: {application/json: {schema: {$ref: "#/components/schemas/EntrySuggestions"}}}}
+        "401": {$ref: "#/components/responses/ProblemResponse"}
         default: {$ref: "#/components/responses/ProblemResponse"}
 components:
   responses:
@@ -105,17 +115,42 @@ components:
       properties:
         name: {type: string, minLength: 1, description: Raw category name; limited to 200 Unicode code points after display normalization.}
         group: {$ref: "#/components/schemas/CategoryGroup"}
+    UUIDv4: {type: string, pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", description: Stable canonical lowercase UUIDv4 identifier.}
+    Counterparty:
+      type: object
+      additionalProperties: false
+      required: [id, name]
+      properties:
+        id: {$ref: "#/components/schemas/UUIDv4"}
+        name: {type: string, minLength: 1, maxLength: 200, description: "Display name after trimming, collapsing whitespace, and NFC normalization."}
+    RecentCategoryIDsByGroup:
+      type: object
+      additionalProperties: false
+      required: [income, expense, investment]
+      properties:
+        income: {type: array, maxItems: 5, items: {$ref: "#/components/schemas/UUIDv4"}}
+        expense: {type: array, maxItems: 5, items: {$ref: "#/components/schemas/UUIDv4"}}
+        investment: {type: array, maxItems: 5, items: {$ref: "#/components/schemas/UUIDv4"}}
+    EntrySuggestions:
+      type: object
+      additionalProperties: false
+      required: [recent_counterparty_ids, counterparties, recent_category_ids]
+      properties:
+        recent_counterparty_ids: {type: array, maxItems: 5, items: {$ref: "#/components/schemas/UUIDv4"}}
+        counterparties: {type: array, items: {$ref: "#/components/schemas/Counterparty"}}
+        recent_category_ids: {$ref: "#/components/schemas/RecentCategoryIDsByGroup"}
     CreateTransactionRequest:
       type: object
       additionalProperties: false
-      required: [type, amount_cents, currency, transaction_date, category_id, counterparty_name]
-      description: "Omit absent optional fields."
+      required: [type, amount_cents, currency, transaction_date, category_id]
+      description: "Omit absent optional fields. Supply exactly one of counterparty_name or browser-only counterparty_id."
       properties:
         type: {$ref: "#/components/schemas/TransactionType"}
         amount_cents: {type: integer, minimum: 1, maximum: 999999999, description: "Positive integer EUR minor units (EUR 0.01 through EUR 9,999,999.99 inclusive)."}
         currency: {type: string, enum: [EUR], description: Supported ISO 4217 currency code.}
         transaction_date: {type: string, pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", description: "Fixed local calendar date in YYYY-MM-DD from 1900-01-01 through 2100-12-31 inclusive."}
         category_id: {type: string, pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", description: Active compatible category UUIDv4.}
+        counterparty_id: {type: string, pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", description: Browser-only stable counterparty UUIDv4 selected from recents or autocomplete.}
         counterparty_name: {type: string, minLength: 1, description: Raw counterparty name; limited to 200 Unicode code points after display normalization.}
         notes: {type: string, maxLength: 4000, description: "Optional notes limited to 4000 Unicode code points as entered; omitted and empty match on replay."}
     CreatedTransaction:
@@ -126,7 +161,7 @@ components:
         id: {type: string, pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", description: Stable canonical lowercase UUIDv4 identifier of the created or replayed transaction.}
     FieldError:
       type: object
-      description: "Field error codes: name (required, too_long, invalid_name, category_exists), group (required, invalid_group), type (required, invalid_type), amount_cents (required, out_of_range), currency (required, invalid_currency), transaction_date (required, invalid_date, out_of_range), category_id (required, invalid_category), counterparty_name (required, too_long, invalid_name), notes (too_long, invalid_notes)."
+      description: "Field error codes: name (required, too_long, invalid_name, category_exists), group (required, invalid_group), type (required, invalid_type), amount_cents (required, out_of_range), currency (required, invalid_currency), transaction_date (required, invalid_date, out_of_range), category_id (required, invalid_category), counterparty_id (required, invalid_counterparty), counterparty_name (required, too_long, invalid_name), notes (too_long, invalid_notes)."
       additionalProperties: false
       required: [field, code]
       properties:

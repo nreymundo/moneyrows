@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -27,7 +28,7 @@ func ip(v int64) *int64   { return &v }
 
 func TestCreateTransactionAtomicityReplayAndBounds(t *testing.T) {
 	t.Parallel()
-	db, svc, _ := openTestService(t)
+	db, svc, _, _ := openTestService(t)
 	ctx := t.Context()
 	must := func(err error) {
 		t.Helper()
@@ -50,7 +51,7 @@ func TestCreateTransactionAtomicityReplayAndBounds(t *testing.T) {
 
 	key1 := uuid.NewString()
 	mk := func(mut ...txMut) txIn {
-		in := txIn{IdempotencyKey: uuid.NewString(), Type: transactions.TypeExpense, AmountCents: ip(1250), Currency: "EUR", TransactionDate: "2026-01-15", CategoryID: expCat.ID, CounterpartyName: "  Cafe\u0301\t Shop  "}
+		in := txIn{IdempotencyKey: uuid.NewString(), Type: transactions.TypeExpense, AmountCents: ip(1250), Currency: "EUR", TransactionDate: "2026-01-15", CategoryID: expCat.ID, CounterpartyName: sp("  Cafe\u0301\t Shop  ")}
 		for _, m := range mut {
 			m(&in)
 		}
@@ -59,7 +60,7 @@ func TestCreateTransactionAtomicityReplayAndBounds(t *testing.T) {
 	withKey := func(k string) txMut { return func(i *txIn) { i.IdempotencyKey = k } }
 
 	for _, badCat := range []string{uuid.NewString(), archCat.ID, incCat.ID, "not-a-uuid"} {
-		_, err := svc.CreateTransaction(ctx, mk(withKey(key1), func(i *txIn) { i.CategoryID, i.CounterpartyName = badCat, "No Persist" }))
+		_, err := svc.CreateTransaction(ctx, mk(withKey(key1), func(i *txIn) { i.CategoryID, i.CounterpartyName = badCat, sp("No Persist") }))
 		requireFieldError(t, err, transactions.FieldError{Field: "category_id", Code: "invalid_category"})
 	}
 	_, err = db.Writer().ExecContext(ctx, "CREATE TRIGGER fail_sub BEFORE INSERT ON submissions BEGIN SELECT RAISE(ABORT, 'inject_fail'); END")
@@ -87,7 +88,7 @@ func TestCreateTransactionAtomicityReplayAndBounds(t *testing.T) {
 		t.Fatalf("stored mismatch: %q %d/%d %d/%d %v %d %d", cpName, txRev, cpRev, cAt, uAt, dAt, len(fp), fpVer)
 	}
 
-	if r, err := svc.CreateTransaction(ctx, mk(withKey(key1), func(i *txIn) { i.CounterpartyName, i.Notes = " CAFÉ   SHOP ", sp("") })); err != nil || !r.Replayed || r.ID != res1.ID {
+	if r, err := svc.CreateTransaction(ctx, mk(withKey(key1), func(i *txIn) { i.CounterpartyName, i.Notes = sp(" CAFÉ   SHOP "), sp("") })); err != nil || !r.Replayed || r.ID != res1.ID {
 		t.Fatalf("replay = %+v, %v", r, err)
 	}
 	if _, err := svc.CreateTransaction(ctx, mk(withKey(key1), func(i *txIn) { i.Notes = sp(" ") })); !errors.Is(err, transactions.ErrIdempotencyConflict) {
@@ -124,7 +125,7 @@ func TestCreateTransactionAtomicityReplayAndBounds(t *testing.T) {
 			} else if i%2 == 1 {
 				k, cp = strings.ToUpper(concKey), "corner market"
 			}
-			r, e := svc.CreateTransaction(ctx, mk(useFresh, withKey(k), func(in *txIn) { in.AmountCents, in.CounterpartyName = ip(amt), cp }))
+			r, e := svc.CreateTransaction(ctx, mk(useFresh, withKey(k), func(in *txIn) { in.AmountCents, in.CounterpartyName = ip(amt), sp(cp) }))
 			out[i] = concOut{amt, r, e}
 		})
 	}
@@ -159,7 +160,7 @@ func TestCreateTransactionAtomicityReplayAndBounds(t *testing.T) {
 			i.AmountCents, i.TransactionDate, i.Notes = ip(1), "1900-01-01", sp(strings.Repeat("🍕", 4000))
 		},
 		func(i *txIn) {
-			i.AmountCents, i.TransactionDate, i.CounterpartyName = ip(999_999_999), "2100-12-31", strings.Repeat("🍕", 200)
+			i.AmountCents, i.TransactionDate, i.CounterpartyName = ip(999_999_999), "2100-12-31", sp(strings.Repeat("🍕", 200))
 		},
 	} {
 		_, err := svc.CreateTransaction(ctx, mk(useFresh, m))
@@ -175,7 +176,7 @@ func TestCreateTransactionAtomicityReplayAndBounds(t *testing.T) {
 		{"transaction_date", "out_of_range", func(i *txIn) { i.TransactionDate = "1899-12-31" }},
 		{"transaction_date", "out_of_range", func(i *txIn) { i.TransactionDate = "2101-01-01" }},
 		{"transaction_date", "invalid_date", func(i *txIn) { i.TransactionDate = "1900-02-29" }},
-		{"counterparty_name", "too_long", func(i *txIn) { i.CounterpartyName = strings.Repeat("e\u0301", 201) }},
+		{"counterparty_name", "too_long", func(i *txIn) { i.CounterpartyName = sp(strings.Repeat("e\u0301", 201)) }},
 		{"notes", "too_long", func(i *txIn) { i.Notes = sp(strings.Repeat("🍕", 4001)) }},
 		{"notes", "invalid_notes", func(i *txIn) { i.Notes = sp("bad\x00note") }},
 	} {
@@ -209,7 +210,7 @@ func TestCreateTransactionAtomicityReplayAndBounds(t *testing.T) {
 	}
 	for i := range multi {
 		tc := &multi[i]
-		in := txIn{IdempotencyKey: uuid.NewString(), Type: tc.typ, AmountCents: ip(tc.cents), Currency: "EUR", TransactionDate: tc.date, CategoryID: cats[tc.g].ID, CounterpartyName: tc.cp}
+		in := txIn{IdempotencyKey: uuid.NewString(), Type: tc.typ, AmountCents: ip(tc.cents), Currency: "EUR", TransactionDate: tc.date, CategoryID: cats[tc.g].ID, CounterpartyName: sp(tc.cp)}
 		res, err := svc.CreateTransaction(ctx, in)
 		must(err)
 		if res.Replayed {
@@ -231,5 +232,155 @@ func TestCreateTransactionAtomicityReplayAndBounds(t *testing.T) {
 		if gotType != string(tc.typ) || gotCents != tc.cents || gotCur != "EUR" || gotDate != tc.date || gotCat != cats[tc.g].ID || gotCP != tc.cp {
 			t.Fatalf("%s stored = %q %d %q %q %q %q", tc.typ, gotType, gotCents, gotCur, gotDate, gotCat, gotCP)
 		}
+	}
+
+	var euroID string
+	must(db.Reader().QueryRowContext(ctx, "SELECT id FROM counterparties WHERE name='EuroRail'").Scan(&euroID))
+	useExp := func(i *txIn) {
+		i.CategoryID, i.AmountCents, i.TransactionDate = cats[transactions.GroupExpense].ID, ip(2500), "2026-02-10"
+	}
+	byID := func(id string, mut ...txMut) txIn {
+		return mk(append([]txMut{useExp, func(i *txIn) { i.CounterpartyName, i.CounterpartyID = nil, sp(id) }}, mut...)...)
+	}
+	byName := func(name string, mut ...txMut) txIn {
+		return mk(append([]txMut{useExp, func(i *txIn) { i.CounterpartyName = sp(name) }}, mut...)...)
+	}
+	idKey := uuid.NewString()
+	_, err = svc.CreateTransaction(ctx, byID(uuid.NewString(), withKey(idKey), func(i *txIn) { i.CategoryID = uuid.NewString() }))
+	requireFieldError(t, err, transactions.FieldError{Field: "category_id", Code: "invalid_category"})
+	requireFieldError(t, err, transactions.FieldError{Field: "counterparty_id", Code: "invalid_counterparty"})
+	for _, badID := range []string{"not-a-uuid", strings.ToUpper(euroID), uuid.NewString()} {
+		_, err = svc.CreateTransaction(ctx, byID(badID, withKey(idKey)))
+		requireFieldError(t, err, transactions.FieldError{Field: "counterparty_id", Code: "invalid_counterparty"})
+	}
+	_, err = svc.CreateTransaction(ctx, byID("", withKey(idKey)))
+	requireFieldError(t, err, transactions.FieldError{Field: "counterparty_id", Code: "required"})
+	for _, both := range [][2]string{{euroID, "EuroRail"}, {euroID, ""}, {"", "EuroRail"}} {
+		_, err = svc.CreateTransaction(ctx, byID(both[0], withKey(idKey), func(i *txIn) { i.CounterpartyName = sp(both[1]) }))
+		if !errors.Is(err, transactions.ErrConflictingCounterparty) {
+			t.Fatalf("both %v err = %v", both, err)
+		}
+	}
+
+	idRes, err := svc.CreateTransaction(ctx, byID(euroID, withKey(idKey)))
+	must(err)
+	if idRes.Replayed {
+		t.Fatalf("unexpected replay for id save: %+v", idRes)
+	}
+	_, err = db.Writer().ExecContext(ctx, "UPDATE counterparties SET name='EuroRail Express', normalized_name='eurorail express' WHERE id=?", euroID)
+	must(err)
+	renamedRes, err := svc.CreateTransaction(ctx, byID(euroID))
+	must(err)
+	var renamedGot string
+	must(db.Reader().QueryRowContext(ctx, "SELECT c.name FROM transactions t JOIN counterparties c ON c.id=t.counterparty_id WHERE t.id=?", renamedRes.ID).Scan(&renamedGot))
+	if renamedGot != "EuroRail Express" {
+		t.Fatalf("renamed counterparty = %q, want EuroRail Express", renamedGot)
+	}
+	for _, name := range []string{"EuroRail", "EuroRail Express"} {
+		if _, err := svc.CreateTransaction(ctx, byName(name, withKey(idKey))); !errors.Is(err, transactions.ErrIdempotencyConflict) {
+			t.Fatalf("name replay %q against id commit err = %v", name, err)
+		}
+	}
+	_, err = db.Writer().ExecContext(ctx, "DELETE FROM transactions WHERE id=?", idRes.ID)
+	must(err)
+	if r, err := svc.CreateTransaction(ctx, byID(euroID, withKey(idKey))); err != nil || !r.Replayed || r.ID != idRes.ID {
+		t.Fatalf("id replay after rename+delete = %+v, %v", r, err)
+	}
+	nameKey := uuid.NewString()
+	nameRes, err := svc.CreateTransaction(ctx, byName("EuroRail Express", withKey(nameKey)))
+	must(err)
+	if _, err := svc.CreateTransaction(ctx, byID(euroID, withKey(nameKey))); !errors.Is(err, transactions.ErrIdempotencyConflict) || nameRes.Replayed {
+		t.Fatalf("id replay against name commit err = %v, res = %+v", err, nameRes)
+	}
+}
+
+func TestEntrySuggestionsRankingAndExclusions(t *testing.T) {
+	t.Parallel()
+	db, svc, _, now := openTestService(t)
+	ctx := t.Context()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	mkCat := func(name string, g transactions.CategoryGroup) transactions.Category {
+		c, err := svc.CreateCategory(ctx, name, g)
+		must(err)
+		return c
+	}
+	record := func(atSec int64, typ transactions.TransactionType, date, catID, cp string) string {
+		*now = time.Unix(atSec, 0).UTC()
+		res, err := svc.CreateTransaction(ctx, txIn{
+			IdempotencyKey: uuid.NewString(), Type: typ, AmountCents: ip(1000), Currency: "EUR",
+			TransactionDate: date, CategoryID: catID, CounterpartyName: sp(cp),
+		})
+		must(err)
+		return res.ID
+	}
+
+	empty, err := svc.EntrySuggestions(ctx)
+	must(err)
+	if len(empty.RecentCounterpartyIDs) != 0 || len(empty.Counterparties) != 0 ||
+		len(empty.RecentCategoryIDs.Income) != 0 || len(empty.RecentCategoryIDs.Expense) != 0 || len(empty.RecentCategoryIDs.Investment) != 0 {
+		t.Fatalf("expected empty suggestions, got %+v", empty)
+	}
+
+	expCats := []transactions.Category{
+		mkCat("Dining", transactions.GroupExpense),
+		mkCat("Groceries", transactions.GroupExpense),
+		mkCat("Health", transactions.GroupExpense),
+		mkCat("Travel", transactions.GroupExpense),
+		mkCat("Utilities", transactions.GroupExpense),
+		mkCat("Books", transactions.GroupExpense),
+		mkCat("Archived Food", transactions.GroupExpense),
+		mkCat("Unused Expense", transactions.GroupExpense),
+	}
+	incCat := mkCat("Salary", transactions.GroupIncome)
+	invCat := mkCat("Index Fund", transactions.GroupInvestment)
+
+	record(100, transactions.TypeExpense, "2026-01-10", expCats[5].ID, "Old Shop")
+	record(150, transactions.TypeExpense, "2099-12-31", expCats[0].ID, "Future Merchant")
+	record(200, transactions.TypeRefund, "2026-01-06", expCats[1].ID, "Alpha Refunds")
+	record(250, transactions.TypeExpense, "2026-01-04", expCats[6].ID, "Archived Cat Shop")
+	record(300, transactions.TypeInvestmentContribution, "2026-01-07", invCat.ID, "Broker Beta")
+	record(350, transactions.TypeIncome, "2026-01-05", incCat.ID, "Zeta Payroll")
+	record(400, transactions.TypeInvestmentWithdrawal, "2026-01-08", invCat.ID, "Broker Alpha")
+	record(400, transactions.TypeExpense, "2026-01-03", expCats[4].ID, "Alpha Refunds")
+	record(400, transactions.TypeExpense, "2026-01-09", expCats[2].ID, "Corner Market")
+	record(500, transactions.TypeRefund, "2026-01-02", expCats[3].ID, "Corner Market")
+	record(550, transactions.TypeExpense, "2026-01-04", expCats[6].ID, "Old Shop")
+	trashedID := record(900, transactions.TypeExpense, "2026-01-12", expCats[5].ID, "Trashed Only")
+	trashedLatestCP := record(950, transactions.TypeExpense, "2026-01-12", expCats[0].ID, "Future Merchant")
+	_, err = db.Writer().ExecContext(ctx, "UPDATE transactions SET deleted_at=999000 WHERE id IN (?,?)", trashedID, trashedLatestCP)
+	must(err)
+	_, err = db.Writer().ExecContext(ctx, "UPDATE categories SET archived_at=999000 WHERE id=?", expCats[6].ID)
+	must(err)
+
+	got, err := svc.EntrySuggestions(ctx)
+	must(err)
+
+	cpByID := make(map[string]string, len(got.Counterparties))
+	dirNames := make([]string, len(got.Counterparties))
+	for i, c := range got.Counterparties {
+		cpByID[c.ID], dirNames[i] = c.Name, c.Name
+	}
+	recentCPNames := make([]string, len(got.RecentCounterpartyIDs))
+	for i, id := range got.RecentCounterpartyIDs {
+		recentCPNames[i] = cpByID[id]
+	}
+	wantRecentCP := []string{"Old Shop", "Corner Market", "Alpha Refunds", "Broker Alpha", "Zeta Payroll"}
+	if !slices.Equal(recentCPNames, wantRecentCP) {
+		t.Fatalf("recent counterparties = %v, want %v", recentCPNames, wantRecentCP)
+	}
+	wantRecentExp := []string{expCats[3].ID, expCats[2].ID, expCats[4].ID, expCats[1].ID, expCats[0].ID}
+	if !slices.Equal(got.RecentCategoryIDs.Expense, wantRecentExp) ||
+		!slices.Equal(got.RecentCategoryIDs.Income, []string{incCat.ID}) ||
+		!slices.Equal(got.RecentCategoryIDs.Investment, []string{invCat.ID}) {
+		t.Fatalf("recent category IDs = %+v", got.RecentCategoryIDs)
+	}
+	wantDir := []string{"Alpha Refunds", "Archived Cat Shop", "Broker Alpha", "Broker Beta", "Corner Market", "Future Merchant", "Old Shop", "Trashed Only", "Zeta Payroll"}
+	if !slices.Equal(dirNames, wantDir) {
+		t.Fatalf("counterparties directory = %v, want %v", dirNames, wantDir)
 	}
 }

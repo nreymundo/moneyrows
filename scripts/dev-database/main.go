@@ -101,10 +101,10 @@ func seedSynthetic(ctx context.Context, db *database.DB) error {
 		{"00000000-0000-4000-8000-000000000006", "2026-01-28", "Investments", "Broker Direct", "Monthly index allocation", transactions.TypeInvestmentContribution, 200000},
 		{"00000000-0000-4000-8000-000000000007", "2027-01-15", "Investments", "Broker Direct", "Personally funded sale proceeds", transactions.TypeInvestmentWithdrawal, 45000},
 	} {
-		amt, notes := s.cents, s.notes
+		amt, cp, notes := s.cents, s.cp, s.notes
 		if _, err := svc.CreateTransaction(ctx, transactions.CreateTransactionInput{
 			IdempotencyKey: s.key, Type: s.typ, AmountCents: &amt, Currency: "EUR",
-			TransactionDate: s.date, CategoryID: cats[s.cat], CounterpartyName: s.cp, Notes: &notes,
+			TransactionDate: s.date, CategoryID: cats[s.cat], CounterpartyName: &cp, Notes: &notes,
 		}); err != nil {
 			return err
 		}

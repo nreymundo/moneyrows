@@ -105,6 +105,21 @@ export default function EntryCategories(p: Props) {
     },
   });
 
+  const suggestions = useQuery({
+    queryKey: ["entry-suggestions"],
+    enabled: p.csrf !== null,
+    retry: false,
+    queryFn: async () => {
+      const r = await api.GET("/entry-suggestions");
+      if (r.response.status === 200 && r.data) return r.data;
+      if (r.response.status === 401) {
+        p.onSessionExpired();
+        throw new Error("Session expired.");
+      }
+      throw new Error("Could not load recent suggestions.");
+    },
+  });
+
   const clearMsg = () => {
     setStatus("");
     setAlert("");
@@ -166,6 +181,23 @@ export default function EntryCategories(p: Props) {
   const eligible = valid
     ? (categories.data ?? []).filter((c) => c.group === group)
     : [];
+  const resolveIds = <T extends { id: string }>(
+    ids: string[] | undefined,
+    items: T[],
+  ) => {
+    const byId = new Map(items.map((item) => [item.id, item]));
+    return (ids ?? []).flatMap((id) => {
+      const item = byId.get(id);
+      return item ? [item] : [];
+    });
+  };
+  const counterparties = valid ? (suggestions.data?.counterparties ?? []) : [];
+  const recentCounterparties = valid
+    ? resolveIds(suggestions.data?.recent_counterparty_ids, counterparties)
+    : [];
+  const recentCategories = valid
+    ? resolveIds(suggestions.data?.recent_category_ids[group], eligible)
+    : [];
   const categoriesReady =
     categories.isSuccess && categories.fetchStatus === "idle";
   const canCreate = p.csrf !== null && categoriesReady;
@@ -225,11 +257,22 @@ export default function EntryCategories(p: Props) {
           <Button onClick={() => void categories.refetch()}>Retry</Button>
         </div>
       )}
+      {valid && suggestions.status === "error" && (
+        <div role="alert">
+          <p>Could not load recent suggestions.</p>
+          <Button onClick={() => void suggestions.refetch()}>
+            Retry suggestions
+          </Button>
+        </div>
+      )}
       <EntryForm
         csrf={p.csrf}
         valid={valid}
         categoriesReady={categoriesReady}
         categories={eligible}
+        recentCategories={recentCategories}
+        recentCounterparties={recentCounterparties}
+        counterparties={counterparties}
         txType={txType}
         typeMeta={{ role, roleErr, prep }}
         typeOptions={TYPE_OPTIONS}

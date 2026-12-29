@@ -1,9 +1,14 @@
 import {
   Button,
+  Combobox,
+  Drawer,
+  Group,
+  Input,
   NativeSelect,
   Stack,
   Textarea,
   TextInput,
+  useCombobox,
 } from "@mantine/core";
 import { useForm } from "@mantine/form";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
@@ -20,6 +25,7 @@ const FMAP: Record<string, F> = {
   amount_cents: "amt",
   transaction_date: "date",
   category_id: "cat",
+  counterparty_id: "cp",
   counterparty_name: "cp",
   notes: "notes",
 };
@@ -32,6 +38,8 @@ const normName = (raw: string) =>
     .replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "")
     .replace(/\p{White_Space}+/gu, " ")
     .normalize("NFC");
+
+const foldSearch = (raw: string) => normName(raw).toLocaleLowerCase();
 
 export const validateName = (raw: string, label: string): string | null => {
   const s = normName(raw);
@@ -83,6 +91,9 @@ export default function EntryForm(p: {
   valid: boolean;
   categoriesReady: boolean;
   categories: S["ActiveCategory"][];
+  recentCategories: S["ActiveCategory"][];
+  recentCounterparties: S["Counterparty"][];
+  counterparties: S["Counterparty"][];
   txType: S["TransactionType"];
   typeMeta: { role: string; roleErr: string; prep: string };
   typeOptions: Array<{ value: string; label: string }>;
@@ -95,11 +106,17 @@ export default function EntryForm(p: {
 }) {
   const qc = useQueryClient();
   const [notesOpen, setNotesOpen] = useState(false);
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const [catSearch, setCatSearch] = useState("");
+  const [selectedCp, setSelectedCp] = useState<S["Counterparty"] | null>(null);
   const [notice, setNotice] = useState<Notice>(["", ""]);
   const [focusField, setFocusField] = useState<F | null>(null);
   const keyRef = useRef<string | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
+  const combobox = useCombobox({
+    onDropdownClose: () => combobox.resetSelectedOption(),
+  });
 
   const form = useForm<Record<F, string>>({
     mode: "controlled",
@@ -157,10 +174,14 @@ export default function EntryForm(p: {
       if ((code === 201 || code === 200) && r.data?.id) {
         keyRef.current = null;
         setNotesOpen(false);
+        setSheetOpen(false);
+        setCatSearch("");
+        setSelectedCp(null);
         setFocusField(null);
         form.setInitialValues(blank());
         form.reset();
         p.onTypeReset();
+        void qc.invalidateQueries({ queryKey: ["entry-suggestions"] });
         return setNotice(["ok", v.summary]);
       }
       if (code >= 500) return failUncertain();
@@ -174,11 +195,15 @@ export default function EntryForm(p: {
         const msg =
           e.code === "invalid_category"
             ? "Selected category is unavailable."
-            : "Check this value.";
+            : e.code === "invalid_counterparty"
+              ? "Selected counterparty is unavailable."
+              : "Check this value.";
         form.setFieldError(f, msg);
         if (!first || ORDER.indexOf(f) < ORDER.indexOf(first)) first = f;
         if (f === "cat")
           void qc.invalidateQueries({ queryKey: ["categories"] });
+        if (e.code === "invalid_counterparty")
+          void qc.invalidateQueries({ queryKey: ["entry-suggestions"] });
       }
       if (first) return focusOn(first);
       setNotice([
@@ -227,6 +252,9 @@ export default function EntryForm(p: {
     const cents = parseAmount(v.amt) as number;
     keyRef.current ??= crypto.randomUUID();
     const cat = p.categories.find((c) => c.id === catId)?.name ?? "";
+    const cpBody = selectedCp
+      ? { counterparty_id: selectedCp.id }
+      : { counterparty_name: v.cp };
     save.mutate({
       key: keyRef.current,
       body: {
@@ -235,12 +263,68 @@ export default function EntryForm(p: {
         currency: "EUR",
         transaction_date: parseDate(v.date) ?? "",
         category_id: catId,
-        counterparty_name: v.cp,
+        ...cpBody,
         ...(v.notes ? { notes: v.notes } : {}),
       },
-      summary: `Saved ${formatEurCents(cents)} ${p.typeMeta.prep} ${normName(v.cp)} in ${cat}.`,
+      summary: `Saved ${formatEurCents(cents)} ${p.typeMeta.prep} ${selectedCp?.name ?? normName(v.cp)} in ${cat}.`,
     });
   };
+
+  const recentCpIds = new Set(p.recentCounterparties.map((c) => c.id));
+  const orderedCps = [
+    ...p.recentCounterparties,
+    ...p.counterparties.filter((c) => !recentCpIds.has(c.id)),
+  ];
+  const matchCp = (q: string) =>
+    q
+      ? orderedCps.filter((c) => foldSearch(c.name).includes(q)).slice(0, 8)
+      : [];
+  const cpMatches = selectedCp ? [] : matchCp(foldSearch(form.values.cp));
+
+  const selectCp = (cp: S["Counterparty"]) => {
+    setNotice(["", ""]);
+    setSelectedCp(cp);
+    form.setFieldValue("cp", cp.name);
+    form.clearFieldError("cp");
+    combobox.closeDropdown();
+  };
+  const cpInputProps = form.getInputProps("cp");
+  const selectedCat = p.categories.find((c) => c.id === catId);
+  const catQuery = foldSearch(catSearch);
+  const matchCat = (c: S["ActiveCategory"]) =>
+    !catQuery || foldSearch(c.name).includes(catQuery);
+  const recentCatIds = new Set(p.recentCategories.map((c) => c.id));
+  const recentCats = p.recentCategories.filter(matchCat);
+  const otherCats = p.categories.filter(
+    (c) => !recentCatIds.has(c.id) && matchCat(c),
+  );
+  const renderCatButtons = (items: S["ActiveCategory"][]) => (
+    <Stack gap="xs">
+      {items.map((c) => {
+        const active = catId === c.id;
+        return (
+          <Button
+            key={c.id}
+            className="entry-choice"
+            type="button"
+            fullWidth
+            justify="flex-start"
+            variant={active ? "filled" : "default"}
+            aria-pressed={active}
+            onClick={() => {
+              setNotice(["", ""]);
+              form.setFieldValue("cat", c.id);
+              form.clearFieldError("cat");
+              setSheetOpen(false);
+            }}
+          >
+            {active && <span aria-hidden="true">✓ </span>}
+            {c.name}
+          </Button>
+        );
+      })}
+    </Stack>
+  );
 
   return (
     <form ref={formRef} noValidate onSubmit={onSubmit}>
@@ -269,17 +353,158 @@ export default function EntryForm(p: {
           placeholder="DD/MM/YYYY"
           {...fp("date")}
         />
-        <TextInput label={p.typeMeta.role} {...fp("cp")} />
-        <NativeSelect
+        <Combobox
+          store={combobox}
+          withinPortal={false}
+          hideDetached={false}
+          onOptionSubmit={(id) => {
+            const match = p.counterparties.find((c) => c.id === id);
+            if (match) selectCp(match);
+          }}
+        >
+          <Combobox.Target>
+            <TextInput
+              {...cpInputProps}
+              name="cp"
+              label={p.typeMeta.role}
+              disabled={locked}
+              autoComplete="off"
+              onChange={(e) => {
+                const next = e.currentTarget.value;
+                setNotice(["", ""]);
+                setSelectedCp(null);
+                form.setFieldValue("cp", next);
+                if (matchCp(foldSearch(next)).length > 0)
+                  combobox.openDropdown();
+                else combobox.closeDropdown();
+              }}
+              onFocus={() => {
+                if (cpMatches.length > 0) combobox.openDropdown();
+              }}
+              onBlur={() => {
+                combobox.closeDropdown();
+                form.validateField("cp");
+              }}
+            />
+          </Combobox.Target>
+          <Combobox.Dropdown hidden={cpMatches.length === 0}>
+            <Combobox.Options>
+              {cpMatches.map((c) => (
+                <Combobox.Option value={c.id} key={c.id}>
+                  {c.name}
+                </Combobox.Option>
+              ))}
+            </Combobox.Options>
+          </Combobox.Dropdown>
+        </Combobox>
+        {p.recentCounterparties.length > 0 && (
+          <Group
+            gap="xs"
+            wrap="wrap"
+            role="group"
+            aria-label="Recent counterparties"
+          >
+            {p.recentCounterparties.map((c) => {
+              const active = selectedCp?.id === c.id;
+              return (
+                <Button
+                  key={c.id}
+                  className="entry-choice"
+                  type="button"
+                  size="sm"
+                  variant={active ? "filled" : "default"}
+                  aria-pressed={active}
+                  disabled={locked}
+                  onClick={() => selectCp(c)}
+                >
+                  {active && <span aria-hidden="true">✓ </span>}
+                  {c.name}
+                </Button>
+              );
+            })}
+          </Group>
+        )}
+        <Input.Wrapper
+          id="entry-category"
           label="Category"
+          labelElement="label"
           description={p.emptyDesc}
-          {...fp("cat")}
-          value={catId}
-          data={[
-            { value: "", label: "Select a category" },
-            ...p.categories.map((c) => ({ value: c.id, label: c.name })),
-          ]}
-        />
+          error={form.errors["cat"]}
+        >
+          <Button
+            id="entry-category"
+            name="cat"
+            className="entry-choice"
+            type="button"
+            variant="default"
+            fullWidth
+            justify="space-between"
+            aria-haspopup="dialog"
+            aria-expanded={sheetOpen && !locked}
+            aria-invalid={Boolean(form.errors["cat"]) || undefined}
+            disabled={locked}
+            onClick={() => {
+              setCatSearch("");
+              setSheetOpen(true);
+            }}
+          >
+            {selectedCat?.name ?? "Select a category"}
+          </Button>
+        </Input.Wrapper>
+        <Drawer
+          opened={sheetOpen && !locked}
+          onClose={() => setSheetOpen(false)}
+          position="bottom"
+          title="Select category"
+          size="70dvh"
+          trapFocus
+          returnFocus
+          transitionProps={{ duration: 0 }}
+          closeButtonProps={{ "aria-label": "Close category picker" }}
+          styles={{
+            content: {
+              maxWidth: 520,
+              marginInline: "auto",
+              maxHeight: "85dvh",
+              display: "flex",
+              flexDirection: "column",
+            },
+            body: { overflowY: "auto", flex: 1 },
+          }}
+        >
+          <Stack gap="sm">
+            <TextInput
+              aria-label="Search categories"
+              placeholder="Search categories"
+              value={catSearch}
+              onChange={(e) => setCatSearch(e.currentTarget.value)}
+            />
+            {p.categories.length === 0 ? (
+              <p>{p.emptyDesc ?? "No active categories yet."}</p>
+            ) : recentCats.length === 0 && otherCats.length === 0 ? (
+              <p>No matching categories.</p>
+            ) : (
+              <>
+                {recentCats.length > 0 && (
+                  <div role="group" aria-labelledby="cat-recent-heading">
+                    <h3 id="cat-recent-heading" className="sheet-heading">
+                      Recent
+                    </h3>
+                    {renderCatButtons(recentCats)}
+                  </div>
+                )}
+                {otherCats.length > 0 && (
+                  <div role="group" aria-labelledby="cat-all-heading">
+                    <h3 id="cat-all-heading" className="sheet-heading">
+                      {recentCats.length > 0 ? "All categories" : "Categories"}
+                    </h3>
+                    {renderCatButtons(otherCats)}
+                  </div>
+                )}
+              </>
+            )}
+          </Stack>
+        </Drawer>
         <Button
           type="button"
           variant="subtle"

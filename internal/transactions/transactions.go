@@ -20,26 +20,43 @@ import (
 const currentFingerprintVersion int64 = 1
 
 var (
-	ErrInvalidIdempotencyKey = errors.New("invalid idempotency key")
-	ErrIdempotencyConflict   = errors.New("idempotency key already committed with different inputs")
+	ErrInvalidIdempotencyKey   = errors.New("invalid idempotency key")
+	ErrIdempotencyConflict     = errors.New("idempotency key already committed with different inputs")
+	ErrConflictingCounterparty = errors.New("counterparty_id and counterparty_name are mutually exclusive")
 )
 
 type (
 	CreateTransactionInput struct {
-		IdempotencyKey, Currency, TransactionDate, CategoryID, CounterpartyName string
-		Type                                                                    TransactionType
-		AmountCents                                                             *int64
-		Notes                                                                   *string
+		IdempotencyKey, Currency, TransactionDate, CategoryID string
+		Type                                                  TransactionType
+		AmountCents                                           *int64
+		CounterpartyID                                        *string
+		CounterpartyName                                      *string
+		Notes                                                 *string
 	}
 	CreateTransactionResult struct {
 		ID       string
 		Replayed bool
 	}
+	Counterparty struct {
+		ID   string
+		Name string
+	}
+	RecentCategoryIDs struct {
+		Income     []string
+		Expense    []string
+		Investment []string
+	}
+	EntrySuggestions struct {
+		RecentCounterpartyIDs []string
+		Counterparties        []Counterparty
+		RecentCategoryIDs     RecentCategoryIDs
+	}
 	normalizedTransaction struct {
-		key, date, categoryID, cpDisplay, cpNorm, notes string
-		txType                                          TransactionType
-		group                                           CategoryGroup
-		amountCents                                     int64
+		key, date, categoryID, cpID, cpDisplay, cpNorm, notes string
+		txType                                                TransactionType
+		group                                                 CategoryGroup
+		amountCents                                           int64
 	}
 )
 
@@ -55,6 +72,9 @@ func validateTransactionInput(in CreateTransactionInput) (normalizedTransaction,
 	key, ok := parseUUIDv4(in.IdempotencyKey, true)
 	if !ok {
 		return normalizedTransaction{}, ErrInvalidIdempotencyKey
+	}
+	if in.CounterpartyID != nil && in.CounterpartyName != nil {
+		return normalizedTransaction{}, ErrConflictingCounterparty
 	}
 	out := normalizedTransaction{key: key, date: in.TransactionDate, categoryID: in.CategoryID}
 	var errs []FieldError
@@ -79,8 +99,18 @@ func validateTransactionInput(in CreateTransactionInput) (normalizedTransaction,
 	}
 	_, validCat := parseUUIDv4(in.CategoryID, false)
 	req(in.CategoryID == "", !validCat, "category_id", "invalid_category")
-	if d, n, code := normalizeName(in.CounterpartyName); req(false, code != "", "counterparty_name", code) {
-		out.cpDisplay, out.cpNorm = d, n
+	switch {
+	case in.CounterpartyID != nil:
+		_, validCP := parseUUIDv4(*in.CounterpartyID, false)
+		if req(*in.CounterpartyID == "", !validCP, "counterparty_id", "invalid_counterparty") {
+			out.cpID = *in.CounterpartyID
+		}
+	case in.CounterpartyName != nil:
+		if d, n, code := normalizeName(*in.CounterpartyName); req(false, code != "", "counterparty_name", code) {
+			out.cpDisplay, out.cpNorm = d, n
+		}
+	default:
+		req(true, false, "counterparty_name", "required")
 	}
 	if in.Notes != nil {
 		if req(false, !utf8.ValidString(*in.Notes) || strings.ContainsRune(*in.Notes, 0), "notes", "invalid_notes") &&
@@ -98,8 +128,12 @@ func submissionFingerprint(version int64, tx normalizedTransaction) ([32]byte, e
 	if version != currentFingerprintVersion {
 		return [32]byte{}, errors.New("unsupported submission fingerprint version")
 	}
+	cpKind, cpValue := "name", tx.cpNorm
+	if tx.cpID != "" {
+		cpKind, cpValue = "id", tx.cpID
+	}
 	var b []byte
-	for _, f := range []string{"moneyrows.submission.v1", string(tx.txType), strconv.FormatInt(tx.amountCents, 10), "EUR", tx.date, tx.categoryID, "name", tx.cpNorm, tx.notes} {
+	for _, f := range []string{"moneyrows.submission.v1", string(tx.txType), strconv.FormatInt(tx.amountCents, 10), "EUR", tx.date, tx.categoryID, cpKind, cpValue, tx.notes} {
 		b = binary.BigEndian.AppendUint64(b, uint64(len(f)))
 		b = append(b, f...)
 	}
@@ -138,19 +172,33 @@ func (s *Service) CreateTransaction(ctx context.Context, input CreateTransaction
 		return fail(subErr)
 	}
 
+	var dbErrs []FieldError
 	if cat, catErr := q.GetCategoryForEntry(txCtx, normTx.categoryID); errors.Is(catErr, sql.ErrNoRows) || (catErr == nil && (cat.ArchivedAt.Valid || CategoryGroup(cat.CategoryGroup) != normTx.group)) {
-		return CreateTransactionResult{}, &ValidationError{Errors: []FieldError{{Field: "category_id", Code: "invalid_category"}}}
+		dbErrs = append(dbErrs, FieldError{Field: "category_id", Code: "invalid_category"})
 	} else if catErr != nil {
 		return fail(catErr)
 	}
+	if normTx.cpID != "" {
+		if _, cpErr := q.GetCounterpartyByID(txCtx, normTx.cpID); errors.Is(cpErr, sql.ErrNoRows) {
+			dbErrs = append(dbErrs, FieldError{Field: "counterparty_id", Code: "invalid_counterparty"})
+		} else if cpErr != nil {
+			return fail(cpErr)
+		}
+	}
+	if len(dbErrs) > 0 {
+		return CreateTransactionResult{}, &ValidationError{Errors: dbErrs}
+	}
 
 	nowMs := s.now().UnixMilli()
-	cpID, err := q.GetCounterpartyByNormalizedName(txCtx, normTx.cpNorm)
-	if errors.Is(err, sql.ErrNoRows) {
-		var newCP uuid.UUID
-		if newCP, err = uuid.NewRandom(); err == nil {
-			cpID = newCP.String()
-			err = q.CreateCounterparty(txCtx, cpID, normTx.cpDisplay, normTx.cpNorm, nowMs)
+	cpID := normTx.cpID
+	if cpID == "" {
+		cpID, err = q.GetCounterpartyByNormalizedName(txCtx, normTx.cpNorm)
+		if errors.Is(err, sql.ErrNoRows) {
+			var newCP uuid.UUID
+			if newCP, err = uuid.NewRandom(); err == nil {
+				cpID = newCP.String()
+				err = q.CreateCounterparty(txCtx, cpID, normTx.cpDisplay, normTx.cpNorm, nowMs)
+			}
 		}
 	}
 	txID, idErr := uuid.NewRandom()
@@ -172,4 +220,57 @@ func (s *Service) CreateTransaction(ctx context.Context, input CreateTransaction
 		return fail(err)
 	}
 	return CreateTransactionResult{ID: txID.String()}, nil
+}
+
+func (s *Service) EntrySuggestions(ctx context.Context) (EntrySuggestions, error) {
+	qCtx, cancel := context.WithTimeout(ctx, dbTimeout)
+	defer cancel()
+	start := time.Now()
+	var sqlErr error
+	defer func() { s.metrics.ObserveSQLOperation("list_entry_suggestions", start, sqlErr) }()
+	fail := func(e error) (EntrySuggestions, error) { sqlErr = e; return EntrySuggestions{}, e }
+
+	tx, err := s.reader.BeginTx(qCtx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return fail(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	q := sqlcdb.New(tx)
+
+	recentIDs, err := q.ListRecentCounterparties(qCtx)
+	if err != nil {
+		return fail(err)
+	}
+	allRows, err := q.ListCounterparties(qCtx)
+	if err != nil {
+		return fail(err)
+	}
+	nonNil := func(ids []string) []string {
+		if ids == nil {
+			return []string{}
+		}
+		return ids
+	}
+	out := EntrySuggestions{
+		RecentCounterpartyIDs: nonNil(recentIDs),
+		Counterparties:        make([]Counterparty, len(allRows)),
+	}
+	for i, r := range allRows {
+		out.Counterparties[i] = Counterparty{ID: r.ID, Name: r.Name}
+	}
+	for _, pair := range []struct {
+		g   CategoryGroup
+		dst *[]string
+	}{
+		{GroupIncome, &out.RecentCategoryIDs.Income},
+		{GroupExpense, &out.RecentCategoryIDs.Expense},
+		{GroupInvestment, &out.RecentCategoryIDs.Investment},
+	} {
+		ids, rErr := q.ListRecentCategoriesByGroup(qCtx, string(pair.g))
+		if rErr != nil {
+			return fail(rErr)
+		}
+		*pair.dst = nonNil(ids)
+	}
+	return out, nil
 }

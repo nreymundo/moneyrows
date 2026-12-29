@@ -6,6 +6,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
@@ -37,6 +38,47 @@ function renderApp(path = "/") {
   return qc;
 }
 
+const emptySuggestions = {
+  recent_counterparty_ids: [],
+  counterparties: [],
+  recent_category_ids: { income: [], expense: [], investment: [] },
+};
+
+const sheetNames = (dialog: HTMLElement) =>
+  within(dialog)
+    .getAllByRole("button")
+    .filter((b) => b.getAttribute("aria-label") !== "Close category picker")
+    .map((b) => b.textContent?.replace(/^✓ /, "") ?? "");
+
+async function pickCategory(
+  user: ReturnType<typeof userEvent.setup>,
+  name: string,
+) {
+  await user.click(screen.getByLabelText("Category"));
+  const dialog = await screen.findByRole("dialog", { name: "Select category" });
+  await user.click(within(dialog).getByRole("button", { name }));
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("dialog", { name: "Select category" }),
+    ).toBeNull(),
+  );
+}
+
+async function listSheetCategories(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByLabelText("Category"));
+  const dialog = await screen.findByRole("dialog", { name: "Select category" });
+  const names = sheetNames(dialog);
+  await user.click(
+    within(dialog).getByRole("button", { name: "Close category picker" }),
+  );
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("dialog", { name: "Select category" }),
+    ).toBeNull(),
+  );
+  return names;
+}
+
 it("journey: open, navigate, focus, logout", async () => {
   const fetchMock = vi.fn<(request: Request) => Promise<Response>>();
   for (const t of ["csrf-1", "csrf-2", "csrf-1", "csrf-3"])
@@ -46,11 +88,14 @@ it("journey: open, navigate, focus, logout", async () => {
     .mockResolvedValueOnce(Response.json({ csrf_token: "csrf-4" }))
     .mockRejectedValueOnce(new Error("connection lost"))
     .mockResolvedValueOnce(new Response(null, { status: 401 }));
-  vi.stubGlobal("fetch", (req: Request) =>
-    new URL(req.url).pathname === "/api/v1/categories"
-      ? Promise.resolve(Response.json({ categories: [] }))
-      : fetchMock(req),
-  );
+  vi.stubGlobal("fetch", (req: Request) => {
+    const p = new URL(req.url).pathname;
+    if (p === "/api/v1/categories")
+      return Promise.resolve(Response.json({ categories: [] }));
+    if (p === "/api/v1/entry-suggestions")
+      return Promise.resolve(Response.json(emptySuggestions));
+    return fetchMock(req);
+  });
 
   const clickLogout = async () => {
     await userEvent.click(screen.getByRole("button", { name: "More" }));
@@ -123,6 +168,7 @@ it("entry: five-type compatibility, draft preservation and gated category creati
         if (sessionCall === 4) return new Response(null, { status: 401 });
         return ok({ csrf_token: `csrf-${sessionCall}` });
       }
+      if (p === "/api/v1/entry-suggestions") return ok(emptySuggestions);
       if (p === "/api/v1/categories" && req.method === "GET") {
         if (!initialHeld) {
           initialHeld = true;
@@ -164,13 +210,12 @@ it("entry: five-type compatibility, draft preservation and gated category creati
   const qc = renderApp("/entry");
   const typeEl =
     await screen.findByLabelText<HTMLSelectElement>("Transaction type");
-  const catEl = screen.getByLabelText<HTMLSelectElement>("Category");
+  const catEl = screen.getByLabelText<HTMLButtonElement>("Category");
   const nameEl = screen.getByLabelText<HTMLInputElement>("Category name");
   const groupEl = screen.getByLabelText<HTMLSelectElement>("Category group");
   const createBtn = screen.getByRole<HTMLButtonElement>("button", {
     name: "Create category",
   });
-  const opts = () => Array.from(catEl.options).map((o) => o.text);
   const focus = () => window.dispatchEvent(new Event("focus"));
   const findBtn = (name: string) => screen.findByRole("button", { name });
   const expectAlert = async (re: RegExp) =>
@@ -189,22 +234,21 @@ it("entry: five-type compatibility, draft preservation and gated category creati
     expect([
       assignSpy.mock.calls.length,
       qc.getQueryData(["categories"]),
-      opts(),
+      catEl.textContent,
       createBtn.disabled,
-    ]).toEqual([0, undefined, ["Select a category"], true]);
+    ]).toEqual([0, undefined, "Select a category", true]);
   };
 
   await release(() => expect(createBtn.disabled).toBe(true));
   expect(typeEl.value).toBe("expense");
   await waitEnabled();
-  await waitFor(() =>
-    expect(opts()).toEqual(["Select a category", "Groceries"]),
-  );
-  expect(catEl.value).toBe("");
+  expect(catEl.textContent).toBe("Select a category");
+  expect(await listSheetCategories(user)).toEqual(["Groceries"]);
 
-  await user.selectOptions(catEl, categories[0].id);
+  await pickCategory(user, "Groceries");
+  expect(catEl.textContent).toBe("Groceries");
   await user.selectOptions(typeEl, "refund");
-  expect(catEl.value).toBe(categories[0].id);
+  expect(catEl.textContent).toBe("Groceries");
   expect(screen.getByLabelText("Refunded by")).toBeTruthy();
 
   focus();
@@ -212,31 +256,28 @@ it("entry: five-type compatibility, draft preservation and gated category creati
   expect([typeEl.value, createBtn.disabled]).toEqual(["refund", true]);
   await user.click(retryBtn);
   await waitEnabled();
-  expect([typeEl.value, catEl.value]).toEqual(["refund", categories[0].id]);
+  expect([typeEl.value, catEl.textContent]).toEqual(["refund", "Groceries"]);
 
   focus();
   await expectExpired();
   focus();
   await waitEnabled();
   await waitFor(() =>
-    expect([typeEl.value, catEl.value, opts()]).toEqual([
-      "refund",
-      categories[0].id,
-      ["Select a category", "Groceries"],
-    ]),
+    expect([typeEl.value, catEl.textContent]).toEqual(["refund", "Groceries"]),
   );
 
   await user.selectOptions(typeEl, "income");
-  expect([catEl.value, opts()]).toEqual(["", ["Select a category", "Salary"]]);
+  expect(catEl.textContent).toBe("Select a category");
+  expect(await listSheetCategories(user)).toEqual(["Salary"]);
   expect(screen.getByLabelText("Source")).toBeTruthy();
   await user.selectOptions(typeEl, "investment_contribution");
-  expect(opts()).toEqual(["Select a category", "Index Fund"]);
+  expect(await listSheetCategories(user)).toEqual(["Index Fund"]);
   expect(screen.getByLabelText("Investment provider")).toBeTruthy();
-  await user.selectOptions(catEl, categories[2].id);
+  await pickCategory(user, "Index Fund");
   await user.selectOptions(typeEl, "investment_withdrawal");
-  expect(catEl.value).toBe(categories[2].id);
+  expect(catEl.textContent).toBe("Index Fund");
   await user.selectOptions(typeEl, "expense");
-  expect(catEl.value).toBe("");
+  expect(catEl.textContent).toBe("Select a category");
 
   await setName(" \u0085 ");
   await user.click(createBtn);
@@ -299,10 +340,11 @@ it("entry: five-type compatibility, draft preservation and gated category creati
     csrf: "csrf-8",
     body: { name: "Coffee", group: "expense" },
   });
-  await waitFor(() => expect(opts()).toContain("Coffee"));
-  expect(catEl.value).toBe("");
-  await user.selectOptions(catEl, "44444444-4444-4444-8444-444444444444");
-  expect(catEl.value).toBe("44444444-4444-4444-8444-444444444444");
+  await waitFor(() => expect(qc.getQueryData(["categories"])).toHaveLength(4));
+  expect(catEl.textContent).toBe("Select a category");
+  expect(await listSheetCategories(user)).toContain("Coffee");
+  await pickCategory(user, "Coffee");
+  expect(catEl.textContent).toBe("Coffee");
 });
 
 it.each([
@@ -348,6 +390,7 @@ it("entry: exact parsing, bounds, validation focus, locking, delayed confirmatio
     const p = new URL(req.url).pathname;
     if (p === "/api/v1/session") return j({ csrf_token: "csrf-1" });
     if (p === "/api/v1/categories") return j({ categories: cats });
+    if (p === "/api/v1/entry-suggestions") return j(emptySuggestions);
     const n = posts.push({
       key: req.headers.get("idempotency-key"),
       body: await req.json(),
@@ -364,11 +407,11 @@ it("entry: exact parsing, bounds, validation focus, locking, delayed confirmatio
   const typeEl = lbl<HTMLSelectElement>("Transaction type");
   const dateEl = lbl<HTMLInputElement>("Transaction date");
   const cp = lbl<HTMLInputElement>("Merchant");
-  const cat = lbl<HTMLSelectElement>("Category");
+  const cat = lbl<HTMLButtonElement>("Category");
   const save = btn("Save transaction") as HTMLButtonElement;
   expect(dateEl.value).toBe(localToday());
   expect(amt.inputMode).toBe("decimal");
-  await waitFor(() => expect(cat.options).toHaveLength(2));
+  await waitFor(() => expect(save.disabled).toBe(false));
 
   await user.type(amt, "12.345");
   await user.tab();
@@ -384,7 +427,7 @@ it("entry: exact parsing, bounds, validation focus, locking, delayed confirmatio
 
   set(amt, "1234,56");
   set(cp, "  Cafe\u0301   Shop  ");
-  await user.selectOptions(cat, cid);
+  await pickCategory(user, "Groceries");
   await user.click(btn("Add notes"));
   set(lbl("Notes"), "🍕".repeat(4001));
   await user.click(btn("Hide notes"));
@@ -430,15 +473,15 @@ it("entry: exact parsing, bounds, validation focus, locking, delayed confirmatio
   set(amt, "100");
   set(dateEl, "15/06/2027");
   set(cp, "Broker");
-  await user.selectOptions(cat, invId);
+  await pickCategory(user, "Investments");
   await user.click(save);
   expect((await screen.findByRole("status")).textContent).toBe(
     "Saved €100.00 from Broker in Investments.",
   );
-  expect([typeEl.value, dateEl.value, cat.value]).toEqual([
+  expect([typeEl.value, dateEl.value, cat.textContent]).toEqual([
     "expense",
     localToday(),
-    "",
+    "Select a category",
   ]);
   expect(lbl("Merchant")).toBe(cp);
   expect(posts.at(-1)?.body).toEqual({
@@ -453,16 +496,157 @@ it("entry: exact parsing, bounds, validation focus, locking, delayed confirmatio
   const prevCount = posts.length;
   set(amt, "1234.56");
   set(cp, "Café Shop");
-  await user.selectOptions(cat, cid);
+  await pickCategory(user, "Groceries");
   await user.click(save);
   await waitFor(() => expect(posts).toHaveLength(prevCount + 1));
   const repeatKey = posts.at(-1)?.key;
   failNext = true;
   set(amt, "5");
   set(cp, "Corner Market");
-  await user.selectOptions(cat, cid);
+  await pickCategory(user, "Groceries");
   await user.click(save);
   await screen.findByRole("alert");
   expect(repeatKey).not.toBe(posts[1].key);
   expect([save.disabled, amt.disabled]).toEqual([true, true]);
+});
+
+it("entry: recent counterparties, autocomplete, category sheet and stable ID transitions", async () => {
+  const user = userEvent.setup();
+  const c = (id: string, name: string, group = "expense") => ({
+    id,
+    name,
+    group,
+  });
+  const catAlpha = c("11111111-1111-4111-8111-111111111111", "Alpha");
+  const catCafe = c("22222222-2222-4222-8222-222222222222", "Café");
+  const catGroceries = c("33333333-3333-4333-8333-333333333333", "Groceries");
+  const catTravel = c("44444444-4444-4444-8444-444444444444", "Travel");
+  const cp1 = {
+    id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    name: "Corner Market",
+  };
+  const cp2 = {
+    id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+    name: "Corner Bakery",
+  };
+  const cp3 = {
+    id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+    name: "Northwind GmbH",
+  };
+  const posts: Array<Record<string, unknown>> = [];
+  let sugFetches = 0;
+  let missingErrorsLeft = 2;
+  const j = (b: unknown, s = 200) => Response.json(b, { status: s });
+
+  vi.stubGlobal("fetch", async (req: Request) => {
+    const p = new URL(req.url).pathname;
+    if (p === "/api/v1/session") return j({ csrf_token: "csrf-1" });
+    if (p === "/api/v1/categories")
+      return j({ categories: [catAlpha, catCafe, catGroceries, catTravel] });
+    if (p === "/api/v1/entry-suggestions") {
+      sugFetches += 1;
+      return j({
+        recent_counterparty_ids: [cp1.id, cp3.id],
+        counterparties: [cp2, cp1, cp3],
+        recent_category_ids: {
+          income: [],
+          expense: [catTravel.id, catGroceries.id],
+          investment: [],
+        },
+      });
+    }
+    const body = (await req.json()) as Record<string, unknown>;
+    posts.push(body);
+    if (missingErrorsLeft > 0) {
+      missingErrorsLeft -= 1;
+      return j(
+        {
+          code: "validation_failed",
+          errors: [{ field: "counterparty_id", code: "invalid_counterparty" }],
+        },
+        422,
+      );
+    }
+    return j({ id: `${posts.length}2222222-2222-4222-8222-222222222222` }, 201);
+  });
+
+  renderApp("/entry");
+  const recentBtn = await screen.findByRole("button", {
+    name: "Corner Market",
+  });
+  expect(screen.getByRole("button", { name: "Northwind GmbH" })).toBeTruthy();
+
+  const amt = screen.getByLabelText<HTMLInputElement>("Amount (EUR)");
+  const cpInput = screen.getByLabelText<HTMLInputElement>("Merchant");
+  const catTrigger = screen.getByLabelText<HTMLButtonElement>("Category");
+  const save = screen.getByRole("button", { name: "Save transaction" });
+
+  await user.click(catTrigger);
+  const sheet = await screen.findByRole("dialog", { name: "Select category" });
+  const searchInput =
+    within(sheet).getByLabelText<HTMLInputElement>("Search categories");
+  expect(sheetNames(sheet)).toEqual(["Travel", "Groceries", "Alpha", "Café"]);
+
+  await user.type(searchInput, "cafe\u0301");
+  expect(sheetNames(sheet)).toEqual(["Café"]);
+  await user.clear(searchInput);
+  await user.type(searchInput, "zzzz");
+  expect(within(sheet).getByText("No matching categories.")).toBeTruthy();
+  await user.click(
+    within(sheet).getByRole("button", { name: "Close category picker" }),
+  );
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("dialog", { name: "Select category" }),
+    ).toBeNull(),
+  );
+  expect(catTrigger.textContent).toBe("Select a category");
+
+  await user.type(amt, "10");
+  await user.click(recentBtn);
+  expect(cpInput.value).toBe("Corner Market");
+  expect(recentBtn.getAttribute("aria-pressed")).toBe("true");
+  await pickCategory(user, "Groceries");
+  await user.click(save);
+
+  await screen.findByText(/counterparty is unavailable/i);
+  await waitFor(() => expect(document.activeElement).toBe(cpInput));
+  await waitFor(() => expect(sugFetches).toBeGreaterThanOrEqual(2));
+  expect(posts[0]).toMatchObject({ counterparty_id: cp1.id });
+  expect("counterparty_name" in posts[0]).toBe(false);
+
+  await user.click(save);
+  await waitFor(() => expect(posts).toHaveLength(2));
+  expect(posts[1]).toMatchObject({ counterparty_id: cp1.id });
+  expect("counterparty_name" in posts[1]).toBe(false);
+
+  await user.clear(cpInput);
+  await user.type(cpInput, "corner");
+  const listbox = await screen.findByRole("listbox");
+  const options = within(listbox).getAllByRole("option");
+  expect(options.map((o) => o.textContent)).toEqual([
+    "Corner Market",
+    "Corner Bakery",
+  ]);
+  await user.click(options[1]);
+  expect(cpInput.value).toBe("Corner Bakery");
+  const beforeSaveFetches = sugFetches;
+  await user.click(save);
+  expect((await screen.findByRole("status")).textContent).toBe(
+    "Saved €10.00 at Corner Bakery in Groceries.",
+  );
+  expect(posts[2]).toMatchObject({ counterparty_id: cp2.id });
+  expect("counterparty_name" in posts[2]).toBe(false);
+  await waitFor(() => expect(sugFetches).toBeGreaterThan(beforeSaveFetches));
+
+  await user.type(amt, "7.50");
+  await user.click(screen.getByRole("button", { name: "Northwind GmbH" }));
+  await user.type(cpInput, " EU");
+  await pickCategory(user, "Travel");
+  await user.click(save);
+  expect((await screen.findByRole("status")).textContent).toBe(
+    "Saved €7.50 at Northwind GmbH EU in Travel.",
+  );
+  expect(posts[3]).toMatchObject({ counterparty_name: "Northwind GmbH EU" });
+  expect("counterparty_id" in posts[3]).toBe(false);
 });
