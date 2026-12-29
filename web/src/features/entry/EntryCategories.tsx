@@ -11,6 +11,15 @@ import EntryForm, {
   validateName,
   type DraftState,
 } from "./EntryForm.tsx";
+import {
+  archivedMsg,
+  deletedMsg,
+  fetchRef,
+  invalidateReferenceViews,
+  onAuth,
+  sendRef,
+  type ManagedRef,
+} from "../references/ReferencesView.tsx";
 
 type CategoryGroup = components["schemas"]["CategoryGroup"];
 type TransactionType = components["schemas"]["TransactionType"];
@@ -82,6 +91,7 @@ export default function EntryCategories(p: Props) {
   const [status, setStatus] = useState("");
   const [alert, setAlert] = useState("");
   const [uncertain, setUncertain] = useState(false);
+  const [archivedMatch, setArchivedMatch] = useState<ManagedRef | null>(null);
   const nameRef = useRef<HTMLInputElement>(null);
 
   const form = useForm<{ name: string; group: CategoryGroup }>({
@@ -143,6 +153,56 @@ export default function EntryCategories(p: Props) {
     void categories.refetch();
   };
 
+  type CatDraft = { name: string; group: CategoryGroup };
+  const sameForm = (d: CatDraft) =>
+    form.getValues().name === d.name && form.getValues().group === d.group;
+  const deny = () => setAlert(ACCESS_DENIED_MSG);
+  const syncArchived = async (id: string, d: CatDraft, cfl: boolean) => {
+    const { st, item } = await fetchRef("categories", id);
+    if (onAuth(st, p, deny)) return;
+    if (st !== 200) {
+      if (cfl) setAlert("Could not refresh category. Try again.");
+      else if (sameForm(d)) {
+        form.setFieldError("name", archivedMsg(undefined, d.group));
+        nameRef.current?.focus();
+      }
+      return;
+    }
+    if (!item?.archived_at) {
+      setArchivedMatch(null);
+      setAlert(
+        item ? `"${item.name}" is already active.` : deletedMsg("categories"),
+      );
+      return;
+    }
+    if (!sameForm(d)) return;
+    setArchivedMatch(item);
+    form.setFieldError("name", archivedMsg(item, d.group, cfl));
+    nameRef.current?.focus();
+  };
+  const restore = useMutation({
+    mutationFn: ({ item }: { item: ManagedRef; draft: CatDraft }) =>
+      sendRef(p.csrf, "categories", item, { archived: false }),
+    onSuccess: async ({ st }, { item, draft }) => {
+      if (st === 200) {
+        setArchivedMatch(null);
+        if (sameForm(draft)) {
+          form.setFieldValue("name", "");
+          form.clearErrors();
+        }
+        clearMsg();
+        setStatus("Category restored.");
+      } else if (onAuth(st, p, deny)) return;
+      else if (st === 404) {
+        setArchivedMatch(null);
+        setAlert(deletedMsg("categories"));
+      } else if (st === 412) await syncArchived(item.id, draft, true);
+      else return markUncertain();
+      await invalidateReferenceViews(qc);
+    },
+    onError: markUncertain,
+  });
+
   const create = useMutation({
     mutationFn: (body: { name: string; group: CategoryGroup }) =>
       api.POST("/categories", {
@@ -150,9 +210,7 @@ export default function EntryCategories(p: Props) {
         body,
       }),
     onSuccess: async (r, submitted) => {
-      const cur = form.getValues();
-      const sameDraft =
-        cur.name === submitted.name && cur.group === submitted.group;
+      const sameDraft = sameForm(submitted);
       const code = r.response.status;
       if (code === 201 && r.data) {
         if (sameDraft) {
@@ -160,14 +218,21 @@ export default function EntryCategories(p: Props) {
           form.clearErrors();
         }
         setUncertain(false);
+        setArchivedMatch(null);
         setAlert("");
         setStatus("Category created.");
-        await qc.invalidateQueries({ queryKey: ["categories"] });
+        await invalidateReferenceViews(qc);
         return;
       }
       if (code >= 500) return markUncertain();
       clearMsg();
       setUncertain(false);
+      if (
+        code === 409 &&
+        r.error?.code === "category_archived" &&
+        r.error.category_id
+      )
+        return syncArchived(r.error.category_id, submitted, false);
       const err = nameErr(r.error);
       if (code === 401) p.onSessionExpired();
       else if (code === 403) {
@@ -211,7 +276,7 @@ export default function EntryCategories(p: Props) {
     : [];
   const categoriesReady =
     categories.isSuccess && categories.fetchStatus === "idle";
-  const canCreate = p.csrf !== null && categoriesReady;
+  const canCreate = p.csrf !== null && categoriesReady && !restore.isPending;
   const needsRefresh = uncertain && !categoriesReady;
   const emptyDesc =
     valid && categories.isSuccess && eligible.length === 0
@@ -341,13 +406,34 @@ export default function EntryCategories(p: Props) {
               ref={nameRef}
               label="Category name"
               {...form.getInputProps("name")}
+              onChange={(e) => {
+                setArchivedMatch(null);
+                form.setFieldValue("name", e.currentTarget.value);
+              }}
             />
+            {archivedMatch && (
+              <Button
+                type="button"
+                variant="default"
+                disabled={!canCreate || create.isPending}
+                loading={restore.isPending}
+                onClick={() =>
+                  restore.mutate({
+                    item: archivedMatch,
+                    draft: form.getValues(),
+                  })
+                }
+              >
+                Restore category
+              </Button>
+            )}
             <NativeSelect
               label="Category group"
               description="Group cannot be changed after creation."
               data={GROUP_OPTIONS}
               {...form.getInputProps("group")}
               onChange={(e) => {
+                setArchivedMatch(null);
                 form.setFieldValue(
                   "group",
                   e.currentTarget.value as CategoryGroup,

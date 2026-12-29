@@ -86,13 +86,18 @@ func setCookie(w http.ResponseWriter, name, value string, maxAge int) {
 	http.SetCookie(w, &http.Cookie{Name: name, Value: value, Path: "/", MaxAge: maxAge, Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode})
 }
 
+func allowedReturnTo(path string) string {
+	if path == "/entry" || path == "/transactions" || path == "/references" {
+		return path
+	}
+	return "/"
+}
+
 func (a *Authenticator) HandleAuth(w http.ResponseWriter, r *http.Request) {
 	login := r.URL.Path == "/auth/login"
-	returnTo := "/"
-	if !login {
-		returnTo = "/entry"
-	} else if rto := r.URL.Query().Get("return_to"); rto == "/entry" || rto == "/transactions" {
-		returnTo = rto
+	returnTo := "/entry"
+	if login {
+		returnTo = allowedReturnTo(r.URL.Query().Get("return_to"))
 	}
 	var location string
 	reason := "signin_failed"
@@ -123,7 +128,7 @@ func (a *Authenticator) HandleAuth(w http.ResponseWriter, r *http.Request) {
 			reason = "signin_attempt_invalid"
 			return
 		}
-		returnTo, code = attempt.ReturnTo, query.Get("code")
+		returnTo, code = allowedReturnTo(attempt.ReturnTo), query.Get("code")
 		if len(query["code"]) != 1 || code == "" || query.Has("error") || now.UnixMilli() >= attempt.ExpiresAt {
 			reason = "signin_attempt_invalid"
 			return

@@ -86,3 +86,30 @@ ORDER BY
   CASE WHEN sqlc.arg(sort_by) = 'transaction_date' AND sqlc.arg(sort_dir) = 'asc'  THEN t.created_at END ASC,
   t.transaction_date DESC, t.created_at DESC, t.id ASC
 LIMIT sqlc.arg(page_limit) OFFSET sqlc.arg(page_offset);
+
+-- name: ListManagedReferences :many
+SELECT 'categories' AS kind, c.id, c.category_group, c.name, c.normalized_name, c.revision, c.archived_at,
+       CAST(EXISTS (SELECT 1 FROM transactions t WHERE t.category_id = c.id) AS INTEGER) AS in_use
+FROM categories c
+WHERE (CAST(?1 AS TEXT) = '' OR c.id = ?1)
+UNION ALL
+SELECT 'counterparties' AS kind, c.id, '' AS category_group, c.name, c.normalized_name, c.revision, NULL AS archived_at,
+       CAST(EXISTS (SELECT 1 FROM transactions t WHERE t.counterparty_id = c.id) AS INTEGER) AS in_use
+FROM counterparties c
+WHERE (CAST(?1 AS TEXT) = '' OR c.id = ?1)
+ORDER BY 1 ASC, 3 ASC, 5 ASC, 2 ASC;
+
+-- name: GetCategoryByGroupAndNormalizedName :one
+SELECT id, archived_at FROM categories WHERE category_group = ? AND normalized_name = ?;
+
+-- name: UpdateCategory :exec
+UPDATE categories SET name = ?, normalized_name = ?, archived_at = ?, revision = revision + 1 WHERE id = ?;
+
+-- name: DeleteCategory :exec
+DELETE FROM categories WHERE id = ?;
+
+-- name: UpdateCounterparty :exec
+UPDATE counterparties SET name = ?, normalized_name = ?, revision = revision + 1 WHERE id = ?;
+
+-- name: DeleteCounterparty :exec
+DELETE FROM counterparties WHERE id = ?;

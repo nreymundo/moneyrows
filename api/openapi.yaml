@@ -100,6 +100,44 @@ paths:
         "200": {description: Browser entry recency and counterparty choices., content: {application/json: {schema: {$ref: "#/components/schemas/EntrySuggestions"}}}}
         "401": {$ref: "#/components/responses/ProblemResponse"}
         default: {$ref: "#/components/responses/ProblemResponse"}
+  /references:
+    get:
+      operationId: listReferences
+      summary: List categories and counterparties with lifecycle metadata
+      description: "Browser-only. Lists active and archived categories in group/normalized-name order and counterparties in normalized-name order with ETags and in-use status."
+      security: [{cookieAuth: []}]
+      responses:
+        "200": {description: Managed reference directories., content: {application/json: {schema: {$ref: "#/components/schemas/ReferenceDirectories"}}}}
+        "401": {$ref: "#/components/responses/ProblemResponse"}
+        default: {$ref: "#/components/responses/ProblemResponse"}
+  /references/{kind}/{id}:
+    patch:
+      operationId: updateReference
+      summary: Rename a category or counterparty, or archive/restore a category
+      description: "Browser-only. Requires If-Match (428 missing, 412 stale, 404 deleted, 409 category_exists/category_archived/counterparty_exists, 422 validation, 400 invalid/group/counterparty archived, 413/415). Category group is immutable; only categories can be archived; unchanged saves retain revision."
+      security: [{cookieAuth: [], csrfHeader: []}]
+      parameters:
+        - {name: kind, in: path, required: true, schema: {$ref: "#/components/schemas/ReferenceKind"}}
+        - {name: id, in: path, required: true, schema: {$ref: "#/components/schemas/UUIDv4"}}
+        - {name: If-Match, in: header, required: true, schema: {type: string, minLength: 1}}
+      requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/UpdateReferenceRequest"}}}}
+      responses:
+        "200": {description: Updated reference., headers: {ETag: {schema: {type: string}}}, content: {application/json: {schema: {$ref: "#/components/schemas/ManagedReference"}}}}
+        "400": {$ref: "#/components/responses/ProblemResponse"}
+        default: {$ref: "#/components/responses/ProblemResponse"}
+    delete:
+      operationId: deleteReference
+      summary: Permanently delete an unused category or counterparty
+      description: "Browser-only. Requires If-Match (428 missing, 412 stale, 404 deleted, 409 category_in_use or counterparty_in_use when referenced by active or trashed transactions)."
+      security: [{cookieAuth: [], csrfHeader: []}]
+      parameters:
+        - {name: kind, in: path, required: true, schema: {$ref: "#/components/schemas/ReferenceKind"}}
+        - {name: id, in: path, required: true, schema: {$ref: "#/components/schemas/UUIDv4"}}
+        - {name: If-Match, in: header, required: true, schema: {type: string, minLength: 1}}
+      responses:
+        "204": {description: Reference deleted.}
+        "400": {$ref: "#/components/responses/ProblemResponse"}
+        default: {$ref: "#/components/responses/ProblemResponse"}
 components:
   responses:
     ProblemResponse:
@@ -208,9 +246,17 @@ components:
         page: {type: integer, minimum: 1}
         page_size: {type: integer, minimum: 1, maximum: 100}
         total_count: {type: integer, minimum: 0}
+    ReferenceKind: {type: string, enum: [categories, counterparties]}
+    ManagedReference:
+      type: object
+      additionalProperties: false
+      required: [id, name, etag, in_use]
+      properties: {id: {$ref: "#/components/schemas/UUIDv4"}, name: {type: string, minLength: 1, maxLength: 200}, group: {$ref: "#/components/schemas/CategoryGroup"}, archived_at: {type: string, format: date-time}, etag: {type: string, minLength: 1}, in_use: {type: boolean}}
+    ReferenceDirectories: {type: object, additionalProperties: false, required: [categories, counterparties], properties: {categories: {type: array, items: {$ref: "#/components/schemas/ManagedReference"}}, counterparties: {type: array, items: {$ref: "#/components/schemas/ManagedReference"}}}}
+    UpdateReferenceRequest: {type: object, additionalProperties: false, properties: {name: {type: string, minLength: 1}, archived: {type: boolean}}}
     FieldError:
       type: object
-      description: "Field error codes: name (required, too_long, invalid_name, category_exists), group (required, invalid_group), type (required, invalid_type), amount_cents (required, out_of_range), currency (required, invalid_currency), transaction_date (required, invalid_date, out_of_range), category_id (required, invalid_category), counterparty_id (required, invalid_counterparty), counterparty_name (required, too_long, invalid_name), notes (too_long, invalid_notes), date_from (invalid_date, out_of_range), date_to (invalid_date, out_of_range, invalid_range), sort_by (invalid_sort_by), sort_dir (invalid_sort_dir), page (out_of_range), page_size (out_of_range)."
+      description: "Field error codes: name (required, too_long, invalid_name, category_exists, category_archived, counterparty_exists), group (required, invalid_group), type (required, invalid_type), amount_cents (required, out_of_range), currency (required, invalid_currency), transaction_date (required, invalid_date, out_of_range), category_id (required, invalid_category), counterparty_id (required, invalid_counterparty), counterparty_name (required, too_long, invalid_name), notes (too_long, invalid_notes), date_from (invalid_date, out_of_range), date_to (invalid_date, out_of_range, invalid_range), sort_by (invalid_sort_by), sort_dir (invalid_sort_dir), page (out_of_range), page_size (out_of_range)."
       additionalProperties: false
       required: [field, code]
       properties:
@@ -218,7 +264,7 @@ components:
         code: {type: string}
     Problem:
       type: object
-      description: "RFC 9457 problem details. Status/code: 400 invalid_request, 401 unauthorized, 403 forbidden, 409 category_exists or idempotency_conflict, 413 payload_too_large, 415 unsupported_media_type, 422 validation_failed, 503 service_unavailable."
+      description: "RFC 9457 problem details. Status/code: 400 invalid_request, 401 unauthorized, 403 forbidden, 404 not_found, 409 category_exists, category_archived, category_in_use, counterparty_exists, counterparty_in_use, or idempotency_conflict, 412 precondition_failed, 413 payload_too_large, 415 unsupported_media_type, 422 validation_failed, 428 precondition_required, 503 service_unavailable."
       additionalProperties: false
       required: [type, title, status, code]
       properties:
@@ -226,4 +272,5 @@ components:
         title: {type: string}
         status: {type: integer}
         code: {type: string, description: Stable machine-readable error code.}
+        category_id: {$ref: "#/components/schemas/UUIDv4"}
         errors: {type: array, items: {$ref: "#/components/schemas/FieldError"}}
