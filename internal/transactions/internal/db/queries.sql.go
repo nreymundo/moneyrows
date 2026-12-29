@@ -109,6 +109,19 @@ func (q *Queries) GetCategoryForEntry(ctx context.Context, id string) (GetCatego
 	return i, err
 }
 
+const getCounterpartyByID = `-- name: GetCounterpartyByID :one
+SELECT id
+FROM counterparties
+WHERE id = ?
+`
+
+func (q *Queries) GetCounterpartyByID(ctx context.Context, id string) (string, error) {
+	row := q.db.QueryRowContext(ctx, getCounterpartyByID, id)
+	var id_2 string
+	err := row.Scan(&id_2)
+	return id_2, err
+}
+
 const getCounterpartyByNormalizedName = `-- name: GetCounterpartyByNormalizedName :one
 SELECT id
 FROM counterparties
@@ -167,6 +180,108 @@ func (q *Queries) ListActiveCategories(ctx context.Context) ([]ListActiveCategor
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listCounterparties = `-- name: ListCounterparties :many
+SELECT id, name
+FROM counterparties
+ORDER BY normalized_name ASC, id ASC
+`
+
+type ListCounterpartiesRow struct {
+	ID   string
+	Name string
+}
+
+func (q *Queries) ListCounterparties(ctx context.Context) ([]ListCounterpartiesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listCounterparties)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListCounterpartiesRow
+	for rows.Next() {
+		var i ListCounterpartiesRow
+		if err := rows.Scan(&i.ID, &i.Name); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRecentCategoriesByGroup = `-- name: ListRecentCategoriesByGroup :many
+SELECT c.id
+FROM categories c
+JOIN transactions t ON t.category_id = c.id
+WHERE c.archived_at IS NULL
+  AND c.category_group = ?
+  AND t.deleted_at IS NULL
+GROUP BY c.id, c.normalized_name
+ORDER BY MAX(t.created_at) DESC, c.normalized_name ASC, c.id ASC
+LIMIT 5
+`
+
+func (q *Queries) ListRecentCategoriesByGroup(ctx context.Context, categoryGroup string) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listRecentCategoriesByGroup, categoryGroup)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRecentCounterparties = `-- name: ListRecentCounterparties :many
+SELECT c.id
+FROM counterparties c
+JOIN transactions t ON t.counterparty_id = c.id
+WHERE t.deleted_at IS NULL
+GROUP BY c.id, c.normalized_name
+ORDER BY MAX(t.created_at) DESC, c.normalized_name ASC, c.id ASC
+LIMIT 5
+`
+
+func (q *Queries) ListRecentCounterparties(ctx context.Context) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listRecentCounterparties)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
