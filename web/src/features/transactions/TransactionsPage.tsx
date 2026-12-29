@@ -3,6 +3,7 @@ import { useForm } from "@mantine/form";
 import { useQuery } from "@tanstack/react-query";
 import {
   Fragment,
+  useEffect,
   useRef,
   useState,
   type FormEvent,
@@ -11,7 +12,12 @@ import {
 import { api } from "../../api/client.ts";
 import type { components } from "../../api/generated/types.ts";
 import { TYPES } from "../entry/EntryCategories.tsx";
-import { formatEurCents, localToday, parseDate } from "../entry/EntryForm.tsx";
+import {
+  formatEurCents,
+  localToday,
+  parseDate,
+  validateDate,
+} from "../entry/EntryForm.tsx";
 
 type S = components["schemas"];
 type SortBy = S["TransactionSortBy"];
@@ -26,7 +32,7 @@ const COLS: Array<readonly [SortBy, string, SortDir]> = [
   ["amount_cents", "Amount", "desc"],
 ];
 
-class NonRetryableError extends Error {}
+const optDate = (v: string) => (v.trim() ? validateDate(v) : null);
 
 const formatCalendarDate = (iso: string): string => {
   const [y, m, d] = iso.split("-");
@@ -70,9 +76,6 @@ function TxDetails({ tx }: { tx: S["Transaction"] }) {
   );
 }
 
-const optDate = (v: string) =>
-  v.trim() && !parseDate(v) ? "Enter DD/MM/YYYY (1900–2100)." : null;
-
 export default function TransactionsPage(p: {
   isPhone: boolean;
   onSessionExpired: () => void;
@@ -86,6 +89,11 @@ export default function TransactionsPage(p: {
   const [openMap, setOpenMap] = useState<Record<string, boolean>>({});
   const fromRef = useRef<HTMLInputElement>(null);
   const toRef = useRef<HTMLInputElement>(null);
+  const statusRef = useRef<HTMLParagraphElement>(null);
+  const sortBtnsRef = useRef<Partial<Record<SortBy, HTMLButtonElement | null>>>(
+    {},
+  );
+  const focusAfterRef = useRef<SortBy | "status" | null>(null);
 
   const form = useForm({
     mode: "controlled",
@@ -116,19 +124,26 @@ export default function TransactionsPage(p: {
 
   const txQuery = useQuery({
     queryKey: ["transactions", query],
-    retry: (n, err) => !(err instanceof NonRetryableError) && n < 2,
+    retry: false,
     queryFn: async () => {
       const r = await api.GET("/transactions", { params: { query } });
       if (r.response.status === 200 && r.data) return r.data;
       if (r.response.status === 401) {
         p.onSessionExpired();
-        throw new NonRetryableError("Session expired.");
+        throw new Error("Session expired.");
       }
-      if (r.response.status === 400 || r.response.status === 422)
-        throw new NonRetryableError("Invalid filter parameters.");
       throw new Error("Could not load transactions.");
     },
   });
+
+  useEffect(() => {
+    const target = focusAfterRef.current;
+    if (!target || txQuery.isFetching) return;
+    focusAfterRef.current = null;
+    if (txQuery.isError) return;
+    if (target === "status") statusRef.current?.focus();
+    else sortBtnsRef.current[target]?.focus();
+  }, [txQuery.isFetching, txQuery.isError, txQuery.data, page, sort]);
 
   const applyRange = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -149,12 +164,17 @@ export default function TransactionsPage(p: {
     setPage(1);
   };
   const toggleSort = (by: SortBy, def: SortDir) => {
+    focusAfterRef.current = by;
     setSort((s) =>
       s.by === by
         ? { by, dir: s.dir === "asc" ? "desc" : "asc" }
         : { by, dir: def },
     );
     setPage(1);
+  };
+  const goPage = (next: number) => {
+    focusAfterRef.current = "status";
+    setPage(next);
   };
   const toggleRow = (id: string) => setOpenMap((m) => ({ ...m, [id]: !m[id] }));
 
@@ -202,7 +222,7 @@ export default function TransactionsPage(p: {
         </div>
       )}
       {data && total === 0 && (
-        <p role="status">
+        <p ref={statusRef} tabIndex={-1} role="status">
           {hasFilter
             ? "No transactions in this date range."
             : "No active transactions yet."}
@@ -261,6 +281,9 @@ export default function TransactionsPage(p: {
                     return (
                       <th key={k} scope="col" aria-sort={aria}>
                         <button
+                          ref={(el) => {
+                            sortBtnsRef.current[k] = el;
+                          }}
                           type="button"
                           className="sort-btn"
                           onClick={() => toggleSort(k, def)}
@@ -323,7 +346,7 @@ export default function TransactionsPage(p: {
             </table>
           )}
           <Group justify="space-between" align="center" wrap="wrap" gap="sm">
-            <p role="status">
+            <p ref={statusRef} tabIndex={-1} role="status">
               {rows.length > 0
                 ? `Showing ${start}–${end} of ${total} (Page ${page} of ${pages})`
                 : `Page ${page} of ${pages} (${total} total)`}
@@ -333,7 +356,7 @@ export default function TransactionsPage(p: {
                 type="button"
                 variant="default"
                 disabled={page <= 1 || txQuery.isFetching}
-                onClick={() => setPage((n) => Math.max(1, n - 1))}
+                onClick={() => goPage(Math.max(1, page - 1))}
               >
                 Previous
               </Button>
@@ -341,7 +364,7 @@ export default function TransactionsPage(p: {
                 type="button"
                 variant="default"
                 disabled={page >= pages || txQuery.isFetching}
-                onClick={() => setPage((n) => n + 1)}
+                onClick={() => goPage(page + 1)}
               >
                 Next
               </Button>

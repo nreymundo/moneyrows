@@ -79,7 +79,7 @@ nav a[aria-current="page"] {
   border-collapse: collapse;
 }
 .tx-table th,
-.tx-table td:first-child {
+.tx-table td:first-child:not(.tx-detail) {
   white-space: nowrap;
 }
 .tx-table th,
@@ -147,4 +147,5 @@ nav a[aria-current="page"] {
 }
 .tx-meta dd {
   margin: 0;
+  min-width: 0;
 }

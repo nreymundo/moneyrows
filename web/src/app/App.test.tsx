@@ -998,11 +998,13 @@ it("transactions: fixed dates, local instants, archived badge, pagination and in
     await screen.findByRole("cell", { name: "Northwind GmbH" }),
   ).toBeTruthy();
   expect(screen.queryByRole("cell", { name: "Corner Market" })).toBeNull();
+  expect(document.activeElement).toBe(screen.getByRole("status"));
   await user.click(roleBtn("Previous"));
   expect(
     await screen.findByRole("cell", { name: "Corner Market" }),
   ).toBeTruthy();
   expect(screen.queryByRole("cell", { name: "Northwind GmbH" })).toBeNull();
+  expect(document.activeElement).toBe(screen.getByRole("status"));
 
   const fromEl = screen.getByLabelText<HTMLInputElement>("From date");
   const toEl = screen.getByLabelText<HTMLInputElement>("To date");

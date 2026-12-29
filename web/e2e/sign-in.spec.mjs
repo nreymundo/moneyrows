@@ -289,7 +289,7 @@ test("browse transactions: inclusive range, clear, empty, responsive sort/expand
   const cat = `History ${project.name}`;
   const oldCp = `Old Bakery ${project.name}`;
   const newCp = `Alpha Market ${project.name}`;
-  const note = `Historic note ${project.name}`;
+  const note = `Historic note ${project.name} ${"n".repeat(80)}`;
   const applyRange = async (from, to) => {
     await field(page, "From date").fill(from);
     await field(page, "To date").fill(to);
@@ -354,11 +354,13 @@ test("browse transactions: inclusive range, clear, empty, responsive sort/expand
   await expect(
     tbl.getByRole("columnheader", { name: /amount/i }),
   ).toHaveAttribute("aria-sort", "descending");
+  await expect(tbl.getByRole("button", { name: /amount/i })).toBeFocused();
   await expect(tbl.locator("tbody tr").first()).toContainText(oldCp);
   await tbl.getByRole("button", { name: /amount/i }).click();
   await expect(
     tbl.getByRole("columnheader", { name: /amount/i }),
   ).toHaveAttribute("aria-sort", "ascending");
+  await expect(tbl.getByRole("button", { name: /amount/i })).toBeFocused();
   await expect(tbl.locator("tbody tr").first()).toContainText(newCp);
 
   if (orig) await page.setViewportSize(orig);
