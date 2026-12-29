@@ -16,7 +16,7 @@ type CategoryGroup = components["schemas"]["CategoryGroup"];
 type TransactionType = components["schemas"]["TransactionType"];
 type Problem = components["schemas"]["Problem"];
 
-const TYPES = {
+export const TYPES = {
   income: ["Income", "income", "Source", "Source", "from"],
   expense: ["Expense", "expense", "Merchant", "Merchant name", "at"],
   refund: ["Refund", "expense", "Refunded by", "Refunding party", "from"],

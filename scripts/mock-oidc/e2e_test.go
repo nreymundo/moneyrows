@@ -145,6 +145,12 @@ func TestIntegration(t *testing.T) {
 	callback, binding = login("/entry", "")
 	sessionA := finish(callback, binding, "/entry")
 	finish(callback, binding, failure)
+	callback, binding = login("/transactions", "")
+	sessionTx := finish(callback, binding, "/transactions")
+	request(http.MethodPost, "/api/v1/logout", sessionTx, http.Header{"Origin": {canonical}, "X-Csrf-Token": {csrf(sessionTx)}}, http.StatusNoContent)
+	callback, binding = login("/transactions?date_from=2026-01-01", "")
+	sessionTxBad := finish(callback, binding, "/")
+	request(http.MethodPost, "/api/v1/logout", sessionTxBad, http.Header{"Origin": {canonical}, "X-Csrf-Token": {csrf(sessionTxBad)}}, http.StatusNoContent)
 	callback, binding = login("https://external.example", "")
 	sessionB := finish(callback, binding, "/")
 	login("/", "")
@@ -282,6 +288,29 @@ func TestIntegration(t *testing.T) {
 	must(json.NewDecoder(listAfterRec.Body).Decode(&listAfter))
 	require(len(listAfter.Categories) == 2 && listAfter.Categories[0].Name == "Alpha" && listAfter.Categories[1].Name == "Café", "categories order changed: %+v", listAfter.Categories)
 
+	request(http.MethodGet, "/api/v1/transactions", nil, nil, http.StatusUnauthorized)
+	request(http.MethodGet, "/api/v1/transactions", nil, http.Header{"Authorization": {"Bearer token"}}, http.StatusUnauthorized)
+	request(http.MethodGet, "/api/v1/transactions", sessionB, http.Header{"Authorization": {"Bearer token"}}, http.StatusUnauthorized)
+	request(http.MethodGet, "/api/v1/transactions", sessionB, http.Header{"X-Moneyrows-Activity": {"2"}}, http.StatusBadRequest)
+	for _, badQuery := range []string{"?unknown=1", "?page=1&page=2", "?page=abc", "?page_size=1.5"} {
+		request(http.MethodGet, "/api/v1/transactions"+badQuery, sessionB, nil, http.StatusBadRequest)
+	}
+	for _, invQuery := range []string{"?page=0", "?sort_by=secret-col"} {
+		invRec := request(http.MethodGet, "/api/v1/transactions"+invQuery, sessionB, nil, http.StatusUnprocessableEntity)
+		require(!strings.Contains(invRec.Body.String(), "secret-col"), "leaked query param: %s", invRec.Body.String())
+	}
+	txListRec := request(http.MethodGet, "/api/v1/transactions?page_size=1&page=1", sessionB, nil, http.StatusOK)
+	txListRaw := txListRec.Body.String()
+	var txPage1 generated.TransactionList
+	must(json.Unmarshal([]byte(txListRaw), &txPage1))
+	require(txPage1.TotalCount == 2 && len(txPage1.Transactions) == 1 && txPage1.Transactions[0].Id == idTx.Id && txPage1.Transactions[0].TransactionDate == "2026-01-16" && txPage1.Transactions[0].Etag == `"1"` && !txPage1.Transactions[0].CategoryArchived && strings.Contains(txListRaw, `Z"`), "tx page 1 = %+v", txPage1)
+	txRangeRec := request(http.MethodGet, "/api/v1/transactions?date_from=2026-01-15&date_to=2026-01-15", sessionB, nil, http.StatusOK)
+	var txRange generated.TransactionList
+	must(json.NewDecoder(txRangeRec.Body).Decode(&txRange))
+	require(txRange.TotalCount == 1 && len(txRange.Transactions) == 1 && txRange.Transactions[0].Id == createdTx["id"].(string), "tx range = %+v", txRange)
+	txEmptyRec := request(http.MethodGet, "/api/v1/transactions?date_from=2020-01-01&date_to=2020-12-31", sessionB, nil, http.StatusOK)
+	require(strings.Contains(txEmptyRec.Body.String(), `"transactions":[]`), "empty tx list = %s", txEmptyRec.Body.String())
+
 	providerDown.Store(false)
 	now = base.Add(15*time.Minute + 7*24*time.Hour)
 	request(http.MethodGet, "/api/v1/session", sessionB, nil, http.StatusUnauthorized)
@@ -301,6 +330,7 @@ func TestIntegration(t *testing.T) {
 	body := metricsRec.Body.String()
 	require(strings.Contains(body, `operation="get_session"`), "sqlite operation metrics missing")
 	require(strings.Contains(body, `operation="list_entry_suggestions"`), "entry suggestions metrics missing")
+	require(strings.Contains(body, `operation="list_transactions"`), "list transactions metrics missing")
 	require(strings.Contains(body, `reason="unauthorized"`), "auth rejection metrics missing")
 	require(strings.Contains(body, "moneyrows_auth_sign_in_failures_total") && !strings.Contains(body, "moneyrows_auth_sign_in_failures_total 0"), "sign-in failure counter not incremented")
 	for _, secret := range []string{sessionB.Value, sessionC.Value, csrfA, syntheticSubject, "Café", archivedCat["id"], txKey, txSentinel, "Corner Market", cpID, createdTx["id"].(string)} {

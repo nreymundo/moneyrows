@@ -119,7 +119,7 @@ export const parseAmount = (raw: string): number | string => {
   return c >= 1 && c <= 999_999_999 ? c : "Must be €0.01–€9,999,999.99.";
 };
 
-const formatEurCents = (c: number): string =>
+export const formatEurCents = (c: number): string =>
   `€${String(Math.trunc(c / 100)).replace(/\B(?=(\d{3})+(?!\d))/g, ",")}.${String(c % 100).padStart(2, "0")}`;
 
 export const parseDate = (raw: string): string | null => {
@@ -271,6 +271,7 @@ export default function EntryForm(p: {
       if ((code === 201 || code === 200) && r.data?.id) {
         resetDraft();
         void qc.invalidateQueries({ queryKey: ["entry-suggestions"] });
+        void qc.invalidateQueries({ queryKey: ["transactions"] });
         return setNotice(["ok", v.summary]);
       }
       if (code >= 500 || code === 201 || code === 200) return failUncertain(v);

@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"mime"
 	"net/http"
+	"net/url"
 	"path"
 	"strconv"
 	"strings"
@@ -298,6 +299,72 @@ func (h *Handler) CreateCategory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, generated.ActiveCategory{Id: cat.ID, Name: cat.Name, Group: generated.CategoryGroup(cat.Group)})
+}
+
+func (h *Handler) ListTransactions(w http.ResponseWriter, r *http.Request) {
+	if _, err := h.auth.Session(r); err != nil {
+		writeProblem(w, err)
+		return
+	}
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		writeProblem(w, errInvalidRequest)
+		return
+	}
+	var in transactions.ListTransactionsInput
+	for key, vals := range query {
+		if len(vals) != 1 || vals[0] == "" {
+			writeProblem(w, errInvalidRequest)
+			return
+		}
+		v := vals[0]
+		switch key {
+		case "date_from":
+			in.DateFrom = v
+		case "date_to":
+			in.DateTo = v
+		case "sort_by":
+			in.SortBy = transactions.SortBy(v)
+		case "sort_dir":
+			in.SortDir = transactions.SortDir(v)
+		case "page", "page_size":
+			n, pErr := strconv.Atoi(v)
+			if pErr != nil {
+				writeProblem(w, errInvalidRequest)
+				return
+			}
+			if n == 0 {
+				n = -1
+			}
+			if key == "page" {
+				in.Page = n
+			} else {
+				in.PageSize = n
+			}
+		default:
+			writeProblem(w, errInvalidRequest)
+			return
+		}
+	}
+	res, err := h.transactions.ListTransactions(r.Context(), in)
+	if err != nil {
+		writeProblem(w, err)
+		return
+	}
+	items := make([]generated.Transaction, len(res.Transactions))
+	for i, tx := range res.Transactions {
+		items[i] = generated.Transaction{
+			Id: tx.ID, Type: generated.TransactionType(tx.Type), AmountCents: int(tx.AmountCents),
+			Currency: generated.TransactionCurrency(tx.Currency), TransactionDate: tx.TransactionDate,
+			CounterpartyId: tx.CounterpartyID, CounterpartyName: tx.CounterpartyName,
+			CategoryId: tx.CategoryID, CategoryName: tx.CategoryName, CategoryGroup: generated.CategoryGroup(tx.CategoryGroup),
+			CategoryArchived: tx.CategoryArchived, Notes: tx.Notes, Etag: tx.ETag,
+			CreatedAt: tx.CreatedAt, UpdatedAt: tx.UpdatedAt,
+		}
+	}
+	writeJSON(w, http.StatusOK, generated.TransactionList{
+		Transactions: items, Page: res.Page, PageSize: res.PageSize, TotalCount: int(res.TotalCount),
+	})
 }
 
 func (h *Handler) CreateTransaction(w http.ResponseWriter, r *http.Request) {

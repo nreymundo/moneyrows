@@ -23,6 +23,14 @@ const shot = async (page, project, name) => {
 };
 
 const field = (page, l) => page.getByLabel(l, { exact: true });
+const expectNoHorizontalOverflow = async (page) =>
+  expect(
+    await page.evaluate(
+      () =>
+        document.documentElement.scrollWidth >
+        document.documentElement.clientWidth,
+    ),
+  ).toBe(false);
 const isPost = (path) => (r) =>
   r.url().endsWith(path) && r.request().method() === "POST";
 const isTxPost = isPost("/api/v1/transactions");
@@ -89,14 +97,6 @@ test("record expense, recents, searchable category sheet, rotation and 44px cont
       true,
     );
   };
-  const expectNoHorizontalOverflow = async () => {
-    const overflow = await page.evaluate(
-      () =>
-        document.documentElement.scrollWidth >
-        document.documentElement.clientWidth,
-    );
-    expect(overflow).toBe(false);
-  };
 
   await page.goto("/entry");
   await createCategory(page, cat);
@@ -137,13 +137,13 @@ test("record expense, recents, searchable category sheet, rotation and 44px cont
   ]) {
     await expectFits(loc);
   }
-  await expectNoHorizontalOverflow();
+  await expectNoHorizontalOverflow(page);
 
   await f("Merchant").fill(`Corner Bakery ${project.name}`);
   const cpOption = page.getByRole("option", { name: cp, exact: true });
   await expect(cpOption).toBeVisible();
   await expectFits(cpOption);
-  await expectNoHorizontalOverflow();
+  await expectNoHorizontalOverflow(page);
   await f("Merchant").fill("");
 
   await f("Category").click();
@@ -159,7 +159,7 @@ test("record expense, recents, searchable category sheet, rotation and 44px cont
   const alphaBtn = sheet.getByRole("button", { name: alphaCat, exact: true });
   await expectFits(catBtn);
   await expectFits(alphaBtn);
-  await expectNoHorizontalOverflow();
+  await expectNoHorizontalOverflow(page);
   const sheetButtons = await sheet
     .locator("button:not([aria-label='Close category picker'])")
     .allTextContents();
@@ -193,7 +193,7 @@ test("record expense, recents, searchable category sheet, rotation and 44px cont
         ? { width: 507, height: 1194 }
         : { width: 640, height: 720 };
   await page.setViewportSize(alt);
-  await expectNoHorizontalOverflow();
+  await expectNoHorizontalOverflow(page);
   await expect(f("Amount (EUR)")).toHaveValue("8.25");
   await expect(f("Merchant")).toHaveValue(cp);
   await expect(f("Category")).toHaveText(alphaCat);
@@ -275,4 +275,113 @@ test("recover from lost save response after commit without duplicating", async (
   ).toBeInViewport();
   await expect(field(page, "Amount (EUR)")).toHaveValue("");
   await shot(page, project, "entry-retry-confirmed");
+});
+
+test("browse transactions: inclusive range, clear, empty, responsive sort/expand and resize", async ({
+  page,
+}, { project }) => {
+  const yr =
+    project.name === "firefox-desktop"
+      ? "2021"
+      : project.name === "webkit-iphone"
+        ? "2022"
+        : "2023";
+  const cat = `History ${project.name}`;
+  const oldCp = `Old Bakery ${project.name}`;
+  const newCp = `Alpha Market ${project.name}`;
+  const note = `Historic note ${project.name}`;
+  const applyRange = async (from, to) => {
+    await field(page, "From date").fill(from);
+    await field(page, "To date").fill(to);
+    await page.getByRole("button", { name: "Apply" }).click();
+  };
+  const saveTx = async (amt, dt, cp, n) => {
+    await field(page, "Amount (EUR)").fill(amt);
+    await field(page, "Transaction date").fill(dt);
+    await field(page, "Merchant").fill(cp);
+    await pickCategory(page, cat);
+    if (n) {
+      await page.getByRole("button", { name: "Add notes" }).click();
+      await field(page, "Notes").fill(n);
+    }
+    const [res] = await Promise.all([
+      page.waitForResponse(isTxPost),
+      page.getByRole("button", { name: "Save transaction" }).click(),
+    ]);
+    expect(res.status()).toBe(201);
+  };
+
+  await page.goto("/entry");
+  await createCategory(page, cat);
+  await saveTx("55.00", `15/06/${yr}`, oldCp, note);
+  await saveTx("14.20", `20/06/${yr}`, newCp, "");
+
+  await page.getByRole("link", { name: "Transactions" }).click();
+  await expect(page).toHaveURL(/\/transactions$/);
+  await expect(
+    page.getByRole("heading", { name: "Transactions" }),
+  ).toBeVisible();
+  await applyRange(`01/06/${yr}`, `30/06/${yr}`);
+  await expect(page.getByText(oldCp)).toBeVisible();
+  await expect(page.getByText(newCp)).toBeVisible();
+
+  const orig = page.viewportSize();
+  const isPhone = project.name === "webkit-iphone";
+  const toggle = isPhone
+    ? page.getByRole("button", { name: new RegExp(oldCp) })
+    : page
+        .getByRole("table")
+        .locator("tr", { hasText: oldCp })
+        .getByRole("button", { name: /details|hide/i });
+  await expect(toggle).not.toHaveAttribute("aria-controls", /.+/);
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-controls", /^tx-/);
+  await expect(page.getByText(note)).toBeVisible();
+  await shot(
+    page,
+    project,
+    isPhone ? "transactions-mobile" : "transactions-wide",
+  );
+
+  await page.setViewportSize({ width: 320, height: 667 });
+  await expect(page.getByRole("table")).toHaveCount(0);
+  await expect(page.getByText(note)).toBeVisible();
+  await expectNoHorizontalOverflow(page);
+
+  await page.setViewportSize({ width: 768, height: 900 });
+  const tbl = page.getByRole("table");
+  await expect(tbl).toBeVisible();
+  await expect(page.getByText(note)).toBeVisible();
+  await expectNoHorizontalOverflow(page);
+  await expect(tbl.locator("tbody tr").first()).toContainText(newCp);
+  await tbl.getByRole("button", { name: /amount/i }).click();
+  await expect(
+    tbl.getByRole("columnheader", { name: /amount/i }),
+  ).toHaveAttribute("aria-sort", "descending");
+  await expect(tbl.locator("tbody tr").first()).toContainText(oldCp);
+  await tbl.getByRole("button", { name: /amount/i }).click();
+  await expect(
+    tbl.getByRole("columnheader", { name: /amount/i }),
+  ).toHaveAttribute("aria-sort", "ascending");
+  await expect(tbl.locator("tbody tr").first()).toContainText(newCp);
+
+  if (orig) await page.setViewportSize(orig);
+  if (!isPhone) {
+    await expect(
+      page.getByRole("columnheader", { name: /amount/i }),
+    ).toHaveAttribute("aria-sort", "ascending");
+  }
+
+  await applyRange(`15/06/${yr}`, `15/06/${yr}`);
+  await expect(page.getByText(oldCp).first()).toBeVisible();
+  await expect(page.getByText(newCp)).toHaveCount(0);
+
+  await applyRange("01/01/2010", "31/12/2010");
+  await expect(
+    page.getByText("No transactions in this date range."),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Clear range" }).click();
+  await expect(field(page, "From date")).toHaveValue("");
+  await expect(page.getByText(newCp)).toBeVisible();
+  await expectNoHorizontalOverflow(page);
 });
