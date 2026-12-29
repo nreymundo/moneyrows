@@ -66,7 +66,7 @@ func EligibleGroup(t TransactionType) (CategoryGroup, error) {
 	}
 }
 
-func normalizeCategoryName(raw string) (string, string, string) {
+func normalizeName(raw string) (string, string, string) {
 	if !utf8.ValidString(raw) || strings.ContainsRune(raw, 0) {
 		return "", "", "invalid_name"
 	}
@@ -108,7 +108,7 @@ func (s *Service) ListActiveCategories(ctx context.Context) ([]Category, error) 
 }
 
 func (s *Service) CreateCategory(ctx context.Context, name string, group CategoryGroup) (Category, error) {
-	display, normalized, nameCode := normalizeCategoryName(name)
+	display, normalized, nameCode := normalizeName(name)
 	var errs []FieldError
 	if nameCode != "" {
 		errs = append(errs, FieldError{Field: "name", Code: nameCode})
