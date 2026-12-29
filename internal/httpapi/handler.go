@@ -155,9 +155,6 @@ func writeProblem(w http.ResponseWriter, err error) {
 	case errors.Is(err, transactions.ErrCategoryExists):
 		status, code = http.StatusConflict, "category_exists"
 		fieldErrors = []generated.FieldError{{Field: "name", Code: "category_exists"}}
-	case errors.Is(err, transactions.ErrArchivedCategoryExists):
-		status, code = http.StatusConflict, "category_archived_conflict"
-		fieldErrors = []generated.FieldError{{Field: "name", Code: "category_archived_conflict"}}
 	}
 	problem := generated.Problem{Type: "about:blank", Title: http.StatusText(status), Status: status, Code: code}
 	if len(fieldErrors) > 0 {
@@ -168,28 +165,27 @@ func writeProblem(w http.ResponseWriter, err error) {
 	_ = json.NewEncoder(w).Encode(problem)
 }
 
-func requireJSONContentType(r *http.Request) error {
-	values := r.Header.Values("Content-Type")
-	if len(values) != 1 {
-		return errUnsupportedMediaType
-	}
-	mediaType, params, err := mime.ParseMediaType(values[0])
-	if err != nil || mediaType != "application/json" || (params["charset"] != "" && !strings.EqualFold(params["charset"], "utf-8")) {
-		return errUnsupportedMediaType
-	}
-	return nil
+func writeJSON(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
 }
 
-func decodeStrictStringFields(r io.Reader, allowed ...string) (map[string]string, error) {
-	data, err := io.ReadAll(r)
-	if err != nil {
-		var maxErr *http.MaxBytesError
-		if errors.As(err, &maxErr) {
-			return nil, errPayloadTooLarge
-		}
-		return nil, errInvalidRequest
+func decodeStrictStringFields(w http.ResponseWriter, r *http.Request, allowed ...string) (map[string]string, error) {
+	ct := r.Header.Values("Content-Type")
+	if len(ct) != 1 {
+		return nil, errUnsupportedMediaType
 	}
-	if !utf8.Valid(data) {
+	if mediaType, params, err := mime.ParseMediaType(ct[0]); err != nil || mediaType != "application/json" ||
+		(params["charset"] != "" && !strings.EqualFold(params["charset"], "utf-8")) {
+		return nil, errUnsupportedMediaType
+	}
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxJSONBodyBytes))
+	var maxErr *http.MaxBytesError
+	if errors.As(err, &maxErr) {
+		return nil, errPayloadTooLarge
+	}
+	if err != nil || !utf8.Valid(data) {
 		return nil, errInvalidRequest
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
@@ -199,16 +195,16 @@ func decodeStrictStringFields(r io.Reader, allowed ...string) (map[string]string
 	values := make(map[string]string, len(allowed))
 	for dec.More() {
 		kTok, kErr := dec.Token()
-		key, ok := kTok.(string)
-		if kErr != nil || !ok || !slices.Contains(allowed, key) {
+		key, kOk := kTok.(string)
+		if kErr != nil || !kOk || !slices.Contains(allowed, key) {
 			return nil, errInvalidRequest
 		}
 		if _, exists := values[key]; exists {
 			return nil, errInvalidRequest
 		}
 		vTok, vErr := dec.Token()
-		val, ok := vTok.(string)
-		if vErr != nil || !ok {
+		val, vOk := vTok.(string)
+		if vErr != nil || !vOk {
 			return nil, errInvalidRequest
 		}
 		values[key] = val
@@ -236,8 +232,7 @@ func (h *Handler) ListCategories(w http.ResponseWriter, r *http.Request) {
 	for i, cat := range categories {
 		items[i] = generated.ActiveCategory{Id: cat.ID, Name: cat.Name, Group: generated.CategoryGroup(cat.Group)}
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(generated.ActiveCategoryList{Categories: items})
+	writeJSON(w, http.StatusOK, generated.ActiveCategoryList{Categories: items})
 }
 
 func (h *Handler) CreateCategory(w http.ResponseWriter, r *http.Request) {
@@ -245,12 +240,7 @@ func (h *Handler) CreateCategory(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, err)
 		return
 	}
-	if err := requireJSONContentType(r); err != nil {
-		writeProblem(w, err)
-		return
-	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
-	fields, err := decodeStrictStringFields(r.Body, "name", "group")
+	fields, err := decodeStrictStringFields(w, r, "name", "group")
 	if err != nil {
 		writeProblem(w, err)
 		return
@@ -260,9 +250,7 @@ func (h *Handler) CreateCategory(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, err)
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusCreated)
-	_ = json.NewEncoder(w).Encode(generated.ActiveCategory{Id: cat.ID, Name: cat.Name, Group: generated.CategoryGroup(cat.Group)})
+	writeJSON(w, http.StatusCreated, generated.ActiveCategory{Id: cat.ID, Name: cat.Name, Group: generated.CategoryGroup(cat.Group)})
 }
 
 func (h *Handler) GetSession(w http.ResponseWriter, r *http.Request) {

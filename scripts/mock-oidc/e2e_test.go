@@ -221,8 +221,6 @@ func TestIntegration(t *testing.T) {
 
 	dupRec := requestBody(http.MethodPost, "/api/v1/categories", sessionB, jsonHeaders, `{"name":" CAFÉ ","group":"expense"}`, http.StatusConflict)
 	require(strings.Contains(dupRec.Body.String(), `"code":"category_exists"`), "active dup = %s", dupRec.Body.String())
-	archDupRec := requestBody(http.MethodPost, "/api/v1/categories", sessionB, jsonHeaders, `{"name":"retired","group":"expense"}`, http.StatusConflict)
-	require(strings.Contains(archDupRec.Body.String(), `"code":"category_archived_conflict"`), "archived dup = %s", archDupRec.Body.String())
 
 	listRec := request(http.MethodGet, "/api/v1/categories", sessionB, nil, http.StatusOK)
 	var listBody struct {

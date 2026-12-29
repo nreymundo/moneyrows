@@ -50,14 +50,8 @@ func (e *ValidationError) Error() string { return "validation failed" }
 
 var (
 	ErrCategoryExists         = errors.New("category already exists in group")
-	ErrArchivedCategoryExists = errors.New("archived category already exists in group")
-	ErrInvalidCategory        = errors.New("invalid category")
 	ErrInvalidTransactionType = errors.New("invalid transaction type")
 )
-
-func ValidCategoryGroup(g CategoryGroup) bool {
-	return g == GroupIncome || g == GroupExpense || g == GroupInvestment
-}
 
 func EligibleGroup(t TransactionType) (CategoryGroup, error) {
 	switch t {
@@ -130,7 +124,7 @@ func (s *Service) CreateCategory(ctx context.Context, name string, group Categor
 	}
 	if group == "" {
 		errs = append(errs, FieldError{Field: "group", Code: "required"})
-	} else if !ValidCategoryGroup(group) {
+	} else if group != GroupIncome && group != GroupExpense && group != GroupInvestment {
 		errs = append(errs, FieldError{Field: "group", Code: "invalid_group"})
 	}
 	if len(errs) > 0 {
@@ -149,17 +143,10 @@ func (s *Service) CreateCategory(ctx context.Context, name string, group Categor
 		return Category{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	q := sqlcdb.New(tx)
-	err = q.CreateCategory(txCtx, id.String(), string(group), display, normalized, s.now().UnixMilli())
-	if isUniqueConstraint(err) {
-		archivedAt, lookupErr := q.GetCategoryArchivedAt(txCtx, string(group), normalized)
-		s.observeSQL("create_category", start, lookupErr)
-		if lookupErr != nil {
-			return Category{}, lookupErr
-		}
-		if archivedAt.Valid {
-			return Category{}, ErrArchivedCategoryExists
-		}
+	err = sqlcdb.New(tx).CreateCategory(txCtx, id.String(), string(group), display, normalized, s.now().UnixMilli())
+	var sqliteErr *sqlite.Error
+	if errors.As(err, &sqliteErr) && sqliteErr.Code() == sqlite3.SQLITE_CONSTRAINT_UNIQUE {
+		s.observeSQL("create_category", start, nil)
 		return Category{}, ErrCategoryExists
 	}
 	if err == nil {
@@ -170,34 +157,4 @@ func (s *Service) CreateCategory(ctx context.Context, name string, group Categor
 		return Category{}, err
 	}
 	return Category{ID: id.String(), Name: display, Group: group}, nil
-}
-
-func (s *Service) ValidateCategoryForType(ctx context.Context, categoryID string, txType TransactionType) (Category, error) {
-	wantGroup, err := EligibleGroup(txType)
-	if err != nil {
-		return Category{}, err
-	}
-	if categoryID == "" {
-		return Category{}, ErrInvalidCategory
-	}
-	qCtx, cancel := context.WithTimeout(ctx, dbTimeout)
-	defer cancel()
-	start := time.Now()
-	row, err := s.read.GetCategoryByID(qCtx, categoryID)
-	s.observeSQL("get_category_by_id", start, err)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Category{}, ErrInvalidCategory
-	}
-	if err != nil {
-		return Category{}, err
-	}
-	if row.ArchivedAt.Valid || CategoryGroup(row.CategoryGroup) != wantGroup {
-		return Category{}, ErrInvalidCategory
-	}
-	return Category{ID: row.ID, Name: row.Name, Group: CategoryGroup(row.CategoryGroup)}, nil
-}
-
-func isUniqueConstraint(err error) bool {
-	var sqliteErr *sqlite.Error
-	return errors.As(err, &sqliteErr) && sqliteErr.Code() == sqlite3.SQLITE_CONSTRAINT_UNIQUE
 }
