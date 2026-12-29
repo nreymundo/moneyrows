@@ -7,12 +7,11 @@ package db
 
 import (
 	"context"
-	"database/sql"
 )
 
 const createCategory = `-- name: CreateCategory :exec
-INSERT INTO categories (id, category_group, name, normalized_name, revision, created_at)
-VALUES (?, ?, ?, ?, 1, ?)
+INSERT INTO categories (id, category_group, name, normalized_name, created_at)
+VALUES (?, ?, ?, ?, ?)
 `
 
 func (q *Queries) CreateCategory(ctx context.Context, iD string, categoryGroup string, name string, normalizedName string, createdAt int64) error {
@@ -24,44 +23,6 @@ func (q *Queries) CreateCategory(ctx context.Context, iD string, categoryGroup s
 		createdAt,
 	)
 	return err
-}
-
-const getCategoryArchivedAt = `-- name: GetCategoryArchivedAt :one
-SELECT archived_at
-FROM categories
-WHERE category_group = ? AND normalized_name = ?
-`
-
-func (q *Queries) GetCategoryArchivedAt(ctx context.Context, categoryGroup string, normalizedName string) (sql.NullInt64, error) {
-	row := q.db.QueryRowContext(ctx, getCategoryArchivedAt, categoryGroup, normalizedName)
-	var archived_at sql.NullInt64
-	err := row.Scan(&archived_at)
-	return archived_at, err
-}
-
-const getCategoryByID = `-- name: GetCategoryByID :one
-SELECT id, category_group, name, archived_at
-FROM categories
-WHERE id = ?
-`
-
-type GetCategoryByIDRow struct {
-	ID            string
-	CategoryGroup string
-	Name          string
-	ArchivedAt    sql.NullInt64
-}
-
-func (q *Queries) GetCategoryByID(ctx context.Context, id string) (GetCategoryByIDRow, error) {
-	row := q.db.QueryRowContext(ctx, getCategoryByID, id)
-	var i GetCategoryByIDRow
-	err := row.Scan(
-		&i.ID,
-		&i.CategoryGroup,
-		&i.Name,
-		&i.ArchivedAt,
-	)
-	return i, err
 }
 
 const listActiveCategories = `-- name: ListActiveCategories :many

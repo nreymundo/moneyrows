@@ -59,13 +59,13 @@ type CreateCategoryRequest struct {
 	Name string `json:"name"`
 }
 
-// FieldError defines model for FieldError.
+// FieldError Field error codes: name (required, too_long, invalid_name, category_exists), group (required, invalid_group).
 type FieldError struct {
 	Code  string `json:"code"`
 	Field string `json:"field"`
 }
 
-// Problem RFC 9457 problem details. Status/code: 400 invalid_request, 401 unauthorized, 403 forbidden, 409 category_exists or category_archived_conflict, 413 payload_too_large, 415 unsupported_media_type, 422 validation_failed, 503 service_unavailable.
+// Problem RFC 9457 problem details. Status/code: 400 invalid_request, 401 unauthorized, 403 forbidden, 409 category_exists, 413 payload_too_large, 415 unsupported_media_type, 422 validation_failed, 503 service_unavailable.
 type Problem struct {
 	// Code Stable machine-readable error code.
 	Code   string        `json:"code"`
@@ -81,7 +81,7 @@ type Session struct {
 	CsrfToken string `json:"csrf_token"`
 }
 
-// ProblemResponse RFC 9457 problem details. Status/code: 400 invalid_request, 401 unauthorized, 403 forbidden, 409 category_exists or category_archived_conflict, 413 payload_too_large, 415 unsupported_media_type, 422 validation_failed, 503 service_unavailable.
+// ProblemResponse RFC 9457 problem details. Status/code: 400 invalid_request, 401 unauthorized, 403 forbidden, 409 category_exists, 413 payload_too_large, 415 unsupported_media_type, 422 validation_failed, 503 service_unavailable.
 type ProblemResponse = Problem
 
 // CreateCategoryJSONRequestBody defines body for CreateCategory for application/json ContentType.

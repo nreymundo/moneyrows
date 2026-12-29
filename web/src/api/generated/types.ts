@@ -96,11 +96,12 @@ export interface components {
             name: string;
             group: components["schemas"]["CategoryGroup"];
         };
+        /** @description Field error codes: name (required, too_long, invalid_name, category_exists), group (required, invalid_group). */
         FieldError: {
             field: string;
             code: string;
         };
-        /** @description RFC 9457 problem details. Status/code: 400 invalid_request, 401 unauthorized, 403 forbidden, 409 category_exists or category_archived_conflict, 413 payload_too_large, 415 unsupported_media_type, 422 validation_failed, 503 service_unavailable. */
+        /** @description RFC 9457 problem details. Status/code: 400 invalid_request, 401 unauthorized, 403 forbidden, 409 category_exists, 413 payload_too_large, 415 unsupported_media_type, 422 validation_failed, 503 service_unavailable. */
         Problem: {
             /** Format: uri */
             type: string;
