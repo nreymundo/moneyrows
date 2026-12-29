@@ -9,13 +9,70 @@ import (
 	"net/http"
 )
 
-// Problem RFC 9457 problem details. Status/code: 400 invalid_request, 401 unauthorized, 403 forbidden, 503 service_unavailable.
+// Defines values for CategoryGroup.
+const (
+	Expense    CategoryGroup = "expense"
+	Income     CategoryGroup = "income"
+	Investment CategoryGroup = "investment"
+)
+
+// Valid indicates whether the value is a known member of the CategoryGroup enum.
+func (e CategoryGroup) Valid() bool {
+	switch e {
+	case Expense:
+		return true
+	case Income:
+		return true
+	case Investment:
+		return true
+	default:
+		return false
+	}
+}
+
+// ActiveCategory defines model for ActiveCategory.
+type ActiveCategory struct {
+	// Group Immutable category group determining compatible transaction types.
+	Group CategoryGroup `json:"group"`
+
+	// Id Stable canonical lowercase UUIDv4 identifier.
+	Id string `json:"id"`
+
+	// Name Display name after trimming, collapsing whitespace, and NFC normalization.
+	Name string `json:"name"`
+}
+
+// ActiveCategoryList defines model for ActiveCategoryList.
+type ActiveCategoryList struct {
+	Categories []ActiveCategory `json:"categories"`
+}
+
+// CategoryGroup Immutable category group determining compatible transaction types.
+type CategoryGroup string
+
+// CreateCategoryRequest defines model for CreateCategoryRequest.
+type CreateCategoryRequest struct {
+	// Group Immutable category group determining compatible transaction types.
+	Group CategoryGroup `json:"group"`
+
+	// Name Raw category name; limited to 200 Unicode code points after display normalization.
+	Name string `json:"name"`
+}
+
+// FieldError Field error codes: name (required, too_long, invalid_name, category_exists), group (required, invalid_group).
+type FieldError struct {
+	Code  string `json:"code"`
+	Field string `json:"field"`
+}
+
+// Problem RFC 9457 problem details. Status/code: 400 invalid_request, 401 unauthorized, 403 forbidden, 409 category_exists, 413 payload_too_large, 415 unsupported_media_type, 422 validation_failed, 503 service_unavailable.
 type Problem struct {
 	// Code Stable machine-readable error code.
-	Code   string `json:"code"`
-	Status int    `json:"status"`
-	Title  string `json:"title"`
-	Type   string `json:"type"`
+	Code   string        `json:"code"`
+	Errors *[]FieldError `json:"errors,omitempty"`
+	Status int           `json:"status"`
+	Title  string        `json:"title"`
+	Type   string        `json:"type"`
 }
 
 // Session defines model for Session.
@@ -24,11 +81,20 @@ type Session struct {
 	CsrfToken string `json:"csrf_token"`
 }
 
-// ProblemResponse RFC 9457 problem details. Status/code: 400 invalid_request, 401 unauthorized, 403 forbidden, 503 service_unavailable.
+// ProblemResponse RFC 9457 problem details. Status/code: 400 invalid_request, 401 unauthorized, 403 forbidden, 409 category_exists, 413 payload_too_large, 415 unsupported_media_type, 422 validation_failed, 503 service_unavailable.
 type ProblemResponse = Problem
+
+// CreateCategoryJSONRequestBody defines body for CreateCategory for application/json ContentType.
+type CreateCategoryJSONRequestBody = CreateCategoryRequest
 
 // ServerInterface represents all server handlers.
 type ServerInterface interface {
+	// ListCategories List active categories
+	// (GET /categories)
+	ListCategories(w http.ResponseWriter, r *http.Request)
+	// CreateCategory Create a category
+	// (POST /categories)
+	CreateCategory(w http.ResponseWriter, r *http.Request)
 	// Logout Revoke the current browser session
 	// (POST /logout)
 	Logout(w http.ResponseWriter, r *http.Request)
@@ -40,5 +106,7 @@ type ServerInterface interface {
 func Register(m *http.ServeMux, baseURL string, server ServerInterface) {
 	m.HandleFunc(http.MethodGet+" "+baseURL+"/session", server.GetSession)
 	m.HandleFunc(http.MethodPost+" "+baseURL+"/logout", server.Logout)
+	m.HandleFunc(http.MethodGet+" "+baseURL+"/categories", server.ListCategories)
+	m.HandleFunc(http.MethodPost+" "+baseURL+"/categories", server.CreateCategory)
 
 }

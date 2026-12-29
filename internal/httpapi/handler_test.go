@@ -34,7 +34,7 @@ func testAuthenticator() *auth.Authenticator {
 
 func TestHandler(t *testing.T) {
 	t.Parallel()
-	h := httpapi.NewHandler(testFS(), testAuthenticator())
+	h := httpapi.NewHandler(testFS(), testAuthenticator(), nil)
 	check := func(method, path string, wantStatus int, wantBody, wantType string) {
 		t.Helper()
 		rec := httptest.NewRecorder()
@@ -58,7 +58,7 @@ func TestHandler(t *testing.T) {
 	for _, path := range []string{"/entry", "/entry/", "/healthy", "/healthz", "/sign-in-failed", "/signed-out"} {
 		check(http.MethodGet, path, http.StatusOK, "app", "text/html")
 	}
-	for _, path := range []string{"/api", "/auth", "/api/", "/api/v1/categories", "/api/v1/transactions", "/auth/", "/auth/logout"} {
+	for _, path := range []string{"/api", "/auth", "/api/", "/api/v1/transactions", "/auth/", "/auth/logout"} {
 		check(http.MethodGet, path, http.StatusNotFound, "", "")
 	}
 	check(http.MethodGet, "/api/v1/session", http.StatusUnauthorized, "unauthorized", "application/problem+json")
@@ -69,7 +69,7 @@ func TestHandler(t *testing.T) {
 	check(http.MethodPost, "/assets/app.js", http.StatusMethodNotAllowed, "", "")
 
 	rec := httptest.NewRecorder()
-	httpapi.NewHandler(fstest.MapFS{}, testAuthenticator()).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	httpapi.NewHandler(fstest.MapFS{}, testAuthenticator(), nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Errorf("GET / with no index.html status = %d, want %d", rec.Code, http.StatusServiceUnavailable)
 	}
@@ -78,7 +78,7 @@ func TestHandler(t *testing.T) {
 func TestSecurityHeaders(t *testing.T) {
 	t.Parallel()
 	rec := httptest.NewRecorder()
-	httpapi.NewHandler(testFS(), testAuthenticator()).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	httpapi.NewHandler(testFS(), testAuthenticator(), nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 	for _, header := range []string{"X-Content-Type-Options", "Referrer-Policy", "X-Frame-Options"} {
 		if rec.Header().Get(header) == "" {
 			t.Errorf("missing security header %q", header)

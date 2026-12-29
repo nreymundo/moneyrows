@@ -22,6 +22,35 @@ paths:
         "204": {description: Session revoked.}
         "401": {$ref: "#/components/responses/ProblemResponse"}
         default: {$ref: "#/components/responses/ProblemResponse"}
+  /categories:
+    get:
+      operationId: listCategories
+      summary: List active categories
+      description: "Returns active categories with only ID, name, and group in deterministic group and normalized-name order without usage ordering, recency, archived records, or management metadata. External v1 compatibility operation; bearer credentials arrive separately."
+      x-moneyrows-automation: true
+      security: [{cookieAuth: []}]
+      responses:
+        "200": {description: Active categories., content: {application/json: {schema: {$ref: "#/components/schemas/ActiveCategoryList"}}}}
+        "401": {$ref: "#/components/responses/ProblemResponse"}
+        default: {$ref: "#/components/responses/ProblemResponse"}
+    post:
+      operationId: createCategory
+      summary: Create a category
+      description: "Browser-only. Creates a flat category in income, expense, or investment with an immutable group and group-scoped normalized uniqueness across active and archived categories. Request JSON bodies are limited to 65536 bytes."
+      security: [{cookieAuth: [], csrfHeader: []}]
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/CreateCategoryRequest"}}}
+      responses:
+        "201": {description: Created category., content: {application/json: {schema: {$ref: "#/components/schemas/ActiveCategory"}}}}
+        "400": {$ref: "#/components/responses/ProblemResponse"}
+        "401": {$ref: "#/components/responses/ProblemResponse"}
+        "403": {$ref: "#/components/responses/ProblemResponse"}
+        "409": {$ref: "#/components/responses/ProblemResponse"}
+        "413": {$ref: "#/components/responses/ProblemResponse"}
+        "415": {$ref: "#/components/responses/ProblemResponse"}
+        "422": {$ref: "#/components/responses/ProblemResponse"}
+        default: {$ref: "#/components/responses/ProblemResponse"}
 components:
   responses:
     ProblemResponse:
@@ -32,9 +61,39 @@ components:
     csrfHeader: {type: apiKey, in: header, name: X-CSRF-Token, description: Session-bound token required on browser writes with the matching Origin.}
   schemas:
     Session: {type: object, additionalProperties: false, required: [csrf_token], properties: {csrf_token: {type: string, description: "Session-bound CSRF token for X-CSRF-Token on browser writes."}}}
+    CategoryGroup: {type: string, enum: [income, expense, investment], description: Immutable category group determining compatible transaction types.}
+    ActiveCategory:
+      type: object
+      additionalProperties: false
+      required: [id, name, group]
+      properties:
+        id: {type: string, pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", description: Stable canonical lowercase UUIDv4 identifier.}
+        name: {type: string, minLength: 1, maxLength: 200, description: "Display name after trimming, collapsing whitespace, and NFC normalization."}
+        group: {$ref: "#/components/schemas/CategoryGroup"}
+    ActiveCategoryList:
+      type: object
+      additionalProperties: false
+      required: [categories]
+      properties:
+        categories: {type: array, items: {$ref: "#/components/schemas/ActiveCategory"}}
+    CreateCategoryRequest:
+      type: object
+      additionalProperties: false
+      required: [name, group]
+      properties:
+        name: {type: string, minLength: 1, description: Raw category name; limited to 200 Unicode code points after display normalization.}
+        group: {$ref: "#/components/schemas/CategoryGroup"}
+    FieldError:
+      type: object
+      description: "Field error codes: name (required, too_long, invalid_name, category_exists), group (required, invalid_group)."
+      additionalProperties: false
+      required: [field, code]
+      properties:
+        field: {type: string}
+        code: {type: string}
     Problem:
       type: object
-      description: "RFC 9457 problem details. Status/code: 400 invalid_request, 401 unauthorized, 403 forbidden, 503 service_unavailable."
+      description: "RFC 9457 problem details. Status/code: 400 invalid_request, 401 unauthorized, 403 forbidden, 409 category_exists, 413 payload_too_large, 415 unsupported_media_type, 422 validation_failed, 503 service_unavailable."
       additionalProperties: false
       required: [type, title, status, code]
       properties:
@@ -42,3 +101,4 @@ components:
         title: {type: string}
         status: {type: integer}
         code: {type: string, description: Stable machine-readable error code.}
+        errors: {type: array, items: {$ref: "#/components/schemas/FieldError"}}

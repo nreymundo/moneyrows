@@ -18,6 +18,7 @@ import (
 	"github.com/nreymundo/moneyrows/internal/database"
 	"github.com/nreymundo/moneyrows/internal/diagnostics"
 	"github.com/nreymundo/moneyrows/internal/httpapi"
+	"github.com/nreymundo/moneyrows/internal/transactions"
 )
 
 func TestIntegration(t *testing.T) {
@@ -55,11 +56,12 @@ func TestIntegration(t *testing.T) {
 	clock := func() time.Time { return now }
 	metrics := diagnostics.NewMetrics()
 	a := auth.NewAuthenticator(config, db.Writer(), clock, metrics)
-	handler := httpapi.NewHandler(nil, a)
-	request := func(method, path string, cookie *http.Cookie, headers http.Header, want int) *httptest.ResponseRecorder {
+	txService := transactions.NewService(db.Writer(), db.Reader(), clock, metrics)
+	handler := httpapi.NewHandler(nil, a, txService)
+	requestBody := func(method, path string, cookie *http.Cookie, headers http.Header, body string, want int) *httptest.ResponseRecorder {
 		t.Helper()
 		rec := httptest.NewRecorder()
-		req := httptest.NewRequestWithContext(t.Context(), method, path, nil)
+		req := httptest.NewRequestWithContext(t.Context(), method, path, strings.NewReader(body))
 		maps.Copy(req.Header, headers.Clone())
 		if cookie != nil {
 			req.AddCookie(cookie)
@@ -68,6 +70,10 @@ func TestIntegration(t *testing.T) {
 		require(rec.Code == want, "%s %s status = %d, want %d; body = %s", method, path, rec.Code, want, rec.Body.String())
 		require(want < 400 || !strings.HasPrefix(path, "/api/") || (rec.Header().Get("Content-Type") == "application/problem+json" && rec.Header().Get("Cache-Control") == "no-store"), "API error headers = %v", rec.Header())
 		return rec
+	}
+	request := func(method, path string, cookie *http.Cookie, headers http.Header, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		return requestBody(method, path, cookie, headers, "", want)
 	}
 	login := func(returnTo, bad string) (string, *http.Cookie) {
 		t.Helper()
@@ -177,8 +183,50 @@ func TestIntegration(t *testing.T) {
 	db, err = database.Open(t.Context(), dbPath)
 	must(err)
 	a = auth.NewAuthenticator(config, db.Writer(), clock, metrics)
-	handler = httpapi.NewHandler(nil, a)
+	txService = transactions.NewService(db.Writer(), db.Reader(), clock, metrics)
+	handler = httpapi.NewHandler(nil, a, txService)
 	request(http.MethodGet, "/api/v1/session", sessionB, nil, http.StatusOK)
+
+	csrfB := csrf(sessionB)
+	jsonHeaders := http.Header{"Origin": {canonical}, "X-Csrf-Token": {csrfB}, "Content-Type": {"application/json"}}
+	request(http.MethodGet, "/api/v1/categories", sessionB, http.Header{"Authorization": {"Bearer token"}}, http.StatusUnauthorized)
+	emptyCats := request(http.MethodGet, "/api/v1/categories", sessionB, nil, http.StatusOK)
+	require(strings.TrimSpace(emptyCats.Body.String()) == `{"categories":[]}`, "empty categories = %s", emptyCats.Body.String())
+
+	requestBody(http.MethodPost, "/api/v1/categories", sessionB, http.Header{"Origin": {"https://evil.example"}, "X-Csrf-Token": {csrfB}, "Content-Type": {"application/json"}}, `{"name":"Food","group":"expense"}`, http.StatusForbidden)
+	requestBody(http.MethodPost, "/api/v1/categories", sessionB, http.Header{"Origin": {canonical}, "X-Csrf-Token": {csrfB}, "Content-Type": {"text/plain"}}, `{"name":"Food","group":"expense"}`, http.StatusUnsupportedMediaType)
+	for _, bad := range []string{`{`, `[]`, "{\"name\":\"\xff\",\"group\":\"expense\"}", `{"name":"A","name":"B","group":"expense"}`, `{"name":"A","group":"expense","extra":1}`, `{"name":123,"group":"expense"}`, `{"name":null,"group":"expense"}`, `{"name":"A","group":"expense"}{}`} {
+		requestBody(http.MethodPost, "/api/v1/categories", sessionB, jsonHeaders, bad, http.StatusBadRequest)
+	}
+	requestBody(http.MethodPost, "/api/v1/categories", sessionB, jsonHeaders, `{"name":"`+strings.Repeat("a", 70000)+`","group":"expense"}`, http.StatusRequestEntityTooLarge)
+
+	sentinelName := "sentinel-invalid-group-value"
+	valRec := requestBody(http.MethodPost, "/api/v1/categories", sessionB, jsonHeaders, `{"name":"`+strings.Repeat("a", 201)+`","group":"`+sentinelName+`"}`, http.StatusUnprocessableEntity)
+	require(!strings.Contains(valRec.Body.String(), sentinelName) && strings.Contains(valRec.Body.String(), `"code":"validation_failed"`) && strings.Contains(valRec.Body.String(), `"code":"too_long"`) && strings.Contains(valRec.Body.String(), `"code":"invalid_group"`), "validation problem = %s", valRec.Body.String())
+
+	createdRec := requestBody(http.MethodPost, "/api/v1/categories", sessionB, jsonHeaders, `{"name":"  Cafe\u0301  ","group":"expense"}`, http.StatusCreated)
+	var createdCat map[string]any
+	must(json.NewDecoder(createdRec.Body).Decode(&createdCat))
+	require(len(createdCat) == 3 && createdCat["name"] == "Café" && createdCat["group"] == "expense" && createdCat["id"] != "", "created category = %v", createdCat)
+	requestBody(http.MethodPost, "/api/v1/categories", sessionB, jsonHeaders, `{"name":"Alpha","group":"expense"}`, http.StatusCreated)
+	archivedRec := requestBody(http.MethodPost, "/api/v1/categories", sessionB, jsonHeaders, `{"name":"Retired","group":"expense"}`, http.StatusCreated)
+	var archivedCat map[string]string
+	must(json.NewDecoder(archivedRec.Body).Decode(&archivedCat))
+	_, err = db.Writer().ExecContext(t.Context(), "UPDATE categories SET archived_at = 1700000000000 WHERE id = ?", archivedCat["id"])
+	must(err)
+
+	dupRec := requestBody(http.MethodPost, "/api/v1/categories", sessionB, jsonHeaders, `{"name":" CAFÉ ","group":"expense"}`, http.StatusConflict)
+	require(strings.Contains(dupRec.Body.String(), `"code":"category_exists"`), "active dup = %s", dupRec.Body.String())
+
+	listRec := request(http.MethodGet, "/api/v1/categories", sessionB, nil, http.StatusOK)
+	var listBody struct {
+		Categories []map[string]any `json:"categories"`
+	}
+	must(json.NewDecoder(listRec.Body).Decode(&listBody))
+	require(len(listBody.Categories) == 2 && listBody.Categories[0]["name"] == "Alpha" && listBody.Categories[1]["name"] == "Café", "active list = %v", listBody.Categories)
+	for _, item := range listBody.Categories {
+		require(len(item) == 3 && item["id"] != nil && item["name"] != nil && item["group"] != nil, "unexpected keys in category item: %v", item)
+	}
 	providerDown.Store(false)
 	now = base.Add(15*time.Minute + 7*24*time.Hour)
 	request(http.MethodGet, "/api/v1/session", sessionB, nil, http.StatusUnauthorized)
@@ -199,7 +247,7 @@ func TestIntegration(t *testing.T) {
 	require(strings.Contains(body, `operation="get_session"`), "sqlite operation metrics missing")
 	require(strings.Contains(body, `reason="unauthorized"`), "auth rejection metrics missing")
 	require(strings.Contains(body, "moneyrows_auth_sign_in_failures_total") && !strings.Contains(body, "moneyrows_auth_sign_in_failures_total 0"), "sign-in failure counter not incremented")
-	for _, secret := range []string{sessionB.Value, sessionC.Value, csrfA, syntheticSubject} {
+	for _, secret := range []string{sessionB.Value, sessionC.Value, csrfA, syntheticSubject, "Café", archivedCat["id"]} {
 		require(!strings.Contains(body, secret), "sensitive value leaked into metrics")
 	}
 }
