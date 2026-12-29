@@ -45,15 +45,27 @@ func (e CreateTransactionRequestCurrency) Valid() bool {
 	}
 }
 
-// Defines values for CreateTransactionRequestType.
+// Defines values for TransactionType.
 const (
-	CreateTransactionRequestTypeExpense CreateTransactionRequestType = "expense"
+	TransactionTypeExpense                TransactionType = "expense"
+	TransactionTypeIncome                 TransactionType = "income"
+	TransactionTypeInvestmentContribution TransactionType = "investment_contribution"
+	TransactionTypeInvestmentWithdrawal   TransactionType = "investment_withdrawal"
+	TransactionTypeRefund                 TransactionType = "refund"
 )
 
-// Valid indicates whether the value is a known member of the CreateTransactionRequestType enum.
-func (e CreateTransactionRequestType) Valid() bool {
+// Valid indicates whether the value is a known member of the TransactionType enum.
+func (e TransactionType) Valid() bool {
 	switch e {
-	case CreateTransactionRequestTypeExpense:
+	case TransactionTypeExpense:
+		return true
+	case TransactionTypeIncome:
+		return true
+	case TransactionTypeInvestmentContribution:
+		return true
+	case TransactionTypeInvestmentWithdrawal:
+		return true
+	case TransactionTypeRefund:
 		return true
 	default:
 		return false
@@ -109,15 +121,12 @@ type CreateTransactionRequest struct {
 	// TransactionDate Fixed local calendar date in YYYY-MM-DD from 1900-01-01 through 2100-12-31 inclusive.
 	TransactionDate string `json:"transaction_date"`
 
-	// Type Transaction type (expense only until multi-type entry lands).
-	Type CreateTransactionRequestType `json:"type"`
+	// Type Transaction type determining financial direction and eligible category group.
+	Type TransactionType `json:"type"`
 }
 
 // CreateTransactionRequestCurrency Supported ISO 4217 currency code.
 type CreateTransactionRequestCurrency string
-
-// CreateTransactionRequestType Transaction type (expense only until multi-type entry lands).
-type CreateTransactionRequestType string
 
 // CreatedTransaction defines model for CreatedTransaction.
 type CreatedTransaction struct {
@@ -146,6 +155,9 @@ type Session struct {
 	// CsrfToken Session-bound CSRF token for X-CSRF-Token on browser writes.
 	CsrfToken string `json:"csrf_token"`
 }
+
+// TransactionType Transaction type determining financial direction and eligible category group.
+type TransactionType string
 
 // ProblemResponse RFC 9457 problem details. Status/code: 400 invalid_request, 401 unauthorized, 403 forbidden, 409 category_exists or idempotency_conflict, 413 payload_too_large, 415 unsupported_media_type, 422 validation_failed, 503 service_unavailable.
 type ProblemResponse = Problem
