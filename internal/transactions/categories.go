@@ -69,14 +69,11 @@ const KindCategories, KindCounterparties ReferenceKind = "categories", "counterp
 
 func (e *ValidationError) Error() string { return "validation failed" }
 
-func (e *CategoryConflictError) Error() string { return "category name conflict" }
-func (e *CategoryConflictError) Is(t error) bool {
-	return t == ErrCategoryExists || (e.Archived && t == ErrCategoryArchived)
-}
+func (e *CategoryConflictError) Error() string   { return "category name conflict" }
+func (e *CategoryConflictError) Is(t error) bool { return t == ErrCategoryExists }
 
 var (
 	ErrCategoryExists         = errors.New("category already exists in group")
-	ErrCategoryArchived       = errors.New("archived category already exists in group")
 	ErrCategoryInUse          = errors.New("category is referenced by transactions")
 	ErrCounterpartyExists     = errors.New("counterparty already exists")
 	ErrCounterpartyInUse      = errors.New("counterparty is referenced by transactions")
@@ -242,14 +239,10 @@ func (s *Service) refTx(ctx context.Context, verb string, kind ReferenceKind, id
 	if _, ok := parseUUIDv4(id, false); !ok || (kind != KindCategories && kind != KindCounterparties) {
 		return ErrInvalidRequest
 	}
-	op := verb + "_category"
-	if kind == KindCounterparties {
-		op = verb + "_counterparty"
-	}
+	op := map[ReferenceKind]string{KindCategories: verb + "_category", KindCounterparties: verb + "_counterparty"}[kind]
 	txCtx, cancel := context.WithTimeout(ctx, dbTimeout)
 	defer cancel()
-	start := time.Now()
-	var sqlErr error
+	start, sqlErr := time.Now(), error(nil)
 	defer func() { s.metrics.ObserveSQLOperation(op, start, sqlErr) }()
 	tx, err := s.writer.BeginTx(txCtx, nil)
 	if err == nil {
@@ -258,19 +251,18 @@ func (s *Service) refTx(ctx context.Context, verb string, kind ReferenceKind, id
 		var rows []sqlcdb.ListManagedReferencesRow
 		if rows, err = q.ListManagedReferences(txCtx, id); err == nil {
 			for _, r := range rows {
-				if r.Kind != string(kind) {
-					continue
+				if r.Kind == string(kind) {
+					if formatETag(kind, id, r.Revision) != ifMatch {
+						return ErrPreconditionFailed
+					}
+					if commit, fnErr := fn(txCtx, q, r); fnErr != nil {
+						sqlErr = metricErr(fnErr)
+						return fnErr
+					} else if commit {
+						sqlErr = tx.Commit()
+					}
+					return sqlErr
 				}
-				if formatETag(kind, id, r.Revision) != ifMatch {
-					return ErrPreconditionFailed
-				}
-				if commit, fnErr := fn(txCtx, q, r); fnErr != nil {
-					sqlErr = metricErr(fnErr)
-					return fnErr
-				} else if commit {
-					sqlErr = tx.Commit()
-				}
-				return sqlErr
 			}
 			return ErrNotFound
 		}
@@ -280,7 +272,7 @@ func (s *Service) refTx(ctx context.Context, verb string, kind ReferenceKind, id
 }
 
 func (s *Service) UpdateReference(ctx context.Context, kind ReferenceKind, id, ifMatch string, in UpdateReferenceInput) (ManagedReference, error) {
-	if (in.Name == nil && in.Archived == nil) || (kind == KindCounterparties && (in.Archived != nil || in.Name == nil)) {
+	if (in.Name == nil && in.Archived == nil) || (kind == KindCounterparties && in.Archived != nil) {
 		return ManagedReference{}, ErrInvalidRequest
 	}
 	var display, normalized, code string
@@ -302,17 +294,14 @@ func (s *Service) UpdateReference(ctx context.Context, kind ReferenceKind, id, i
 			out = mapManagedRef(r)
 			return false, nil
 		}
-		var uErr error
 		if kind == KindCategories {
-			uErr = q.UpdateCategory(txCtx, n, norm, arch, id)
-		} else {
-			uErr = q.UpdateCounterparty(txCtx, n, norm, id)
-		}
-		if isSQLiteCode(uErr, sqlite3.SQLITE_CONSTRAINT_UNIQUE) {
-			if kind == KindCounterparties {
-				return false, ErrCounterpartyExists
+			if uErr := q.UpdateCategory(txCtx, n, norm, arch, id); isSQLiteCode(uErr, sqlite3.SQLITE_CONSTRAINT_UNIQUE) {
+				return false, catUniqueErr(txCtx, q, r.CategoryGroup, norm)
+			} else if uErr != nil {
+				return false, uErr
 			}
-			return false, catUniqueErr(txCtx, q, r.CategoryGroup, norm)
+		} else if uErr := q.UpdateCounterparty(txCtx, n, norm, id); isSQLiteCode(uErr, sqlite3.SQLITE_CONSTRAINT_UNIQUE) {
+			return false, ErrCounterpartyExists
 		} else if uErr != nil {
 			return false, uErr
 		}
@@ -329,10 +318,7 @@ func (s *Service) DeleteReference(ctx context.Context, kind ReferenceKind, id, i
 		if r.InUse != 0 {
 			return false, inUse
 		}
-		del := q.DeleteCategory
-		if kind == KindCounterparties {
-			del = q.DeleteCounterparty
-		}
+		del := map[ReferenceKind]func(context.Context, string) error{KindCategories: q.DeleteCategory, KindCounterparties: q.DeleteCounterparty}[kind]
 		if err := del(txCtx, id); isSQLiteCode(err, sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY) {
 			return false, inUse
 		} else {

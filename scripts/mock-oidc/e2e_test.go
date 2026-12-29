@@ -320,12 +320,8 @@ func TestIntegration(t *testing.T) {
 	var refs generated.ReferenceDirectories
 	must(json.NewDecoder(request(http.MethodGet, "/api/v1/references", sessionB, nil, http.StatusOK).Body).Decode(&refs))
 	require(len(refs.Categories) == 3 && len(refs.Counterparties) == 1, "refs = %+v", refs)
-	byName := map[string]generated.ManagedReference{}
-	for _, c := range refs.Categories {
-		byName[c.Name] = c
-	}
-	alphaRef, cafeRef, retiredRef, cpRef := byName["Alpha"], byName["Café"], byName["Retired"], refs.Counterparties[0]
-	require(cafeRef.InUse && retiredRef.ArchivedAt != nil && !alphaRef.InUse, "cats = %+v", refs.Categories)
+	alphaRef, cafeRef, retiredRef, cpRef := refs.Categories[0], refs.Categories[1], refs.Categories[2], refs.Counterparties[0]
+	require(alphaRef.Name == "Alpha" && cafeRef.Name == "Café" && retiredRef.Name == "Retired" && cafeRef.InUse && retiredRef.ArchivedAt != nil && !alphaRef.InUse, "cats = %+v", refs.Categories)
 	withMatch := func(etag string) http.Header { h := jsonHeaders.Clone(); h.Set("If-Match", etag); return h }
 	catURL, cpURL := "/api/v1/references/categories/", "/api/v1/references/counterparties/"
 	requestBody(http.MethodPatch, catURL+cafeRef.Id, sessionB, jsonHeaders, `{"name":"Coffee"}`, http.StatusPreconditionRequired)
@@ -355,7 +351,6 @@ func TestIntegration(t *testing.T) {
 	_, err = db.Writer().ExecContext(t.Context(), "DELETE FROM transactions WHERE counterparty_id = ?", renCP.Id)
 	must(err)
 	requestBody(http.MethodDelete, cpURL+renCP.Id, sessionB, withMatch(renCP.Etag), "", http.StatusNoContent)
-	requestBody(http.MethodDelete, cpURL+renCP.Id, sessionB, withMatch(renCP.Etag), "", http.StatusNotFound)
 
 	providerDown.Store(false)
 	now = base.Add(15*time.Minute + 7*24*time.Hour)

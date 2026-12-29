@@ -1020,133 +1020,137 @@ it("transactions: fixed dates, local instants, archived badge, pagination and in
   expect(document.activeElement).toBe(toEl);
 });
 
-it("references: conflict refresh failure, status comparison, restore offer and 401 in modal", async () => {
+it("references: entry review, uncertain gate, conflicts, restore and 401 in modal", async () => {
   const user = userEvent.setup();
   type R = Record<string, unknown>;
-  const u = (c: string) => `${c.repeat(8)}-1111-4111-8111-111111111111`;
-  const [cId, aId, pId] = [u("1"), u("2"), u("a")];
-  const cats: R[] = [
-    {
-      id: cId,
-      name: "Groceries",
-      etag: '"c1"',
-      group: "expense",
-      in_use: false,
-    },
-    {
-      id: aId,
-      name: "Straße",
-      etag: '"a1"',
-      group: "expense",
-      archived_at: "2026-01-10T00:00:00Z",
-      in_use: false,
-    },
-  ];
-  let cps: R[] = [
-    { id: pId, name: "Corner Shop", etag: '"p1"', in_use: false },
-  ];
-  const once = new Set(["c", "fail", "a", "p", "e"]);
+  const ts = "2026-01-10T00:00:00Z";
+  const archId = "22222222-1111-4111-8111-111111111111";
+  const g = { group: "expense" };
+  const mk = (id: string, name: string, etag: string, x?: R): R =>
+    Object.assign({ id, name, etag, in_use: false }, x);
+  const cat = mk(groceriesCat.id, "Groceries", '"c1"', g);
+  const arch = mk(archId, "Straße", '"a1"', { ...g, archived_at: ts });
+  const cp = mk("aaaaaaaa-1111-4111-8111-111111111111", "Corner Shop", '"p1"');
+  const dir = { categories: [cat, arch], counterparties: [cp] };
+  const setRef = (r: R, name: string, etag: string) =>
+    Object.assign(r, { name, etag });
+  const refRes: Response[] = [];
+  const writes: (() => Response)[] = [];
   const reqs: R[] = [];
+  const queue = (s: number, patch?: () => void, body: unknown = {}) =>
+    writes.push(() => {
+      patch?.();
+      return s === 204 ? new Response(null, { status: s }) : jsonRes(body, s);
+    });
+  const archErr = { code: "category_archived", category_id: archId };
   vi.stubGlobal("fetch", async (req: Request) => {
     const p = new URL(req.url).pathname;
     if (p === "/api/v1/session") return jsonRes({ csrf_token: "csrf-1" });
     if (p === "/api/v1/entry-suggestions") return jsonRes(emptySuggestions);
     if (p === "/api/v1/categories" && req.method === "GET")
-      return jsonRes({ categories: cats.filter((x) => !x["archived_at"]) });
-    if (p === "/api/v1/references")
-      return !once.has("c") && once.delete("fail")
-        ? jsonRes({}, 503)
-        : jsonRes({ categories: cats, counterparties: cps });
-    const body = req.method === "DELETE" ? null : ((await req.json()) as R);
+      return jsonRes({ categories: [cat] });
+    if (p === "/api/v1/references") return refRes.shift() ?? jsonRes(dir);
+    const body: unknown = req.method === "DELETE" ? null : await req.json();
     reqs.push({ method: req.method, etag: req.headers.get("if-match"), body });
-    if (p === "/api/v1/categories" || body?.["name"] === "STRASSE")
-      return jsonRes({ code: "category_archived", category_id: aId }, 409);
-    if (p.endsWith(cId) && once.delete("exp")) return jsonRes({}, 401);
-    if (req.method === "DELETE") {
-      if (!p.endsWith(pId)) return jsonRes({}, 404);
-      cps = [];
-      return new Response(null, { status: 204 });
-    }
-    const [list, i, k, alt, etag] = p.endsWith(aId)
-      ? [cats, 1, "e", "Hauptstraße", '"a2"']
-      : p.endsWith(cId) && body?.["archived"] === true
-        ? [cats, 0, "a", "Supermarket EU", '"c4"']
-        : p.endsWith(cId)
-          ? [cats, 0, "c", "Market", '"c2"']
-          : [cps, 0, "p", "Corner Deli", '"p2"'];
-    if (once.delete(k)) {
-      list[i] = { ...list[i], name: alt, etag };
-      return jsonRes({}, 412);
-    }
-    const ar = p.endsWith(aId) ? undefined : list[i]["archived_at"];
-    const name = body?.["name"] ?? list[i]["name"];
-    list[i] = { ...list[i], name, archived_at: ar };
-    return jsonRes(list[i], 200);
+    if (p === "/api/v1/categories") return jsonRes(archErr, 409);
+    return writes.shift()!();
   });
-  const hit = (el: HTMLElement, n: string) =>
-    user.click(within(el).getByRole("button", { name: n }));
+  const btnIn = (el: HTMLElement, n: string) =>
+    within(el).getByRole<HTMLButtonElement>("button", { name: n });
+  const qBtn = (n: string, el = document.body) =>
+    within(el).queryByRole("button", { name: n });
+  const hit = (el: HTMLElement, n: string) => user.click(btnIn(el, n));
   const row = async (t: string) => (await screen.findByText(t)).closest("li")!;
-  const dlg = (re: RegExp) => screen.findByRole("dialog", { name: re });
   const noDlg = () =>
     waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  const lastIs = (o: object) => expect(reqs.at(-1)).toMatchObject(o);
   const rename = async (t: string, next: string) => {
     await hit(await row(t), "Rename");
-    const d = await dlg(/rename/i);
+    const d = await screen.findByRole("dialog", { name: /rename/i });
     set(within(d).getByLabelText("New name"), next);
     await hit(d, "Save name");
     return d;
   };
-  const last = () => reqs.at(-1);
-
+  const reapply = async (d: HTMLElement, etag: string, name: string) => {
+    await hit(d, "Review my changes");
+    await hit(d, "Apply my changes");
+    await noDlg();
+    lastIs({ etag, body: { name } });
+  };
   renderApp("/entry");
   set(await screen.findByLabelText("Category name"), "STRASSE");
   await waitFor(() => expect(roleBtn("Create category").disabled).toBe(false));
   await user.click(roleBtn("Create category"));
   await screen.findByText(/Straße/);
-  await user.click(roleBtn("Restore category"));
-  await screen.findByText(/Hauptstraße/);
   await user.selectOptions(screen.getByLabelText("Category group"), "income");
-  expect(screen.queryByRole("button", { name: "Restore category" })).toBeNull();
+  expect(qBtn("Restore category")).toBeNull();
+  await user.selectOptions(screen.getByLabelText("Category group"), "expense");
+  await user.click(roleBtn("Create category"));
+  await screen.findByText(/Straße/);
+  queue(412, () => setRef(arch, "Hauptstraße", '"a2"'));
+  queue(200, () => delete arch["archived_at"]);
+  await user.click(roleBtn("Restore category"));
+  await screen.findByText(/Reviewed: Straße \(Archived\)\. Saved: Hauptstraße/);
+  expect(qBtn("Apply my changes")).toBeNull();
+  expect(roleBtn("Use saved version")).toBeTruthy();
+  await user.click(roleBtn("Review my changes"));
+  lastIs({ etag: '"a1"' });
+  await user.click(roleBtn("Apply my changes"));
+  await screen.findByText("Category restored.");
+  lastIs({ etag: '"a2"', body: { archived: false } });
   await user.click(screen.getByRole("link", { name: "References" }));
-  await actDialog(user, /discard unsaved changes/i, "Discard");
+  queue(412, () => {
+    setRef(cat, "Market", '"c2"');
+    refRes.push(jsonRes({}, 503));
+  });
+  queue(200, () => setRef(cat, "Supermarket", '"c3"'));
   const cDlg = await rename("Groceries", "Supermarket");
   expect(cDlg.textContent).not.toMatch(/deleted elsewhere/i);
   await hit(cDlg, "Retry refresh");
   await within(cDlg).findByText(/Market.*Supermarket/);
-  await hit(cDlg, "Review my changes");
-  await hit(cDlg, "Apply my changes");
-  await noDlg();
-  expect(last()).toMatchObject({ etag: '"c2"', body: { name: "Supermarket" } });
+  await reapply(cDlg, '"c2"', "Supermarket");
+  queue(412, () => setRef(cat, "Supermarket EU", '"c4"'));
   await hit(await row("Supermarket"), "Archive");
-  const aDlg = await dlg(/concurrent change/i);
+  const aDlg = await screen.findByRole("dialog");
   expect(aDlg.textContent).toMatch(/Active.*Supermarket EU.*Active/i);
   await hit(aDlg, "Use saved version");
+  queue(409, undefined, archErr);
+  queue(409, undefined, archErr);
+  queue(200);
   const colDlg = await rename("Supermarket EU", "STRASSE");
+  await within(colDlg).findByText(/already exists/i);
+  expect(qBtn("Restore category", colDlg)).toBeNull();
+  arch["archived_at"] = ts;
+  await hit(colDlg, "Save name");
   await within(colDlg).findByText(/Hauptstraße/);
   await hit(colDlg, "Restore category");
   await noDlg();
-  expect(last()).toMatchObject({ etag: '"a2"', body: { archived: false } });
-  const actDlg = await rename("Supermarket EU", "STRASSE");
-  await within(actDlg).findByText(/already exists/i);
-  expect(
-    within(actDlg).queryByRole("button", { name: "Restore category" }),
-  ).toBeNull();
-  await hit(actDlg, "Cancel");
-  once.add("exp");
+  lastIs({ etag: '"a2"', body: { archived: false } });
+  queue(401);
   const eDlg = await rename("Supermarket EU", "Draft Kept");
   await within(eDlg).findByRole("link", { name: /sign in in a new tab/i });
-  const inp = within(eDlg).getByLabelText<HTMLInputElement>("New name");
-  expect(inp.value).toBe("Draft Kept");
+  expect(within(eDlg).getByDisplayValue("Draft Kept")).toBeTruthy();
   await hit(eDlg, "Check session");
   await waitFor(() => expect(within(eDlg).queryByText(/session/i)).toBeNull());
   await hit(eDlg, "Cancel");
+  queue(412, () => setRef(cp, "Corner Deli", '"p2"'));
+  queue(200, () => setRef(cp, "Corner Bakery", '"p3"'));
+  queue(503, () => refRes.push(jsonRes({}, 503)));
   const pDlg = await rename("Corner Shop", "Corner Bakery");
   expect(pDlg.textContent).toMatch(/Corner Deli.*Corner Bakery/);
-  await hit(pDlg, "Use saved version");
-  await hit(await row("Corner Deli"), "Delete");
+  await reapply(pDlg, '"p2"', "Corner Bakery");
+  await rename("Corner Bakery", "Uncertain");
+  await expectAlert(/could not refresh references/i);
+  const cpLi = await row("Corner Bakery");
+  expect(btnIn(cpLi, "Rename").disabled).toBe(true);
+  await user.click(roleBtn("Retry"));
+  await waitFor(() => expect(btnIn(cpLi, "Rename").disabled).toBe(false));
+  queue(204, () => (dir.counterparties = []));
+  queue(404);
+  await hit(cpLi, "Delete");
   await actDialog(user, /delete counterparty/i, "Delete");
   await hit(await row("Hauptstraße"), "Delete");
   await actDialog(user, /delete category/i, "Delete");
-  expect(reqs.at(-2)).toMatchObject({ method: "DELETE", etag: '"p2"' });
+  expect(reqs.at(-2)).toMatchObject({ method: "DELETE", etag: '"p3"' });
   await expectAlert(/deleted elsewhere/i);
 });

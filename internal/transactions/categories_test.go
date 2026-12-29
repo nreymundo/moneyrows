@@ -190,22 +190,17 @@ func TestReferenceLifecycleETagAndDeletion(t *testing.T) {
 		return r
 	}
 	exp, other, inc := mkCat("Groceries", transactions.GroupExpense), mkCat("Straße", transactions.GroupExpense), mkCat("Salary", transactions.GroupIncome)
+	t1Upd, t2Upd := now.UnixMilli(), now.Add(time.Hour).UnixMilli()
 	r1, err := mkTx(exp.ID, "Corner Shop")
 	must(err)
 	*now = now.Add(time.Hour)
 	r2, err := mkTx(exp.ID, "Corner Shop")
 	must(err)
 	exec("UPDATE transactions SET deleted_at = ? WHERE id = ?", now.UnixMilli(), r2.ID)
-	var t1Upd, t2Upd int64
-	must(db.Reader().QueryRowContext(ctx, "SELECT updated_at FROM transactions WHERE id = ?", r1.ID).Scan(&t1Upd))
-	must(db.Reader().QueryRowContext(ctx, "SELECT updated_at FROM transactions WHERE id = ?", r2.ID).Scan(&t2Upd))
 	refs, err := svc.ListReferences(ctx)
 	must(err)
-	findCat := func(id string) transactions.ManagedReference {
-		return refs.Categories[slices.IndexFunc(refs.Categories, func(c transactions.ManagedReference) bool { return c.ID == id })]
-	}
-	catRef, cpRef := findCat(exp.ID), refs.Counterparties[0]
-	check(catRef.InUse && catRef.ArchivedAt == nil && cpRef.InUse && !findCat(other.ID).InUse, "refs=%+v/%+v", catRef, cpRef)
+	catRef, otherRef, incRef, cpRef := refs.Categories[0], refs.Categories[1], refs.Categories[2], refs.Counterparties[0]
+	check(catRef.ID == exp.ID && otherRef.ID == other.ID && incRef.ID == inc.ID && catRef.InUse && catRef.ArchivedAt == nil && cpRef.InUse && !otherRef.InUse, "refs=%+v/%+v", catRef, cpRef)
 	for _, bad := range []string{"*", cpRef.ETag} {
 		_, err = svc.UpdateReference(ctx, catK, exp.ID, bad, transactions.UpdateReferenceInput{Name: sp("X")})
 		check(errors.Is(err, transactions.ErrPreconditionFailed), "etag %q err=%v", bad, err)
@@ -217,13 +212,13 @@ func TestReferenceLifecycleETagAndDeletion(t *testing.T) {
 	check(renCat.Name == "Supermarket" && renCat.Group == transactions.GroupExpense && caseCat.Name == "SUPERMARKET" && caseCat.ETag != renCat.ETag && mkCat("Groceries", transactions.GroupExpense).ID != exp.ID, "ren=%+v/%+v", renCat, caseCat)
 	_, err = svc.UpdateReference(ctx, catK, exp.ID, caseCat.ETag, transactions.UpdateReferenceInput{Name: sp("STRASSE")})
 	check(errors.Is(err, transactions.ErrCategoryExists), "dup rename err=%v", err)
-	check(upd(catK, other.ID, findCat(other.ID).ETag, nil, &tTrue).ArchivedAt != nil, "other not archived")
+	check(upd(catK, other.ID, otherRef.ETag, nil, &tTrue).ArchivedAt != nil, "other not archived")
 	var ce *transactions.CategoryConflictError
 	_, err = svc.CreateCategory(ctx, "  STRASSE ", transactions.GroupExpense)
-	check(errors.As(err, &ce) && errors.Is(err, transactions.ErrCategoryArchived) && ce.CategoryID == other.ID, "archived create=%v", err)
+	check(errors.As(err, &ce) && ce.Archived && ce.CategoryID == other.ID, "archived create=%v", err)
 	_, err = svc.UpdateReference(ctx, catK, exp.ID, caseCat.ETag, transactions.UpdateReferenceInput{Name: sp("STRASSE")})
 	check(errors.As(err, &ce) && ce.Archived && ce.CategoryID == other.ID, "archived rename=%v", err)
-	upd(catK, inc.ID, findCat(inc.ID).ETag, sp("SUPERMARKET"), nil)
+	upd(catK, inc.ID, incRef.ETag, sp("SUPERMARKET"), nil)
 	archExp := upd(catK, exp.ID, caseCat.ETag, nil, &tTrue)
 	check(archExp.ArchivedAt != nil && upd(catK, exp.ID, archExp.ETag, nil, &tTrue).ETag == archExp.ETag, "archive ETag")
 	activeCats, err := svc.ListActiveCategories(ctx)

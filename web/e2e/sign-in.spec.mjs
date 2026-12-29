@@ -384,21 +384,21 @@ test("browse transactions: inclusive range, clear, empty, responsive sort/expand
   await expectNoHorizontalOverflow(page);
 });
 
-test("rename and archive category preserving existing record and excluding from entry", async ({
-  page,
-}, { project }) => {
+test("references: rename, archive, history and restore", async ({ page }, {
+  project,
+}) => {
   const n = project.name;
   const [orig, renamed, cp] = [`Transit ${n}`, `Commute ${n}`, `Metro ${n}`];
   const row = (t) => page.locator("li", { hasText: t });
   const btn = (el, name) => el.getByRole("button", { name });
+  const nav = (name) => page.getByRole("link", { name }).click();
   await page.goto("/entry");
   await createCategory(page, orig);
   await field(page, "Amount (EUR)").fill("14.50");
   await field(page, "Merchant").fill(cp);
   await pickCategory(page, orig);
   await submitTx(page);
-  await page.getByRole("link", { name: "References" }).click();
-  await expect(page.getByRole("heading", { name: "References" })).toBeVisible();
+  await nav("References");
   await expect(row(orig)).toContainText(/Active.*In use/);
   await expect(btn(row(orig), "Delete")).toBeDisabled();
   await expect(row(cp)).toContainText("In use");
@@ -413,16 +413,14 @@ test("rename and archive category preserving existing record and excluding from 
   await btn(row(renamed), "Archive").click();
   await expect(row(renamed)).toContainText(/Archived.*In use/);
   await shot(page, project, "references-archived");
-  await page.getByRole("link", { name: "Transactions" }).click();
+  await nav("Transactions");
   const txRow = page.locator("tbody tr, li.tx-card", { hasText: cp });
-  await expect(txRow).toContainText(renamed);
-  await expect(txRow).toContainText("Archived");
+  await expect(txRow).toContainText(new RegExp(`${renamed}.*Archived`));
   await expect(txRow).not.toContainText(orig);
-  await page.getByRole("link", { name: "Entry" }).click();
+  await nav("Entry");
   await field(page, "Category").click();
   const sheet = page.getByRole("dialog", { name: "Select category" });
-  const item = sheet.getByRole("button", { name: renamed, exact: true });
-  await expect(item).toHaveCount(0);
+  await expect(btn(sheet, renamed)).toHaveCount(0);
   await page.keyboard.press("Escape");
   await field(page, "Category name").fill(renamed.toUpperCase());
   await btn(page, "Create category").click();
