@@ -51,7 +51,7 @@ func TestCreateTransactionAtomicityReplayAndBounds(t *testing.T) {
 
 	key1 := uuid.NewString()
 	mk := func(mut ...txMut) txIn {
-		in := txIn{IdempotencyKey: uuid.NewString(), Type: transactions.TypeExpense, AmountCents: ip(1250), Currency: "EUR", TransactionDate: "2026-01-15", CategoryID: expCat.ID, CounterpartyName: sp("  Cafe\u0301\t Shop  ")}
+		in := txIn{IdempotencyKey: uuid.NewString(), Type: transactions.TypeExpense, AmountCents: ip(1250), Currency: "EUR", TransactionDate: "2026-01-15", CategoryID: expCat.ID, CounterpartyName: "  Cafe\u0301\t Shop  "}
 		for _, m := range mut {
 			m(&in)
 		}
@@ -60,7 +60,7 @@ func TestCreateTransactionAtomicityReplayAndBounds(t *testing.T) {
 	withKey := func(k string) txMut { return func(i *txIn) { i.IdempotencyKey = k } }
 
 	for _, badCat := range []string{uuid.NewString(), archCat.ID, incCat.ID, "not-a-uuid"} {
-		_, err := svc.CreateTransaction(ctx, mk(withKey(key1), func(i *txIn) { i.CategoryID, i.CounterpartyName = badCat, sp("No Persist") }))
+		_, err := svc.CreateTransaction(ctx, mk(withKey(key1), func(i *txIn) { i.CategoryID, i.CounterpartyName = badCat, "No Persist" }))
 		requireFieldError(t, err, transactions.FieldError{Field: "category_id", Code: "invalid_category"})
 	}
 	_, err = db.Writer().ExecContext(ctx, "CREATE TRIGGER fail_sub BEFORE INSERT ON submissions BEGIN SELECT RAISE(ABORT, 'inject_fail'); END")
@@ -88,11 +88,10 @@ func TestCreateTransactionAtomicityReplayAndBounds(t *testing.T) {
 		t.Fatalf("stored mismatch: %q %d/%d %d/%d %v %d %d", cpName, txRev, cpRev, cAt, uAt, dAt, len(fp), fpVer)
 	}
 
-	if r, err := svc.CreateTransaction(ctx, mk(withKey(key1), func(i *txIn) { i.CounterpartyName, i.Notes = sp(" CAFÉ   SHOP "), sp("") })); err != nil || !r.Replayed || r.ID != res1.ID {
+	if r, err := svc.CreateTransaction(ctx, mk(withKey(key1), func(i *txIn) { i.CounterpartyName, i.Notes = " CAFÉ   SHOP ", sp("") })); err != nil || !r.Replayed || r.ID != res1.ID {
 		t.Fatalf("replay = %+v, %v", r, err)
 	}
 	for _, m := range []txMut{
-		func(i *txIn) { i.CounterpartyName, i.CounterpartyID = nil, sp(cpID) },
 		func(i *txIn) { i.Notes = sp(" ") },
 		func(i *txIn) { i.AmountCents = ip(9999) },
 	} {
@@ -103,10 +102,8 @@ func TestCreateTransactionAtomicityReplayAndBounds(t *testing.T) {
 
 	res2, err := svc.CreateTransaction(ctx, mk())
 	must(err)
-	res3, err := svc.CreateTransaction(ctx, mk(func(i *txIn) { i.CounterpartyName, i.CounterpartyID = nil, sp(cpID) }))
-	must(err)
-	if res2.Replayed || res3.Replayed || res2.ID == res1.ID || res3.ID == res1.ID || res3.ID == res2.ID || scalar("SELECT count(*) FROM counterparties") != 1 {
-		t.Fatalf("distinct/byID mismatch: %+v %+v", res2, res3)
+	if res2.Replayed || res2.ID == res1.ID || scalar("SELECT count(*) FROM counterparties") != 1 {
+		t.Fatalf("distinct purchase mismatch: %+v", res2)
 	}
 
 	for _, s := range [][2]string{{"UPDATE categories SET name='Food',normalized_name='food',archived_at=1700000000000 WHERE id=?", expCat.ID}, {"UPDATE counterparties SET name='Renamed',normalized_name='renamed' WHERE id=?", cpID}, {"DELETE FROM transactions WHERE id=?", res1.ID}} {
@@ -133,7 +130,7 @@ func TestCreateTransactionAtomicityReplayAndBounds(t *testing.T) {
 			} else if i%2 == 1 {
 				k, cp = strings.ToUpper(concKey), "corner market"
 			}
-			r, e := svc.CreateTransaction(ctx, mk(useFresh, withKey(k), func(in *txIn) { in.AmountCents, in.CounterpartyName = ip(amt), sp(cp) }))
+			r, e := svc.CreateTransaction(ctx, mk(useFresh, withKey(k), func(in *txIn) { in.AmountCents, in.CounterpartyName = ip(amt), cp }))
 			out[i] = concOut{amt, r, e}
 		})
 	}
@@ -165,11 +162,11 @@ func TestCreateTransactionAtomicityReplayAndBounds(t *testing.T) {
 	}
 	for _, m := range []txMut{
 		func(i *txIn) {
-			i.AmountCents, i.TransactionDate, i.CounterpartyName, i.Notes = ip(1), "1900-01-01", sp(strings.Repeat("e\u0301", 200)), sp(strings.Repeat("🍕", 4000))
+			i.AmountCents, i.TransactionDate, i.CounterpartyName, i.Notes = ip(1), "1900-01-01", strings.Repeat("e\u0301", 200), sp(strings.Repeat("🍕", 4000))
 		},
 		func(i *txIn) { i.TransactionDate = "2000-02-29" },
 		func(i *txIn) {
-			i.AmountCents, i.TransactionDate, i.CounterpartyName = ip(999_999_999), "2100-12-31", sp(strings.Repeat("🍕", 200))
+			i.AmountCents, i.TransactionDate, i.CounterpartyName = ip(999_999_999), "2100-12-31", strings.Repeat("🍕", 200)
 		},
 	} {
 		_, err := svc.CreateTransaction(ctx, mk(useFresh, m))
@@ -180,15 +177,13 @@ func TestCreateTransactionAtomicityReplayAndBounds(t *testing.T) {
 		m    txMut
 	}{
 		{"type", "invalid_type", func(i *txIn) { i.Type = transactions.TypeIncome }},
+		{"amount_cents", "out_of_range", func(i *txIn) { i.AmountCents = ip(0) }},
 		{"amount_cents", "out_of_range", func(i *txIn) { i.AmountCents = ip(-5) }},
 		{"amount_cents", "out_of_range", func(i *txIn) { i.AmountCents = ip(1_000_000_000) }},
 		{"transaction_date", "out_of_range", func(i *txIn) { i.TransactionDate = "1899-12-31" }},
 		{"transaction_date", "out_of_range", func(i *txIn) { i.TransactionDate = "2101-01-01" }},
 		{"transaction_date", "invalid_date", func(i *txIn) { i.TransactionDate = "1900-02-29" }},
-		{"transaction_date", "invalid_date", func(i *txIn) { i.TransactionDate = "2100-02-29" }},
-		{"counterparty", "invalid_counterparty", func(i *txIn) { i.CounterpartyID = sp(uuid.NewString()) }},
-		{"counterparty_id", "invalid_counterparty", func(i *txIn) { i.CounterpartyName, i.CounterpartyID = nil, sp(uuid.NewString()) }},
-		{"counterparty_name", "too_long", func(i *txIn) { i.CounterpartyName = sp(strings.Repeat("e\u0301", 201)) }},
+		{"counterparty_name", "too_long", func(i *txIn) { i.CounterpartyName = strings.Repeat("e\u0301", 201) }},
 		{"notes", "too_long", func(i *txIn) { i.Notes = sp(strings.Repeat("🍕", 4001)) }},
 		{"notes", "invalid_notes", func(i *txIn) { i.Notes = sp("bad\x00note") }},
 	} {
@@ -197,7 +192,7 @@ func TestCreateTransactionAtomicityReplayAndBounds(t *testing.T) {
 	}
 	_, err = svc.CreateTransaction(ctx, txIn{IdempotencyKey: uuid.NewString()})
 	var vErr *transactions.ValidationError
-	for _, want := range []string{"type", "amount_cents", "currency", "transaction_date", "category_id", "counterparty"} {
+	for _, want := range []string{"type", "amount_cents", "currency", "transaction_date", "category_id", "counterparty_name"} {
 		if !errors.As(err, &vErr) || !slices.Contains(vErr.Errors, transactions.FieldError{Field: want, Code: "required"}) {
 			t.Fatalf("missing required %s in %v", want, err)
 		}

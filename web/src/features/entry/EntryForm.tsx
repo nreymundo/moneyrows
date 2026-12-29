@@ -20,6 +20,7 @@ const FMAP: Record<string, F> = {
   amount_cents: "amt",
   transaction_date: "date",
   category_id: "cat",
+  counterparty_name: "cp",
   notes: "notes",
 };
 
@@ -33,13 +34,11 @@ const normName = (raw: string) =>
     .normalize("NFC");
 
 export const validateName = (raw: string, label: string): string | null => {
-  if (raw.includes("\0")) return `Enter a valid ${label}.`;
   const s = normName(raw);
-  return !s
-    ? `Enter a ${label}.`
-    : [...s].length > 200
-      ? "Max 200 chars."
-      : null;
+  if (!s) return `Enter a ${label.toLowerCase()}.`;
+  return [...s].length > 200
+    ? `${label} must be 200 characters or fewer.`
+    : null;
 };
 
 export const parseAmount = (raw: string): number | string => {
@@ -67,10 +66,8 @@ export const parseDate = (raw: string): string | null => {
   return iso >= "1900-01-01" && iso <= "2100-12-31" ? iso : null;
 };
 
-export const validateNotes = (raw: string): string | null => {
-  if (raw.includes("\0")) return "Invalid notes.";
-  return [...raw].length > 4000 ? "Max 4,000 chars." : null;
-};
+export const validateNotes = (raw: string): string | null =>
+  [...raw].length > 4000 ? "Max 4,000 chars." : null;
 
 const blank = (): Record<F, string> => ({
   amt: "",
@@ -113,7 +110,7 @@ export default function EntryForm(p: {
       },
       date: (v) => (parseDate(v) ? null : "Enter DD/MM/YYYY (1900–2100)."),
       cp: (v) =>
-        validateName(v, isExpense ? "merchant name" : "counterparty name"),
+        validateName(v, isExpense ? "Merchant name" : "Counterparty name"),
       cat: (v) =>
         p.categories.some((c) => c.id === v) ? null : "Select a category.",
       notes: validateNotes,
@@ -125,7 +122,6 @@ export default function EntryForm(p: {
   const dirty = form.isDirty() || uncertain;
   useEffect(() => {
     onDirtyChange(dirty);
-    return () => onDirtyChange(false);
   }, [dirty, onDirtyChange]);
 
   const catId = p.categories.some((c) => c.id === form.values.cat)
@@ -171,9 +167,7 @@ export default function EntryForm(p: {
       if (code === 403) p.onSessionRefresh();
       let first: F | undefined;
       for (const e of (r.error as S["Problem"] | undefined)?.errors ?? []) {
-        const f =
-          FMAP[e.field] ??
-          (e.field.startsWith("counterparty") ? "cp" : undefined);
+        const f = FMAP[e.field];
         if (!f) continue;
         const msg =
           e.code === "invalid_category"
@@ -185,13 +179,10 @@ export default function EntryForm(p: {
           void qc.invalidateQueries({ queryKey: ["categories"] });
       }
       if (first) return focusOn(first);
-      const msg =
-        code === 403
-          ? "Access denied."
-          : code === 409
-            ? "Submission conflicted."
-            : "Could not save expense.";
-      setNotice(["err", msg]);
+      setNotice([
+        "err",
+        code === 403 ? "Access denied." : "Could not save expense.",
+      ]);
     },
     onError: failUncertain,
   });
@@ -230,12 +221,8 @@ export default function EntryForm(p: {
     const res = form.validate();
     if (res.hasErrors)
       return focusOn(ORDER.find((k) => Boolean(res.errors[k])));
-    if (typeof navigator !== "undefined" && navigator.onLine === false)
-      return setNotice(["err", "You are offline. Reconnect and try again."]);
     const v = form.getValues();
     const cents = parseAmount(v.amt) as number;
-    const isoDate = parseDate(v.date);
-    if (!isoDate) return;
     keyRef.current ??= crypto.randomUUID().toLowerCase();
     const cat = p.categories.find((c) => c.id === catId)?.name ?? "";
     save.mutate({
@@ -244,7 +231,7 @@ export default function EntryForm(p: {
         type: "expense",
         amount_cents: cents,
         currency: "EUR",
-        transaction_date: isoDate,
+        transaction_date: parseDate(v.date) ?? "",
         category_id: catId,
         counterparty_name: v.cp,
         ...(v.notes ? { notes: v.notes } : {}),

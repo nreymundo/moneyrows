@@ -26,23 +26,23 @@ var (
 
 type (
 	CreateTransactionInput struct {
-		IdempotencyKey, Currency, TransactionDate, CategoryID string
-		Type                                                  TransactionType
-		AmountCents                                           *int64
-		CounterpartyID, CounterpartyName, Notes               *string
+		IdempotencyKey, Currency, TransactionDate, CategoryID, CounterpartyName string
+		Type                                                                    TransactionType
+		AmountCents                                                             *int64
+		Notes                                                                   *string
 	}
 	CreateTransactionResult struct {
 		ID       string
 		Replayed bool
 	}
 	normalizedExpense struct {
-		key, date, categoryID, cpKind, cpVal, cpDisplay, notes string
-		amountCents                                            int64
+		key, date, categoryID, cpDisplay, cpNorm, notes string
+		amountCents                                     int64
 	}
 )
 
 func parseUUIDv4(raw string, allowUpper bool) (string, bool) {
-	if len(raw) != 36 || raw[8] != '-' || raw[13] != '-' || raw[18] != '-' || raw[23] != '-' {
+	if len(raw) != 36 {
 		return "", false
 	}
 	id, err := uuid.Parse(raw)
@@ -75,19 +75,8 @@ func validateTransactionInput(in CreateTransactionInput) (normalizedExpense, err
 	}
 	_, validCat := parseUUIDv4(in.CategoryID, false)
 	req(in.CategoryID == "", !validCat, "category_id", "invalid_category")
-	switch {
-	case in.CounterpartyID == nil && in.CounterpartyName == nil, in.CounterpartyID != nil && in.CounterpartyName != nil:
-		req(in.CounterpartyID == nil, true, "counterparty", "invalid_counterparty")
-	case in.CounterpartyID != nil:
-		out.cpKind = "id"
-		if id, valid := parseUUIDv4(*in.CounterpartyID, false); req(*in.CounterpartyID == "", !valid, "counterparty_id", "invalid_counterparty") {
-			out.cpVal = id
-		}
-	default:
-		out.cpKind = "name"
-		if d, n, code := normalizeName(*in.CounterpartyName); req(false, code != "", "counterparty_name", code) {
-			out.cpDisplay, out.cpVal = d, n
-		}
+	if d, n, code := normalizeName(in.CounterpartyName); req(false, code != "", "counterparty_name", code) {
+		out.cpDisplay, out.cpNorm = d, n
 	}
 	if in.Notes != nil {
 		if req(false, !utf8.ValidString(*in.Notes) || strings.ContainsRune(*in.Notes, 0), "notes", "invalid_notes") &&
@@ -106,7 +95,7 @@ func submissionFingerprint(version int64, tx normalizedExpense) ([32]byte, error
 		return [32]byte{}, errors.New("unsupported submission fingerprint version")
 	}
 	var b []byte
-	for _, f := range []string{"moneyrows.submission.v1", string(TypeExpense), strconv.FormatInt(tx.amountCents, 10), "EUR", tx.date, tx.categoryID, tx.cpKind, tx.cpVal, tx.notes} {
+	for _, f := range []string{"moneyrows.submission.v1", string(TypeExpense), strconv.FormatInt(tx.amountCents, 10), "EUR", tx.date, tx.categoryID, "name", tx.cpNorm, tx.notes} {
 		b = binary.BigEndian.AppendUint64(b, uint64(len(f)))
 		b = append(b, f...)
 	}
@@ -145,31 +134,19 @@ func (s *Service) CreateTransaction(ctx context.Context, input CreateTransaction
 		return fail(subErr)
 	}
 
-	var refErrs []FieldError
 	if cat, catErr := q.GetCategoryForEntry(txCtx, normTx.categoryID); errors.Is(catErr, sql.ErrNoRows) || (catErr == nil && (cat.ArchivedAt.Valid || CategoryGroup(cat.CategoryGroup) != GroupExpense)) {
-		refErrs = append(refErrs, FieldError{Field: "category_id", Code: "invalid_category"})
+		return CreateTransactionResult{}, &ValidationError{Errors: []FieldError{{Field: "category_id", Code: "invalid_category"}}}
 	} else if catErr != nil {
 		return fail(catErr)
 	}
-	if normTx.cpKind == "id" {
-		if _, cpErr := q.GetCounterpartyByID(txCtx, normTx.cpVal); errors.Is(cpErr, sql.ErrNoRows) {
-			refErrs = append(refErrs, FieldError{Field: "counterparty_id", Code: "invalid_counterparty"})
-		} else if cpErr != nil {
-			return fail(cpErr)
-		}
-	}
-	if len(refErrs) > 0 {
-		return CreateTransactionResult{}, &ValidationError{Errors: refErrs}
-	}
 
-	nowMs, cpID := s.now().UnixMilli(), normTx.cpVal
-	if normTx.cpKind == "name" {
-		if cpID, err = q.GetCounterpartyByNormalizedName(txCtx, normTx.cpVal); errors.Is(err, sql.ErrNoRows) {
-			var newCP uuid.UUID
-			if newCP, err = uuid.NewRandom(); err == nil {
-				cpID = newCP.String()
-				err = q.CreateCounterparty(txCtx, cpID, normTx.cpDisplay, normTx.cpVal, nowMs)
-			}
+	nowMs := s.now().UnixMilli()
+	cpID, err := q.GetCounterpartyByNormalizedName(txCtx, normTx.cpNorm)
+	if errors.Is(err, sql.ErrNoRows) {
+		var newCP uuid.UUID
+		if newCP, err = uuid.NewRandom(); err == nil {
+			cpID = newCP.String()
+			err = q.CreateCounterparty(txCtx, cpID, normTx.cpDisplay, normTx.cpNorm, nowMs)
 		}
 	}
 	txID, idErr := uuid.NewRandom()

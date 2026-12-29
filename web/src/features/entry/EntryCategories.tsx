@@ -64,7 +64,7 @@ export default function EntryCategories(p: Props) {
     mode: "controlled",
     initialValues: { name: "", group: "expense" },
     validateInputOnBlur: true,
-    validate: { name: (v) => validateName(v, "category name") },
+    validate: { name: (v) => validateName(v, "Category name") },
   });
 
   const { onDraftChange } = p;

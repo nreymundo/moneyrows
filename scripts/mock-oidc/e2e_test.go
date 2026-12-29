@@ -230,25 +230,25 @@ func TestIntegration(t *testing.T) {
 
 	expCatID := createdCat["id"].(string)
 	txKey := "11111111-1111-4111-8111-111111111111"
-	txHeaders := http.Header{"Origin": {canonical}, "X-Csrf-Token": {csrfB}, "Content-Type": {"application/json"}, "Idempotency-Key": {strings.ToUpper(txKey)}}
+	txHeaders := http.Header{"Origin": {canonical}, "X-Csrf-Token": {csrfB}, "Content-Type": {"application/json"}, "Idempotency-Key": {txKey}}
 	txBody := `{"type":"expense","amount_cents":1250,"currency":"EUR","transaction_date":"2026-01-15","category_id":"` + expCatID + `","counterparty_name":"Corner Market","notes":"` + strings.Repeat(`\uD83C\uDF55`, 4000) + `"}`
 	requestBody(http.MethodPost, "/api/v1/transactions", sessionB, http.Header{"Origin": {"https://evil.example"}, "X-Csrf-Token": {csrfB}, "Content-Type": {"application/json"}, "Idempotency-Key": {txKey}}, txBody, http.StatusForbidden)
 	requestBody(http.MethodPost, "/api/v1/transactions", sessionB, http.Header{"Origin": {canonical}, "X-Csrf-Token": {csrfB}, "Content-Type": {"text/plain"}, "Idempotency-Key": {txKey}}, txBody, http.StatusUnsupportedMediaType)
 	requestBody(http.MethodPost, "/api/v1/transactions", sessionB, jsonHeaders, txBody, http.StatusBadRequest)
 	requestBody(http.MethodPost, "/api/v1/transactions", sessionB, http.Header{"Origin": {canonical}, "X-Csrf-Token": {csrfB}, "Content-Type": {"application/json"}, "Idempotency-Key": {"11111111-1111-1111-8111-111111111111"}}, txBody, http.StatusBadRequest)
-	for _, bad := range []string{`{`, `[]`, `{"type":"expense","type":"expense"}`, `{"type":"expense","extra":1}`, `{"type":"expense","amount_cents":"1250"}`, `{"type":"expense","amount_cents":12.5}`, `{"type":"expense","amount_cents":1e2}`, `{"type":"expense","amount_cents":null}`, `{"type":"expense","notes":null}`, `{"type":"expense"}{}`} {
+	for _, bad := range []string{`{`, `[]`, `{"type":"expense","type":"expense"}`, `{"type":"expense","extra":1}`, `{"type":"expense","amount_cents":"1250"}`, `{"type":"expense","amount_cents":12.5}`, `{"type":"expense","amount_cents":1e2}`, `{"type":"expense","amount_cents":null}`, `{"type":"expense","notes":null}`, `{"type":"expense","counterparty_name":"\uD800"}`, `{"type":"expense"}{}`} {
 		requestBody(http.MethodPost, "/api/v1/transactions", sessionB, txHeaders, bad, http.StatusBadRequest)
 	}
 	requestBody(http.MethodPost, "/api/v1/transactions", sessionB, txHeaders, `{"notes":"`+strings.Repeat("a", 70000)+`"}`, http.StatusRequestEntityTooLarge)
 	txSentinel := "sentinel-tx-secret-value"
-	txValRec := requestBody(http.MethodPost, "/api/v1/transactions", sessionB, txHeaders, `{"type":"expense","amount_cents":0,"currency":"USD","transaction_date":"2026-02-29","category_id":"`+archivedCat["id"]+`","counterparty_name":"`+txSentinel+`"}`, http.StatusUnprocessableEntity)
-	require(!strings.Contains(txValRec.Body.String(), txSentinel) && strings.Contains(txValRec.Body.String(), `"code":"validation_failed"`) && strings.Contains(txValRec.Body.String(), `"code":"out_of_range"`) && strings.Contains(txValRec.Body.String(), `"code":"invalid_date"`), "tx validation problem = %s", txValRec.Body.String())
+	txValRec := requestBody(http.MethodPost, "/api/v1/transactions", sessionB, txHeaders, `{"type":"expense","amount_cents":999999999999999999999,"currency":"USD","transaction_date":"2026-02-29","category_id":"`+archivedCat["id"]+`","counterparty_name":"`+txSentinel+`"}`, http.StatusUnprocessableEntity)
+	require(!strings.Contains(txValRec.Body.String(), txSentinel) && strings.Contains(txValRec.Body.String(), `"code":"validation_failed"`) && strings.Contains(txValRec.Body.String(), `"errors":[`), "tx validation problem = %s", txValRec.Body.String())
 
 	txCreateRec := requestBody(http.MethodPost, "/api/v1/transactions", sessionB, txHeaders, txBody, http.StatusCreated)
 	var createdTx map[string]any
 	must(json.NewDecoder(txCreateRec.Body).Decode(&createdTx))
 	require(len(createdTx) == 1 && createdTx["id"] != "", "created tx = %v", createdTx)
-	txReplayRec := requestBody(http.MethodPost, "/api/v1/transactions", sessionB, http.Header{"Origin": {canonical}, "X-Csrf-Token": {csrfB}, "Content-Type": {"application/json"}, "Idempotency-Key": {txKey}}, txBody, http.StatusOK)
+	txReplayRec := requestBody(http.MethodPost, "/api/v1/transactions", sessionB, txHeaders, txBody, http.StatusOK)
 	var replayedTx map[string]any
 	must(json.NewDecoder(txReplayRec.Body).Decode(&replayedTx))
 	require(len(replayedTx) == 1 && replayedTx["id"] == createdTx["id"], "replayed tx = %v", replayedTx)

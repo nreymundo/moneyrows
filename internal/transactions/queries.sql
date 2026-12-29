@@ -18,11 +18,6 @@ SELECT category_group, archived_at
 FROM categories
 WHERE id = ?;
 
--- name: GetCounterpartyByID :one
-SELECT id
-FROM counterparties
-WHERE id = ?;
-
 -- name: GetCounterpartyByNormalizedName :one
 SELECT id
 FROM counterparties

@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"io"
 	"io/fs"
@@ -16,7 +17,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
-	"unicode/utf8"
 
 	"github.com/nreymundo/moneyrows/internal/auth"
 	"github.com/nreymundo/moneyrows/internal/diagnostics"
@@ -175,7 +175,7 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 
 var (
 	categoryFields    = map[string]bool{"name": false, "group": false}
-	transactionFields = map[string]bool{"type": false, "amount_cents": true, "currency": false, "transaction_date": false, "category_id": false, "counterparty_id": false, "counterparty_name": false, "notes": false}
+	transactionFields = map[string]bool{"type": false, "amount_cents": true, "currency": false, "transaction_date": false, "category_id": false, "counterparty_name": false, "notes": false}
 )
 
 func decodeStrictJSON(w http.ResponseWriter, r *http.Request, intField map[string]bool) (map[string]any, error) {
@@ -192,46 +192,47 @@ func decodeStrictJSON(w http.ResponseWriter, r *http.Request, intField map[strin
 	if errors.As(err, &maxErr) {
 		return nil, errPayloadTooLarge
 	}
-	if err != nil || !utf8.Valid(data) {
+	if err != nil {
 		return nil, errInvalidRequest
 	}
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.UseNumber()
-	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+	dec := jsontext.NewDecoder(bytes.NewReader(data))
+	if tok, err := dec.ReadToken(); err != nil || tok.Kind() != '{' {
 		return nil, errInvalidRequest
 	}
 	values := make(map[string]any, len(intField))
-	for dec.More() {
-		kTok, kErr := dec.Token()
-		key, kOk := kTok.(string)
+	for dec.PeekKind() != '}' {
+		kTok, kErr := dec.ReadToken()
+		if kErr != nil {
+			return nil, errInvalidRequest
+		}
+		key := kTok.String()
 		isInt, known := intField[key]
-		if kErr != nil || !kOk || !known {
+		if !known {
 			return nil, errInvalidRequest
 		}
-		if _, exists := values[key]; exists {
-			return nil, errInvalidRequest
-		}
-		vTok, vErr := dec.Token()
+		vTok, vErr := dec.ReadToken()
 		if vErr != nil {
 			return nil, errInvalidRequest
 		}
 		if isInt {
-			num, ok := vTok.(json.Number)
-			v, pErr := strconv.ParseInt(string(num), 10, 64)
-			if !ok || (pErr != nil && !errors.Is(pErr, strconv.ErrRange)) {
+			if vTok.Kind() != '0' {
+				return nil, errInvalidRequest
+			}
+			v, pErr := vTok.Int()
+			if pErr != nil && !errors.Is(pErr, strconv.ErrRange) {
 				return nil, errInvalidRequest
 			}
 			values[key] = v
-		} else if val, ok := vTok.(string); ok {
-			values[key] = val
+		} else if vTok.Kind() == '"' {
+			values[key] = vTok.String()
 		} else {
 			return nil, errInvalidRequest
 		}
 	}
-	if tok, err := dec.Token(); err != nil || tok != json.Delim('}') {
+	if _, err := dec.ReadToken(); err != nil {
 		return nil, errInvalidRequest
 	}
-	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+	if _, err := dec.ReadToken(); !errors.Is(err, io.EOF) {
 		return nil, errInvalidRequest
 	}
 	return values, nil
@@ -289,17 +290,14 @@ func (h *Handler) CreateTransaction(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, err)
 		return
 	}
-	opt := func(k string) *string {
-		if s, ok := fields[k].(string); ok {
-			return &s
-		}
-		return nil
-	}
 	str := func(k string) string { s, _ := fields[k].(string); return s }
 	in := transactions.CreateTransactionInput{
 		IdempotencyKey: keys[0], Type: transactions.TransactionType(str("type")), Currency: str("currency"),
 		TransactionDate: str("transaction_date"), CategoryID: str("category_id"),
-		CounterpartyID: opt("counterparty_id"), CounterpartyName: opt("counterparty_name"), Notes: opt("notes"),
+		CounterpartyName: str("counterparty_name"),
+	}
+	if s, ok := fields["notes"].(string); ok {
+		in.Notes = &s
 	}
 	if v, ok := fields["amount_cents"].(int64); ok {
 		in.AmountCents = &v

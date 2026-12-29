@@ -75,10 +75,10 @@ func seedSynthetic(ctx context.Context, db *database.DB) error {
 	if err != nil {
 		return err
 	}
-	amt, cp, notes := int64(4285), "Corner Market", "Weekly vegetables"
+	amt, notes := int64(4285), "Weekly vegetables"
 	_, err = svc.CreateTransaction(ctx, transactions.CreateTransactionInput{
 		IdempotencyKey: "00000000-0000-4000-8000-000000000001", Type: transactions.TypeExpense, AmountCents: &amt,
-		Currency: "EUR", TransactionDate: "2026-01-10", CategoryID: exp.ID, CounterpartyName: &cp, Notes: &notes,
+		Currency: "EUR", TransactionDate: "2026-01-10", CategoryID: exp.ID, CounterpartyName: "Corner Market", Notes: &notes,
 	})
 	return err
 }

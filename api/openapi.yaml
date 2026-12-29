@@ -55,7 +55,7 @@ paths:
     post:
       operationId: createTransaction
       summary: Create an expense transaction
-      description: "Records an expense transaction with a client-generated UUIDv4 Idempotency-Key (uppercase or lowercase hex canonicalized to lowercase). First commit returns 201 and matching replay returns 200 with only the original transaction ID; changed inputs return 409 idempotency_conflict. Requires type expense (other types arrive separately), explicit YYYY-MM-DD transaction_date within 1900-01-01 through 2100-12-31 inclusive, integer amount_cents 1 through 999999999, EUR currency, active expense category_id, optional notes up to 4000 Unicode code points, and exactly one of counterparty_name or browser-only counterparty_id. Request JSON bodies are limited to 65536 bytes (larger payloads fail with 413 payload_too_large). External v1 compatibility operation; bearer credentials arrive separately."
+      description: "Records an expense transaction with a client-generated UUIDv4 Idempotency-Key (uppercase or lowercase hex canonicalized to lowercase). First commit returns 201 and matching replay returns 200 with only the original transaction ID; changed inputs return 409 idempotency_conflict. Requires type expense (other types arrive separately), explicit YYYY-MM-DD transaction_date within 1900-01-01 through 2100-12-31 inclusive, integer amount_cents 1 through 999999999, EUR currency, active expense category_id, counterparty_name, and optional notes up to 4000 Unicode code points. Request JSON bodies are limited to 65536 bytes (larger payloads fail with 413 payload_too_large). External v1 compatibility operation; bearer credentials arrive separately."
       x-moneyrows-automation: true
       security: [{cookieAuth: [], csrfHeader: []}]
       parameters:
@@ -107,16 +107,15 @@ components:
     CreateTransactionRequest:
       type: object
       additionalProperties: false
-      required: [type, amount_cents, currency, transaction_date, category_id]
-      description: "Provide exactly one of counterparty_name or browser-only counterparty_id. Omit absent optional fields."
+      required: [type, amount_cents, currency, transaction_date, category_id, counterparty_name]
+      description: "Omit absent optional fields."
       properties:
         type: {type: string, enum: [expense], description: "Transaction type (expense only until multi-type entry lands)."}
         amount_cents: {type: integer, minimum: 1, maximum: 999999999, description: "Positive integer EUR minor units (EUR 0.01 through EUR 9,999,999.99 inclusive)."}
         currency: {type: string, enum: [EUR], description: Supported ISO 4217 currency code.}
         transaction_date: {type: string, pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", description: "Fixed local calendar date in YYYY-MM-DD from 1900-01-01 through 2100-12-31 inclusive."}
         category_id: {type: string, pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", description: Active compatible category UUIDv4.}
-        counterparty_name: {type: string, minLength: 1, description: Raw counterparty name; limited to 200 Unicode code points after display normalization. Mutually exclusive with counterparty_id.}
-        counterparty_id: {type: string, pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", description: Browser-only existing counterparty UUIDv4. Mutually exclusive with counterparty_name.}
+        counterparty_name: {type: string, minLength: 1, description: Raw counterparty name; limited to 200 Unicode code points after display normalization.}
         notes: {type: string, maxLength: 4000, description: "Optional notes limited to 4000 Unicode code points as entered; omitted and empty match on replay."}
     CreatedTransaction:
       type: object
@@ -126,7 +125,7 @@ components:
         id: {type: string, pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", description: Stable canonical lowercase UUIDv4 identifier of the created or replayed transaction.}
     FieldError:
       type: object
-      description: "Field error codes: name (required, too_long, invalid_name, category_exists), group (required, invalid_group), type (required, invalid_type), amount_cents (required, out_of_range), currency (required, invalid_currency), transaction_date (required, invalid_date, out_of_range), category_id (required, invalid_category), counterparty (required, invalid_counterparty), counterparty_id (required, invalid_counterparty), counterparty_name (required, too_long, invalid_name), notes (too_long, invalid_notes)."
+      description: "Field error codes: name (required, too_long, invalid_name, category_exists), group (required, invalid_group), type (required, invalid_type), amount_cents (required, out_of_range), currency (required, invalid_currency), transaction_date (required, invalid_date, out_of_range), category_id (required, invalid_category), counterparty_name (required, too_long, invalid_name), notes (too_long, invalid_notes)."
       additionalProperties: false
       required: [field, code]
       properties:
