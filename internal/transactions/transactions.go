@@ -35,8 +35,9 @@ type (
 		ID       string
 		Replayed bool
 	}
-	normalizedExpense struct {
+	normalizedTransaction struct {
 		key, date, categoryID, cpDisplay, cpNorm, notes string
+		txType                                          TransactionType
 		group                                           CategoryGroup
 		amountCents                                     int64
 	}
@@ -50,12 +51,12 @@ func parseUUIDv4(raw string, allowUpper bool) (string, bool) {
 	return id.String(), err == nil && id.Version() == 4 && id.Variant() == uuid.RFC4122 && (allowUpper || raw == id.String())
 }
 
-func validateTransactionInput(in CreateTransactionInput) (normalizedExpense, error) {
+func validateTransactionInput(in CreateTransactionInput) (normalizedTransaction, error) {
 	key, ok := parseUUIDv4(in.IdempotencyKey, true)
 	if !ok {
-		return normalizedExpense{}, ErrInvalidIdempotencyKey
+		return normalizedTransaction{}, ErrInvalidIdempotencyKey
 	}
-	out := normalizedExpense{key: key, date: in.TransactionDate, categoryID: in.CategoryID}
+	out := normalizedTransaction{key: key, date: in.TransactionDate, categoryID: in.CategoryID}
 	var errs []FieldError
 	req := func(empty, bad bool, field, code string) bool {
 		if empty {
@@ -66,8 +67,8 @@ func validateTransactionInput(in CreateTransactionInput) (normalizedExpense, err
 		return !empty && !bad
 	}
 
-	if g, gErr := EligibleGroup(in.Type); req(in.Type == "", in.Type != TypeExpense || gErr != nil, "type", "invalid_type") {
-		out.group = g
+	if g, gErr := EligibleGroup(in.Type); req(in.Type == "", gErr != nil, "type", "invalid_type") {
+		out.txType, out.group = in.Type, g
 	}
 	if req(in.AmountCents == nil, in.AmountCents != nil && (*in.AmountCents < 1 || *in.AmountCents > 999_999_999), "amount_cents", "out_of_range") {
 		out.amountCents = *in.AmountCents
@@ -88,17 +89,17 @@ func validateTransactionInput(in CreateTransactionInput) (normalizedExpense, err
 		}
 	}
 	if len(errs) > 0 {
-		return normalizedExpense{}, &ValidationError{Errors: errs}
+		return normalizedTransaction{}, &ValidationError{Errors: errs}
 	}
 	return out, nil
 }
 
-func submissionFingerprint(version int64, tx normalizedExpense) ([32]byte, error) {
+func submissionFingerprint(version int64, tx normalizedTransaction) ([32]byte, error) {
 	if version != currentFingerprintVersion {
 		return [32]byte{}, errors.New("unsupported submission fingerprint version")
 	}
 	var b []byte
-	for _, f := range []string{"moneyrows.submission.v1", string(TypeExpense), strconv.FormatInt(tx.amountCents, 10), "EUR", tx.date, tx.categoryID, "name", tx.cpNorm, tx.notes} {
+	for _, f := range []string{"moneyrows.submission.v1", string(tx.txType), strconv.FormatInt(tx.amountCents, 10), "EUR", tx.date, tx.categoryID, "name", tx.cpNorm, tx.notes} {
 		b = binary.BigEndian.AppendUint64(b, uint64(len(f)))
 		b = append(b, f...)
 	}
@@ -156,7 +157,7 @@ func (s *Service) CreateTransaction(ctx context.Context, input CreateTransaction
 	fp, fpErr := submissionFingerprint(currentFingerprintVersion, normTx)
 	if err = errors.Join(err, idErr, fpErr); err == nil {
 		err = q.CreateTransaction(txCtx, sqlcdb.CreateTransactionParams{
-			ID: txID.String(), TransactionType: string(TypeExpense), AmountCents: normTx.amountCents,
+			ID: txID.String(), TransactionType: string(normTx.txType), AmountCents: normTx.amountCents,
 			Currency: "EUR", TransactionDate: normTx.date, CounterpartyID: cpID,
 			CategoryID: normTx.categoryID, Notes: normTx.notes, CreatedAt: nowMs, UpdatedAt: nowMs,
 		})

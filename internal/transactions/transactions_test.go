@@ -169,7 +169,7 @@ func TestCreateTransactionAtomicityReplayAndBounds(t *testing.T) {
 		f, c string
 		m    txMut
 	}{
-		{"type", "invalid_type", func(i *txIn) { i.Type = transactions.TypeIncome }},
+		{"type", "invalid_type", func(i *txIn) { i.Type = transactions.TransactionType("transfer") }},
 		{"amount_cents", "out_of_range", func(i *txIn) { i.AmountCents = ip(0) }},
 		{"amount_cents", "out_of_range", func(i *txIn) { i.AmountCents = ip(1_000_000_000) }},
 		{"transaction_date", "out_of_range", func(i *txIn) { i.TransactionDate = "1899-12-31" }},
@@ -187,6 +187,49 @@ func TestCreateTransactionAtomicityReplayAndBounds(t *testing.T) {
 	for _, want := range []string{"type", "amount_cents", "currency", "transaction_date", "category_id", "counterparty_name"} {
 		if !errors.As(err, &vErr) || !slices.Contains(vErr.Errors, transactions.FieldError{Field: want, Code: "required"}) {
 			t.Fatalf("missing required %s in %v", want, err)
+		}
+	}
+
+	cats := map[transactions.CategoryGroup]transactions.Category{
+		transactions.GroupIncome:     mkCat("Equity compensation", transactions.GroupIncome),
+		transactions.GroupExpense:    mkCat("Business Trip", transactions.GroupExpense),
+		transactions.GroupInvestment: mkCat("Investments", transactions.GroupInvestment),
+	}
+	multi := []struct {
+		typ, conflict transactions.TransactionType
+		g             transactions.CategoryGroup
+		date, cp, id  string
+		cents         int64
+	}{
+		{transactions.TypeIncome, transactions.TypeExpense, transactions.GroupIncome, "2026-02-05", "Northwind GmbH", "", 150000},
+		{transactions.TypeExpense, transactions.TypeRefund, transactions.GroupExpense, "2026-01-20", "EuroRail", "", 32000},
+		{transactions.TypeRefund, transactions.TypeExpense, transactions.GroupExpense, "2026-02-03", "Northwind GmbH", "", 16000},
+		{transactions.TypeInvestmentContribution, transactions.TypeInvestmentWithdrawal, transactions.GroupInvestment, "2026-01-28", "Broker Direct", "", 200000},
+		{transactions.TypeInvestmentWithdrawal, transactions.TypeInvestmentContribution, transactions.GroupInvestment, "2027-06-15", "Broker Direct", "", 45000},
+	}
+	for i := range multi {
+		tc := &multi[i]
+		in := txIn{IdempotencyKey: uuid.NewString(), Type: tc.typ, AmountCents: ip(tc.cents), Currency: "EUR", TransactionDate: tc.date, CategoryID: cats[tc.g].ID, CounterpartyName: tc.cp}
+		res, err := svc.CreateTransaction(ctx, in)
+		must(err)
+		if res.Replayed {
+			t.Fatalf("%s unexpectedly replayed", tc.typ)
+		}
+		tc.id = res.ID
+		if r, err := svc.CreateTransaction(ctx, in); err != nil || !r.Replayed || r.ID != res.ID {
+			t.Fatalf("%s replay = %+v, %v", tc.typ, r, err)
+		}
+		in.Type = tc.conflict
+		if _, err := svc.CreateTransaction(ctx, in); !errors.Is(err, transactions.ErrIdempotencyConflict) {
+			t.Fatalf("%s type-change conflict err = %v", tc.typ, err)
+		}
+	}
+	for _, tc := range multi {
+		var gotType, gotCur, gotDate, gotCat, gotCP string
+		var gotCents int64
+		must(db.Reader().QueryRowContext(ctx, "SELECT t.transaction_type,t.amount_cents,t.currency,t.transaction_date,t.category_id,c.name FROM transactions t JOIN counterparties c ON c.id=t.counterparty_id WHERE t.id=? AND t.deleted_at IS NULL", tc.id).Scan(&gotType, &gotCents, &gotCur, &gotDate, &gotCat, &gotCP))
+		if gotType != string(tc.typ) || gotCents != tc.cents || gotCur != "EUR" || gotDate != tc.date || gotCat != cats[tc.g].ID || gotCP != tc.cp {
+			t.Fatalf("%s stored = %q %d %q %q %q %q", tc.typ, gotType, gotCents, gotCur, gotDate, gotCat, gotCP)
 		}
 	}
 }

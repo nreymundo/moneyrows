@@ -68,7 +68,7 @@ test("record expense, confirm after save, reset and hide", async ({ page }, {
     r.url().endsWith("/api/v1/transactions") && r.request().method() === "POST";
   const [res] = await Promise.all([
     page.waitForResponse(isPost),
-    page.getByRole("button", { name: "Save expense" }).click(),
+    page.getByRole("button", { name: "Save transaction" }).click(),
   ]);
   expect(res.status()).toBe(201);
 

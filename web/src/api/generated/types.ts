@@ -78,8 +78,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Create an expense transaction
-         * @description Records an expense transaction with a client-generated UUIDv4 Idempotency-Key (uppercase or lowercase hex canonicalized to lowercase). First commit returns 201 and matching replay returns 200 with only the original transaction ID; changed inputs return 409 idempotency_conflict. Requires type expense (other types arrive separately), explicit YYYY-MM-DD transaction_date within 1900-01-01 through 2100-12-31 inclusive, integer amount_cents 1 through 999999999, EUR currency, active expense category_id, counterparty_name, and optional notes up to 4000 Unicode code points. Request JSON bodies are limited to 65536 bytes (larger payloads fail with 413 payload_too_large). External v1 compatibility operation; bearer credentials arrive separately.
+         * Create a transaction
+         * @description Records a transaction across all five TransactionType values with a client-generated UUIDv4 Idempotency-Key (uppercase or lowercase hex canonicalized to lowercase). First commit returns 201 and matching replay returns 200 with only the original transaction ID; changed inputs return 409 idempotency_conflict. Requires explicit YYYY-MM-DD transaction_date within 1900-01-01 through 2100-12-31 inclusive (future dates allowed), integer amount_cents 1 through 999999999, EUR currency, active compatible category_id (income -> income; expense and refund -> expense; investment_contribution and investment_withdrawal -> investment), counterparty_name, and optional notes up to 4000 Unicode code points. Request JSON bodies are limited to 65536 bytes (larger payloads fail with 413 payload_too_large). External v1 compatibility operation; bearer credentials arrive separately.
          */
         post: operations["createTransaction"];
         delete?: never;
@@ -101,6 +101,11 @@ export interface components {
          * @enum {string}
          */
         CategoryGroup: "income" | "expense" | "investment";
+        /**
+         * @description Transaction type determining financial direction and eligible category group.
+         * @enum {string}
+         */
+        TransactionType: "income" | "expense" | "refund" | "investment_contribution" | "investment_withdrawal";
         ActiveCategory: {
             /** @description Stable canonical lowercase UUIDv4 identifier. */
             id: string;
@@ -118,11 +123,7 @@ export interface components {
         };
         /** @description Omit absent optional fields. */
         CreateTransactionRequest: {
-            /**
-             * @description Transaction type (expense only until multi-type entry lands).
-             * @enum {string}
-             */
-            type: "expense";
+            type: components["schemas"]["TransactionType"];
             /** @description Positive integer EUR minor units (EUR 0.01 through EUR 9,999,999.99 inclusive). */
             amount_cents: number;
             /**

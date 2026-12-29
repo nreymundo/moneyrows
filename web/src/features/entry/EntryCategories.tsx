@@ -7,19 +7,35 @@ import type { components } from "../../api/generated/types.ts";
 import EntryForm, { validateName } from "./EntryForm.tsx";
 
 type CategoryGroup = components["schemas"]["CategoryGroup"];
+type TransactionType = components["schemas"]["TransactionType"];
 type Problem = components["schemas"]["Problem"];
 
-const TYPES = [
-  ["income", "Income", "income"],
-  ["expense", "Expense", "expense"],
-  ["refund", "Refund", "expense"],
-  ["investment_contribution", "Investment contribution", "investment"],
-  ["investment_withdrawal", "Investment withdrawal", "investment"],
-] as const;
-type TxType = (typeof TYPES)[number][0];
-const TYPE_OPTIONS = TYPES.map(([value, label]) => ({ value, label }));
-const groupFor = (t: string): CategoryGroup =>
-  TYPES.find(([v]) => v === t)?.[2] ?? "expense";
+const TYPES = {
+  income: ["Income", "income", "Source", "Source", "from"],
+  expense: ["Expense", "expense", "Merchant", "Merchant name", "at"],
+  refund: ["Refund", "expense", "Refunded by", "Refunding party", "from"],
+  investment_contribution: [
+    "Investment contribution",
+    "investment",
+    "Investment provider",
+    "Investment provider",
+    "to",
+  ],
+  investment_withdrawal: [
+    "Investment withdrawal",
+    "investment",
+    "Investment provider",
+    "Investment provider",
+    "from",
+  ],
+} as const satisfies Record<
+  TransactionType,
+  readonly [string, CategoryGroup, string, string, string]
+>;
+const TYPE_OPTIONS = (Object.keys(TYPES) as TransactionType[]).map((value) => ({
+  value,
+  label: TYPES[value][0],
+}));
 
 const GROUPS: Record<CategoryGroup, string> = {
   income: "Income",
@@ -53,7 +69,7 @@ interface Props {
 
 export default function EntryCategories(p: Props) {
   const qc = useQueryClient();
-  const [txType, setTxType] = useState<TxType>("expense");
+  const [txType, setTxType] = useState<TransactionType>("expense");
   const [txDirty, setTxDirty] = useState(false);
   const [status, setStatus] = useState("");
   const [alert, setAlert] = useState("");
@@ -146,7 +162,7 @@ export default function EntryCategories(p: Props) {
 
   const valid = p.sessionState === "valid";
   const expired = p.sessionState === "expired";
-  const group = groupFor(txType);
+  const [, group, role, roleErr, prep] = TYPES[txType];
   const eligible = valid
     ? (categories.data ?? []).filter((c) => c.group === group)
     : [];
@@ -215,12 +231,14 @@ export default function EntryCategories(p: Props) {
         categoriesReady={categoriesReady}
         categories={eligible}
         txType={txType}
+        typeMeta={{ role, roleErr, prep }}
         typeOptions={TYPE_OPTIONS}
         emptyDesc={emptyDesc}
         onTypeChange={(next, clearCat) => {
-          if (groupFor(next) !== group) clearCat();
-          setTxType(next as TxType);
+          if (TYPES[next][1] !== group) clearCat();
+          setTxType(next);
         }}
+        onTypeReset={() => setTxType("expense")}
         onDirtyChange={setTxDirty}
         onSessionRefresh={p.onSessionRefresh}
         onSessionExpired={p.onSessionExpired}

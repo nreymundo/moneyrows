@@ -242,6 +242,8 @@ func TestIntegration(t *testing.T) {
 	txSentinel := "sentinel-tx-secret-value"
 	txValRec := requestBody(http.MethodPost, "/api/v1/transactions", sessionB, txHeaders, `{"type":"expense","amount_cents":999999999999999999999,"currency":"USD","transaction_date":"2026-02-29","category_id":"`+archivedCat["id"]+`","counterparty_name":"`+txSentinel+`"}`, http.StatusUnprocessableEntity)
 	require(!strings.Contains(txValRec.Body.String(), txSentinel) && strings.Contains(txValRec.Body.String(), `"code":"validation_failed"`) && strings.Contains(txValRec.Body.String(), `"errors":[`), "tx validation problem = %s", txValRec.Body.String())
+	incRec := requestBody(http.MethodPost, "/api/v1/transactions", sessionB, txHeaders, strings.Replace(txBody, `"expense"`, `"income"`, 1), http.StatusUnprocessableEntity)
+	require(strings.Contains(incRec.Body.String(), `"code":"invalid_category"`), "incompatible type problem = %s", incRec.Body.String())
 
 	txCreateRec := requestBody(http.MethodPost, "/api/v1/transactions", sessionB, txHeaders, txBody, http.StatusCreated)
 	var createdTx map[string]any

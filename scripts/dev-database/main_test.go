@@ -48,11 +48,11 @@ func TestRun(t *testing.T) {
 	}
 	db, err := database.Open(ctx, path)
 	must(err)
-	for _, table := range []string{"categories", "counterparties", "transactions", "submissions"} {
+	for table, want := range map[string]int{"categories": 5, "counterparties": 4, "transactions": 7, "submissions": 7} {
 		var n int
 		must(db.Reader().QueryRowContext(ctx, "SELECT count(*) FROM "+table).Scan(&n))
-		if n != 1 {
-			t.Fatalf("expected 1 seeded row in %s, got %d", table, n)
+		if n != want {
+			t.Fatalf("expected %d seeded rows in %s, got %d", want, table, n)
 		}
 	}
 	if err := devDB("reset"); !errors.Is(err, database.ErrLockContended) {

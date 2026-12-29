@@ -205,6 +205,7 @@ it("entry: five-type compatibility, draft preservation and gated category creati
   await user.selectOptions(catEl, categories[0].id);
   await user.selectOptions(typeEl, "refund");
   expect(catEl.value).toBe(categories[0].id);
+  expect(screen.getByLabelText("Refunded by")).toBeTruthy();
 
   focus();
   const retryBtn = await findBtn("Retry session check");
@@ -227,8 +228,10 @@ it("entry: five-type compatibility, draft preservation and gated category creati
 
   await user.selectOptions(typeEl, "income");
   expect([catEl.value, opts()]).toEqual(["", ["Select a category", "Salary"]]);
+  expect(screen.getByLabelText("Source")).toBeTruthy();
   await user.selectOptions(typeEl, "investment_contribution");
   expect(opts()).toEqual(["Select a category", "Index Fund"]);
+  expect(screen.getByLabelText("Investment provider")).toBeTruthy();
   await user.selectOptions(catEl, categories[2].id);
   await user.selectOptions(typeEl, "investment_withdrawal");
   expect(catEl.value).toBe(categories[2].id);
@@ -324,14 +327,19 @@ it("entry: exact parsing, bounds, validation focus, locking, delayed confirmatio
 
   const user = userEvent.setup();
   const cid = "11111111-1111-4111-8111-111111111111";
+  const invId = "33333333-3333-4333-8333-333333333333";
   const posts: Array<{ key: string | null; body: unknown }> = [];
   let resume: (() => void) | undefined;
+  let failNext = false;
   const j = (b: unknown, s = 200) => Response.json(b, { status: s });
   const set = (el: Element, value: string) =>
     fireEvent.change(el, { target: { value } });
   const lbl = <T extends HTMLElement>(l: string) => screen.getByLabelText<T>(l);
   const btn = (name: string) => screen.getByRole("button", { name });
-  const cats = [{ id: cid, name: "Groceries", group: "expense" }];
+  const cats = [
+    { id: cid, name: "Groceries", group: "expense" },
+    { id: invId, name: "Investments", group: "investment" },
+  ];
   const err422 = {
     code: "validation_failed",
     errors: [{ field: "category_id", code: "invalid_category" }],
@@ -346,29 +354,33 @@ it("entry: exact parsing, bounds, validation focus, locking, delayed confirmatio
     });
     if (n <= 2) await new Promise<void>((r) => (resume = r));
     if (n === 1) return j(err422, 422);
-    return n <= 3
-      ? j({ id: `${n}2222222-2222-4222-8222-222222222222` }, 201)
-      : j({ code: "service_unavailable" }, 503);
+    return failNext
+      ? j({ code: "service_unavailable" }, 503)
+      : j({ id: `${n}2222222-2222-4222-8222-222222222222` }, 201);
   });
 
   renderApp("/entry");
   const amt = await screen.findByLabelText<HTMLInputElement>("Amount (EUR)");
   const typeEl = lbl<HTMLSelectElement>("Transaction type");
+  const dateEl = lbl<HTMLInputElement>("Transaction date");
   const cp = lbl<HTMLInputElement>("Merchant");
   const cat = lbl<HTMLSelectElement>("Category");
-  const save = btn("Save expense") as HTMLButtonElement;
-  expect(lbl<HTMLInputElement>("Transaction date").value).toBe(localToday());
+  const save = btn("Save transaction") as HTMLButtonElement;
+  expect(dateEl.value).toBe(localToday());
   expect(amt.inputMode).toBe("decimal");
   await waitFor(() => expect(cat.options).toHaveLength(2));
-  await user.selectOptions(typeEl, "income");
-  expect(save.disabled).toBe(true);
-  await user.selectOptions(typeEl, "expense");
 
   await user.type(amt, "12.345");
   await user.tab();
   await screen.findByText(/two decimal places/i);
   await user.click(save);
   expect([document.activeElement, posts.length]).toEqual([amt, 0]);
+
+  fireEvent.blur(cp);
+  await screen.findByText("Enter a merchant name.");
+  await user.selectOptions(typeEl, "income");
+  expect(screen.queryByText(/merchant name/i)).toBeNull();
+  await user.selectOptions(typeEl, "expense");
 
   set(amt, "1234,56");
   set(cp, "  Cafe\u0301   Shop  ");
@@ -413,16 +425,44 @@ it("entry: exact parsing, bounds, validation focus, locking, delayed confirmatio
     /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
   );
 
+  await user.selectOptions(typeEl, "investment_withdrawal");
+  expect(lbl("Investment provider")).toBe(cp);
+  set(amt, "100");
+  set(dateEl, "15/06/2027");
+  set(cp, "Broker");
+  await user.selectOptions(cat, invId);
+  await user.click(save);
+  expect((await screen.findByRole("status")).textContent).toBe(
+    "Saved €100.00 from Broker in Investments.",
+  );
+  expect([typeEl.value, dateEl.value, cat.value]).toEqual([
+    "expense",
+    localToday(),
+    "",
+  ]);
+  expect(lbl("Merchant")).toBe(cp);
+  expect(posts.at(-1)?.body).toEqual({
+    type: "investment_withdrawal",
+    amount_cents: 10000,
+    currency: "EUR",
+    transaction_date: "2027-06-15",
+    category_id: invId,
+    counterparty_name: "Broker",
+  });
+
+  const prevCount = posts.length;
   set(amt, "1234.56");
   set(cp, "Café Shop");
   await user.selectOptions(cat, cid);
   await user.click(save);
-  await waitFor(() => expect(posts).toHaveLength(3));
+  await waitFor(() => expect(posts).toHaveLength(prevCount + 1));
+  const repeatKey = posts.at(-1)?.key;
+  failNext = true;
   set(amt, "5");
   set(cp, "Corner Market");
   await user.selectOptions(cat, cid);
   await user.click(save);
   await screen.findByRole("alert");
-  expect(posts[2].key).not.toBe(posts[1].key);
+  expect(repeatKey).not.toBe(posts[1].key);
   expect([save.disabled, amt.disabled]).toEqual([true, true]);
 });
