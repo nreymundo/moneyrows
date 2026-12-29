@@ -207,7 +207,6 @@ SELECT t.id, t.transaction_type, t.amount_cents, t.currency, t.transaction_date,
 FROM transactions t JOIN counterparties cp ON cp.id = t.counterparty_id JOIN categories cat ON cat.id = t.category_id
 WHERE t.deleted_at IS NULL AND (?1 = '' OR t.transaction_date >= ?1) AND (?2 = '' OR t.transaction_date <= ?2)
 ORDER BY
-  CASE WHEN ?3 = 'transaction_date' AND ?4 = 'desc' THEN t.transaction_date END DESC,
   CASE WHEN ?3 = 'transaction_date' AND ?4 = 'asc'  THEN t.transaction_date END ASC,
   CASE WHEN ?3 = 'amount_cents'     AND ?4 = 'desc' THEN t.amount_cents END DESC,
   CASE WHEN ?3 = 'amount_cents'     AND ?4 = 'asc'  THEN t.amount_cents END ASC,
