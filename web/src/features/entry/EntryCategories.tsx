@@ -1,7 +1,7 @@
-import { Button, NativeSelect, Stack, TextInput } from "@mantine/core";
+import { Button, Group, NativeSelect, Stack, TextInput } from "@mantine/core";
 import { useForm } from "@mantine/form";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api } from "../../api/client.ts";
 import type { components } from "../../api/generated/types.ts";
 
@@ -15,165 +15,174 @@ const TYPES = [
   ["investment_contribution", "Investment contribution", "investment"],
   ["investment_withdrawal", "Investment withdrawal", "investment"],
 ] as const;
+type TxType = (typeof TYPES)[number][0];
 
-type TransactionType = (typeof TYPES)[number][0];
-
+const TYPE_OPTIONS = TYPES.map(([value, label]) => ({ value, label }));
 const GROUPS: Record<CategoryGroup, string> = {
   income: "Income",
   expense: "Expense",
   investment: "Investment",
 };
-
+const GROUP_OPTIONS = (Object.keys(GROUPS) as CategoryGroup[]).map((value) => ({
+  value,
+  label: GROUPS[value],
+}));
 const ERRORS: Record<string, string> = {
   required: "Enter a category name.",
   too_long: "Category name must be 200 characters or fewer.",
   invalid_name: "Enter a valid category name.",
   category_exists: "A category with this name already exists in this group.",
-  category_archived_conflict:
-    "An archived category with this name already exists in this group.",
 };
-
-const groupFor = (type: TransactionType): CategoryGroup =>
-  TYPES.find(([v]) => v === type)?.[2] ?? "expense";
+const groupFor = (t: TxType): CategoryGroup =>
+  TYPES.find(([v]) => v === t)?.[2] ?? "expense";
 
 const validateName = (raw: string): string | null => {
-  const display = raw
+  const s = raw
     .replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "")
     .replace(/\p{White_Space}+/gu, " ")
     .normalize("NFC");
-  if (!display) return ERRORS["required"] ?? null;
-  return [...display].length > 200 ? (ERRORS["too_long"] ?? null) : null;
+  if (!s) return ERRORS["required"] ?? null;
+  return [...s].length > 200 ? (ERRORS["too_long"] ?? null) : null;
 };
 
-const mapErrors = (problem?: Problem): Record<string, string> => {
-  const out: Record<string, string> = {};
-  for (const { field, code } of problem?.errors ?? []) {
-    out[field] ??=
-      field === "group"
-        ? "Choose Income, Expense, or Investment."
-        : (ERRORS[code] ?? "Check this value and try again.");
-  }
-  const top = problem?.code ? ERRORS[problem.code] : undefined;
-  if (!out["name"] && top) out["name"] = top;
-  return out;
+const nameErr = (p?: Problem) => {
+  const f = p?.errors?.find((e) => e.field === "name");
+  return f ? (ERRORS[f.code] ?? "Check this value and try again.") : null;
 };
 
-export default function EntryCategories({
-  csrf,
-  onSessionRefresh,
-}: {
-  csrf: string;
+interface Props {
+  csrf: string | null;
+  sessionState: "valid" | "expired" | "error";
+  loginHref: string;
+  onDraftChange: (dirty: boolean) => void;
   onSessionRefresh: () => void;
-}) {
-  const queryClient = useQueryClient();
-  const [txType, setTxType] = useState<TransactionType>("expense");
+  onSessionExpired: () => void;
+}
+
+export default function EntryCategories(p: Props) {
+  const qc = useQueryClient();
+  const [txType, setTxType] = useState<TxType>("expense");
   const [selectedId, setSelectedId] = useState("");
   const [status, setStatus] = useState("");
   const [alert, setAlert] = useState("");
+  const [freshSeq, setFreshSeq] = useState(0);
+  const [uncertainSeq, setUncertainSeq] = useState<number | null>(null);
   const nameRef = useRef<HTMLInputElement>(null);
-  const groupRef = useRef<HTMLSelectElement>(null);
-
-  const categories = useQuery({
-    queryKey: ["categories"],
-    queryFn: async () => {
-      const r = await api.GET("/categories");
-      if (r.response.status === 200 && r.data) return r.data.categories;
-      if (r.response.status === 401) {
-        onSessionRefresh();
-        return [];
-      }
-      throw new Error("Could not load categories.");
-    },
-  });
+  const seqRef = useRef(0);
 
   const form = useForm<{ name: string; group: CategoryGroup }>({
     mode: "controlled",
     initialValues: { name: "", group: "expense" },
     validateInputOnBlur: true,
-    validate: {
-      name: validateName,
-      group: (v) =>
-        v in GROUPS ? null : "Choose Income, Expense, or Investment.",
+    validate: { name: validateName },
+  });
+
+  const { onDraftChange } = p;
+  const hasDraft = form.values.name !== "" || form.values.group !== "expense";
+  useEffect(() => {
+    onDraftChange(hasDraft);
+  }, [hasDraft, onDraftChange]);
+  useEffect(() => () => onDraftChange(false), [onDraftChange]);
+
+  const categories = useQuery({
+    queryKey: ["categories"],
+    enabled: p.csrf !== null,
+    retry: false,
+    queryFn: async () => {
+      const seq = ++seqRef.current;
+      const r = await api.GET("/categories");
+      if (r.response.status === 200 && r.data) {
+        setFreshSeq((prev) => Math.max(prev, seq));
+        return r.data.categories;
+      }
+      if (r.response.status === 401) {
+        p.onSessionExpired();
+        throw new Error("Session expired.");
+      }
+      throw new Error("Could not load categories.");
     },
   });
 
-  const focusInvalid = (errs: Record<string, unknown>) => {
-    if (errs["name"]) nameRef.current?.focus();
-    else if (errs["group"]) groupRef.current?.focus();
-  };
-
-  const handleUncertainWrite = () => {
+  const needsRefresh = uncertainSeq !== null && freshSeq <= uncertainSeq;
+  const clearMsg = () => {
     setStatus("");
-    setAlert(
-      "Could not confirm whether the category was saved. Check the updated list before trying again.",
-    );
-    void queryClient.invalidateQueries({ queryKey: ["categories"] });
+    setAlert("");
+  };
+  const markUncertain = () => {
+    clearMsg();
+    setUncertainSeq(++seqRef.current);
+    void categories.refetch();
   };
 
   const create = useMutation({
-    mutationFn: async (body: { name: string; group: CategoryGroup }) => {
-      const r = await api.POST("/categories", {
-        headers: { "X-CSRF-Token": csrf },
+    mutationFn: (body: { name: string; group: CategoryGroup }) =>
+      api.POST("/categories", {
+        headers: { "X-CSRF-Token": p.csrf ?? "" },
         body,
-      });
-      return {
-        status: r.response.status,
-        ok: r.response.status === 201 && !!r.data,
-        problem: r.error,
-      };
-    },
-    onSuccess: async (res, submitted) => {
-      if (res.ok) {
-        if (form.getValues().name === submitted.name) {
+      }),
+    onSuccess: async (r, submitted) => {
+      const code = r.response.status;
+      if (code === 201 && r.data) {
+        if (form.getValues().name === submitted.name)
           form.setFieldValue("name", "");
-        }
         form.clearErrors();
+        setUncertainSeq(null);
         setAlert("");
         setStatus("Category created.");
-        await queryClient.invalidateQueries({ queryKey: ["categories"] });
+        await qc.invalidateQueries({ queryKey: ["categories"] });
         return;
       }
-      if (res.status >= 500) {
-        handleUncertainWrite();
-        return;
-      }
-      setStatus("");
-      if (res.status === 401 || res.status === 403) {
-        onSessionRefresh();
+      if (code >= 500) return markUncertain();
+      clearMsg();
+      setUncertainSeq(null);
+      const err = nameErr(r.error);
+      if (code === 401) p.onSessionExpired();
+      else if (code === 403) {
+        p.onSessionRefresh();
         setAlert(
-          res.status === 401
-            ? "Sign in again to create a category."
-            : "Access denied for this request. Confirm your session and origin before trying again.",
+          "Access denied for this request. Confirm your session and origin before trying again.",
         );
-        return;
-      }
-      const fieldErrors = mapErrors(res.problem);
-      if (Object.keys(fieldErrors).length > 0) {
-        setAlert("");
-        form.setErrors(fieldErrors);
-        focusInvalid(fieldErrors);
-        return;
-      }
-      setAlert("Could not create category. Try again.");
+      } else if (err) {
+        form.setFieldError("name", err);
+        nameRef.current?.focus();
+      } else setAlert("Could not create category. Try again.");
     },
-    onError: handleUncertainWrite,
+    onError: markUncertain,
   });
 
-  const eligibleGroup = groupFor(txType);
-  const eligible = (categories.data ?? []).filter(
-    (c) => c.group === eligibleGroup,
-  );
+  const valid = p.sessionState === "valid";
+  const expired = p.sessionState === "expired";
+  const group = groupFor(txType);
+  const eligible = valid
+    ? (categories.data ?? []).filter((c) => c.group === group)
+    : [];
   const effectiveId = eligible.some((c) => c.id === selectedId)
     ? selectedId
     : "";
+  const canCreate = p.csrf !== null && !needsRefresh;
+  const catOptions = [
+    { value: "", label: "Select a category" },
+    ...eligible.map((c) => ({ value: c.id, label: c.name })),
+  ];
+  const emptyDesc =
+    valid && categories.isSuccess && eligible.length === 0
+      ? `No active ${GROUPS[group]} categories yet.`
+      : undefined;
+  const sessionMsg = expired
+    ? "Your session expired. Sign in to keep your draft and retry."
+    : "Could not verify your session. Retry checking your session before saving.";
+  const uncertainMsg = !needsRefresh
+    ? "Could not confirm whether the category was saved. Check the updated list before trying again."
+    : categories.isFetching
+      ? "Could not confirm whether the category was saved. Refreshing categories before retry…"
+      : "Could not refresh categories after an uncertain save. Refresh the list before trying again.";
 
-  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const res = form.validate();
-    if (res.hasErrors) {
-      setStatus("");
-      setAlert("");
-      focusInvalid(res.errors);
+  const onSubmit = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (!canCreate) return;
+    if (form.validate().hasErrors) {
+      clearMsg();
+      nameRef.current?.focus();
       return;
     }
     setAlert("");
@@ -182,7 +191,30 @@ export default function EntryCategories({
 
   return (
     <Stack gap="lg" maw={480} w="100%">
-      {categories.status === "error" && (
+      {!valid && (
+        <div role="alert">
+          <p>{sessionMsg}</p>
+          <Group gap="sm">
+            {expired && (
+              <Button
+                component="a"
+                href={p.loginHref}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Sign in in a new tab
+              </Button>
+            )}
+            <Button
+              variant={expired ? "default" : "filled"}
+              onClick={p.onSessionRefresh}
+            >
+              {expired ? "Check session" : "Retry session check"}
+            </Button>
+          </Group>
+        </div>
+      )}
+      {valid && categories.status === "error" && !needsRefresh && (
         <div role="alert">
           <p>Could not load categories.</p>
           <Button onClick={() => void categories.refetch()}>Retry</Button>
@@ -192,32 +224,36 @@ export default function EntryCategories({
         <NativeSelect
           label="Transaction type"
           value={txType}
-          data={TYPES.map(([value, label]) => ({ value, label }))}
+          data={TYPE_OPTIONS}
           onChange={(e) => {
-            const next = e.currentTarget.value as TransactionType;
-            if (groupFor(next) !== eligibleGroup) setSelectedId("");
+            const next = e.currentTarget.value as TxType;
+            if (groupFor(next) !== group) setSelectedId("");
             setTxType(next);
           }}
         />
         <NativeSelect
           label="Category"
           value={effectiveId}
-          description={
-            categories.isSuccess && eligible.length === 0
-              ? `No active ${GROUPS[eligibleGroup]} categories yet.`
-              : undefined
-          }
-          data={[
-            { value: "", label: "Select a category" },
-            ...eligible.map((c) => ({ value: c.id, label: c.name })),
-          ]}
+          disabled={!valid}
+          description={emptyDesc}
+          data={catOptions}
           onChange={(e) => setSelectedId(e.currentTarget.value)}
         />
       </Stack>
       <section aria-labelledby="create-category-heading">
         <h2 id="create-category-heading">Create category</h2>
-        <form noValidate onSubmit={handleSubmit}>
+        <form noValidate onSubmit={onSubmit}>
           <Stack gap="sm">
+            {valid && uncertainSeq !== null && (
+              <div role="alert">
+                <p>{uncertainMsg}</p>
+                {needsRefresh && !categories.isFetching && (
+                  <Button onClick={() => void categories.refetch()}>
+                    Refresh categories
+                  </Button>
+                )}
+              </div>
+            )}
             {alert && <p role="alert">{alert}</p>}
             {status && <p role="status">{status}</p>}
             <TextInput
@@ -226,16 +262,16 @@ export default function EntryCategories({
               {...form.getInputProps("name")}
             />
             <NativeSelect
-              ref={groupRef}
               label="Category group"
               description="Group cannot be changed after creation."
-              data={(Object.keys(GROUPS) as CategoryGroup[]).map((value) => ({
-                value,
-                label: GROUPS[value],
-              }))}
+              data={GROUP_OPTIONS}
               {...form.getInputProps("group")}
             />
-            <Button type="submit" loading={create.isPending}>
+            <Button
+              type="submit"
+              disabled={!canCreate}
+              loading={create.isPending}
+            >
               Create category
             </Button>
           </Stack>

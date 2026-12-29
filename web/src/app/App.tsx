@@ -1,7 +1,7 @@
 import { Button, Flex, Menu } from "@mantine/core";
 import { useMediaQuery } from "@mantine/hooks";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { NavLink, useLocation, useNavigate } from "react-router";
 import { api } from "../api/client.ts";
 import EntryCategories from "../features/entry/EntryCategories.tsx";
@@ -27,6 +27,8 @@ export default function App() {
   const navigate = useNavigate();
   const isPhone = useMediaQuery("(max-width: 47.99em)");
   const headingRef = useRef<HTMLHeadingElement>(null);
+  const focusedPath = useRef<string | null>(null);
+  const [hasDraft, setHasDraft] = useState(false);
   const path = normalizePath(location.pathname);
   const isAuth = path === "/signed-out" || path === "/sign-in-failed";
 
@@ -37,37 +39,72 @@ export default function App() {
     refetchOnReconnect: false,
     enabled: !isAuth,
   });
-  const csrf = session.isFetchedAfterMount ? session.data : undefined;
+  const ok = session.isFetchedAfterMount && session.status === "success";
+  const csrf = ok && typeof session.data === "string" ? session.data : null;
+  const expired = ok && session.data === null;
+  const sessionState = csrf ? "valid" : expired ? "expired" : "error";
+
+  const refreshSession = useCallback(() => {
+    void queryClient.prefetchQuery({
+      ...sessionQuery(path, false),
+      staleTime: 0,
+    });
+  }, [path, queryClient]);
+
+  const expireSession = useCallback(() => {
+    queryClient.setQueryData(["session", path], null);
+  }, [path, queryClient]);
+
   const { status, mutate, reset } = useMutation({
     mutationFn: async () => {
       const { response } = await api.POST("/logout", {
-        headers: { "X-CSRF-Token": csrf },
+        headers: { "X-CSRF-Token": csrf ?? undefined },
       });
       if (response.status !== 204 && response.status !== 401)
         throw new Error("Logout failed");
     },
-    onError: () => queryClient.prefetchQuery(sessionQuery(path, false)),
+    onError: refreshSession,
   });
 
   useEffect(() => {
-    if (isAuth || status === "pending") return;
-    if (status === "success" || (status === "error" && csrf === null)) {
+    if (isAuth) {
+      focusedPath.current = null;
+      if (path === "/signed-out") {
+        queryClient.clear();
+        reset();
+      }
+      return;
+    }
+    if (status === "pending") return;
+    if (status === "success" || (status === "error" && expired)) {
       void navigate("/signed-out", { replace: true });
-      queryClient.clear();
-      reset();
       return;
     }
-    if (csrf === null) {
-      window.location.assign(loginPath(path));
-      return;
+    if (expired) {
+      queryClient.removeQueries({ queryKey: ["categories"] });
+      if (!hasDraft) {
+        window.location.assign(loginPath(path));
+        return;
+      }
     }
-    if (csrf) headingRef.current?.focus();
-    const onFocus = () => {
-      void queryClient.prefetchQuery(sessionQuery(path, false));
-    };
-    window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
-  }, [isAuth, status, csrf, path, queryClient, navigate, reset]);
+    if (csrf && focusedPath.current !== path) {
+      focusedPath.current = path;
+      headingRef.current?.focus();
+    }
+    window.addEventListener("focus", refreshSession);
+    return () => window.removeEventListener("focus", refreshSession);
+  }, [
+    isAuth,
+    status,
+    expired,
+    csrf,
+    hasDraft,
+    path,
+    queryClient,
+    navigate,
+    reset,
+    refreshSession,
+  ]);
 
   if (isAuth) {
     const failed = path === "/sign-in-failed";
@@ -82,9 +119,9 @@ export default function App() {
     );
   }
 
-  if (!session.isFetchedAfterMount || csrf === null)
+  if (!hasDraft && (!session.isFetchedAfterMount || expired))
     return <p role="status">Loading…</p>;
-  if (session.status === "error")
+  if (!hasDraft && session.status === "error")
     return (
       <div role="alert">
         <p>Moneyrows cannot be reached.</p>
@@ -117,12 +154,14 @@ export default function App() {
         <h1 ref={headingRef} tabIndex={-1}>
           {path === "/entry" ? "New transaction" : "Dashboard"}
         </h1>
-        {path === "/entry" && csrf && (
+        {path === "/entry" && (csrf || hasDraft) && (
           <EntryCategories
             csrf={csrf}
-            onSessionRefresh={() =>
-              void queryClient.prefetchQuery(sessionQuery(path, false))
-            }
+            sessionState={sessionState}
+            loginHref={loginPath(path)}
+            onDraftChange={setHasDraft}
+            onSessionRefresh={refreshSession}
+            onSessionExpired={expireSession}
           />
         )}
       </Flex>
