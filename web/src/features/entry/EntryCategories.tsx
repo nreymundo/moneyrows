@@ -4,7 +4,12 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api } from "../../api/client.ts";
 import type { components } from "../../api/generated/types.ts";
-import EntryForm, { validateName } from "./EntryForm.tsx";
+import EntryForm, {
+  ABANDON_WARNING,
+  ConfirmModal,
+  validateName,
+  type DraftState,
+} from "./EntryForm.tsx";
 
 type CategoryGroup = components["schemas"]["CategoryGroup"];
 type TransactionType = components["schemas"]["TransactionType"];
@@ -62,7 +67,8 @@ interface Props {
   csrf: string | null;
   sessionState: "valid" | "expired" | "error";
   loginHref: string;
-  onDraftChange: (dirty: boolean) => void;
+  onDraftStateChange: (state: DraftState) => void;
+  onSamePageSignIn: () => void;
   onSessionRefresh: () => void;
   onSessionExpired: () => void;
 }
@@ -70,7 +76,8 @@ interface Props {
 export default function EntryCategories(p: Props) {
   const qc = useQueryClient();
   const [txType, setTxType] = useState<TransactionType>("expense");
-  const [txDirty, setTxDirty] = useState(false);
+  const [txState, setTxState] = useState<DraftState>("clean");
+  const [fallbackOpen, setFallbackOpen] = useState(false);
   const [status, setStatus] = useState("");
   const [alert, setAlert] = useState("");
   const [uncertain, setUncertain] = useState(false);
@@ -83,12 +90,17 @@ export default function EntryCategories(p: Props) {
     validate: { name: (v) => validateName(v, "Category name") },
   });
 
-  const { onDraftChange } = p;
-  const hasDraft = txType !== "expense" || txDirty || form.isDirty();
+  const { onDraftStateChange } = p;
+  const draftState: DraftState =
+    txState === "uncertain"
+      ? "uncertain"
+      : txType !== "expense" || txState === "dirty" || form.isDirty()
+        ? "dirty"
+        : "clean";
   useEffect(() => {
-    onDraftChange(hasDraft);
-  }, [hasDraft, onDraftChange]);
-  useEffect(() => () => onDraftChange(false), [onDraftChange]);
+    onDraftStateChange(draftState);
+  }, [draftState, onDraftStateChange]);
+  useEffect(() => () => onDraftStateChange("clean"), [onDraftStateChange]);
 
   const categories = useQuery({
     queryKey: ["categories"],
@@ -248,9 +260,33 @@ export default function EntryCategories(p: Props) {
             >
               {expired ? "Check session" : "Retry session check"}
             </Button>
+            {expired && (
+              <Button
+                type="button"
+                variant="subtle"
+                onClick={() => setFallbackOpen(true)}
+              >
+                Sign in on this page
+              </Button>
+            )}
           </Group>
         </div>
       )}
+      <ConfirmModal
+        opened={fallbackOpen && expired}
+        title="Sign in on this page?"
+        body={
+          draftState === "uncertain"
+            ? ABANDON_WARNING
+            : "Signing in on this page will leave entry and lose your unsaved draft in memory."
+        }
+        confirmLabel="Continue to sign in"
+        onCancel={() => setFallbackOpen(false)}
+        onConfirm={() => {
+          setFallbackOpen(false);
+          p.onSamePageSignIn();
+        }}
+      />
       {valid && categories.status === "error" && !uncertain && (
         <div role="alert">
           <p>Could not load categories.</p>
@@ -282,7 +318,7 @@ export default function EntryCategories(p: Props) {
           setTxType(next);
         }}
         onTypeReset={() => setTxType("expense")}
-        onDirtyChange={setTxDirty}
+        onDraftStateChange={setTxState}
         onSessionRefresh={p.onSessionRefresh}
         onSessionExpired={p.onSessionExpired}
       />

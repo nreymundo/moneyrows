@@ -2,9 +2,14 @@ import { Button, Flex, Menu } from "@mantine/core";
 import { useMediaQuery } from "@mantine/hooks";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { NavLink, useLocation, useNavigate } from "react-router";
+import { NavLink, useBlocker, useLocation, useNavigate } from "react-router";
 import { api } from "../api/client.ts";
 import EntryCategories from "../features/entry/EntryCategories.tsx";
+import {
+  ABANDON_WARNING,
+  ConfirmModal,
+  type DraftState,
+} from "../features/entry/EntryForm.tsx";
 
 const normalizePath = (p: string | null) => p?.replace(/\/+$/, "") || "/";
 const loginPath = (returnTo: string | null) =>
@@ -28,7 +33,14 @@ export default function App() {
   const isPhone = useMediaQuery("(max-width: 47.99em)");
   const headingRef = useRef<HTMLHeadingElement>(null);
   const focusedPath = useRef<string | null>(null);
-  const [hasDraft, setHasDraft] = useState(false);
+  const skipUnloadRef = useRef(false);
+  const [draftState, setDraftState] = useState<DraftState>("clean");
+  const [logoutConfirm, setLogoutConfirm] = useState(false);
+  const handleDraftState = useCallback((next: DraftState) => {
+    setDraftState(next);
+    if (next === "clean") setLogoutConfirm(false);
+  }, []);
+  const hasDraft = draftState !== "clean";
   const path = normalizePath(location.pathname);
   const isAuth = path === "/signed-out" || path === "/sign-in-failed";
 
@@ -66,6 +78,29 @@ export default function App() {
     onError: refreshSession,
   });
 
+  const signingOut = status === "success" || (status === "error" && expired);
+  const blocker = useBlocker(
+    ({ currentLocation, nextLocation }) =>
+      hasDraft &&
+      !signingOut &&
+      normalizePath(currentLocation.pathname) !==
+        normalizePath(nextLocation.pathname),
+  );
+
+  useEffect(() => {
+    if (!hasDraft && blocker.state === "blocked") blocker.reset();
+  }, [hasDraft, blocker]);
+
+  useEffect(() => {
+    if (!hasDraft) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (skipUnloadRef.current) return;
+      e.preventDefault();
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [hasDraft]);
+
   useEffect(() => {
     if (isAuth) {
       focusedPath.current = null;
@@ -76,7 +111,7 @@ export default function App() {
       return;
     }
     if (status === "pending") return;
-    if (status === "success" || (status === "error" && expired)) {
+    if (signingOut) {
       void navigate("/signed-out", { replace: true });
       return;
     }
@@ -88,15 +123,24 @@ export default function App() {
         return;
       }
     }
+    if (csrf) skipUnloadRef.current = false;
     if (csrf && focusedPath.current !== path) {
       focusedPath.current = path;
       headingRef.current?.focus();
     }
+    const onVisible = () => {
+      if (document.visibilityState === "visible") refreshSession();
+    };
     window.addEventListener("focus", refreshSession);
-    return () => window.removeEventListener("focus", refreshSession);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.removeEventListener("focus", refreshSession);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, [
     isAuth,
     status,
+    signingOut,
     expired,
     csrf,
     hasDraft,
@@ -144,7 +188,10 @@ export default function App() {
             <Button variant="subtle">More</Button>
           </Menu.Target>
           <Menu.Dropdown>
-            <Menu.Item onClick={() => mutate()} disabled={status === "pending"}>
+            <Menu.Item
+              onClick={() => (hasDraft ? setLogoutConfirm(true) : mutate())}
+              disabled={status === "pending"}
+            >
               Log out
             </Menu.Item>
           </Menu.Dropdown>
@@ -160,12 +207,42 @@ export default function App() {
             csrf={csrf}
             sessionState={sessionState}
             loginHref={loginPath(path)}
-            onDraftChange={setHasDraft}
+            onDraftStateChange={handleDraftState}
+            onSamePageSignIn={() => {
+              skipUnloadRef.current = true;
+              window.location.assign(loginPath(path));
+            }}
             onSessionRefresh={refreshSession}
             onSessionExpired={expireSession}
           />
         )}
       </Flex>
+      <ConfirmModal
+        opened={(blocker.state === "blocked" || logoutConfirm) && hasDraft}
+        title={
+          draftState === "uncertain"
+            ? "Abandon uncertain save?"
+            : "Discard unsaved changes?"
+        }
+        body={
+          draftState === "uncertain"
+            ? ABANDON_WARNING
+            : "Your draft is kept only in memory and will be lost if you leave or reload this page."
+        }
+        cancelLabel={draftState === "uncertain" ? "Cancel" : "Keep editing"}
+        confirmLabel={draftState === "uncertain" ? "Abandon" : "Discard"}
+        danger
+        onCancel={() => {
+          setLogoutConfirm(false);
+          if (blocker.state === "blocked") blocker.reset();
+        }}
+        onConfirm={() => {
+          if (logoutConfirm) {
+            setLogoutConfirm(false);
+            mutate();
+          } else if (blocker.state === "blocked") blocker.proceed();
+        }}
+      />
     </Flex>
   );
 }
