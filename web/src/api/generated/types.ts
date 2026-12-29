@@ -112,6 +112,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/references": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List categories and counterparties with lifecycle metadata
+         * @description Browser-only. Lists active and archived categories in group/normalized-name order and counterparties in normalized-name order with ETags and in-use status.
+         */
+        get: operations["listReferences"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/references/{kind}/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Permanently delete an unused category or counterparty
+         * @description Browser-only. Requires If-Match (428 missing, 412 stale, 404 deleted, 409 category_in_use or counterparty_in_use when referenced by active or trashed transactions).
+         */
+        delete: operations["deleteReference"];
+        options?: never;
+        head?: never;
+        /**
+         * Rename a category or counterparty, or archive/restore a category
+         * @description Browser-only. Requires If-Match (428 missing, 412 stale, 404 deleted, 409 category_exists/category_archived/counterparty_exists, 422 validation, 400 invalid/group/counterparty archived, 413/415). Category group is immutable; only categories can be archived; unchanged saves retain revision.
+         */
+        patch: operations["updateReference"];
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -236,12 +280,31 @@ export interface components {
             page_size: number;
             total_count: number;
         };
-        /** @description Field error codes: name (required, too_long, invalid_name, category_exists), group (required, invalid_group), type (required, invalid_type), amount_cents (required, out_of_range), currency (required, invalid_currency), transaction_date (required, invalid_date, out_of_range), category_id (required, invalid_category), counterparty_id (required, invalid_counterparty), counterparty_name (required, too_long, invalid_name), notes (too_long, invalid_notes), date_from (invalid_date, out_of_range), date_to (invalid_date, out_of_range, invalid_range), sort_by (invalid_sort_by), sort_dir (invalid_sort_dir), page (out_of_range), page_size (out_of_range). */
+        /** @enum {string} */
+        ReferenceKind: "categories" | "counterparties";
+        ManagedReference: {
+            id: components["schemas"]["UUIDv4"];
+            name: string;
+            group?: components["schemas"]["CategoryGroup"];
+            /** Format: date-time */
+            archived_at?: string;
+            etag: string;
+            in_use: boolean;
+        };
+        ReferenceDirectories: {
+            categories: components["schemas"]["ManagedReference"][];
+            counterparties: components["schemas"]["ManagedReference"][];
+        };
+        UpdateReferenceRequest: {
+            name?: string;
+            archived?: boolean;
+        };
+        /** @description Field error codes: name (required, too_long, invalid_name, category_exists, category_archived, counterparty_exists), group (required, invalid_group), type (required, invalid_type), amount_cents (required, out_of_range), currency (required, invalid_currency), transaction_date (required, invalid_date, out_of_range), category_id (required, invalid_category), counterparty_id (required, invalid_counterparty), counterparty_name (required, too_long, invalid_name), notes (too_long, invalid_notes), date_from (invalid_date, out_of_range), date_to (invalid_date, out_of_range, invalid_range), sort_by (invalid_sort_by), sort_dir (invalid_sort_dir), page (out_of_range), page_size (out_of_range). */
         FieldError: {
             field: string;
             code: string;
         };
-        /** @description RFC 9457 problem details. Status/code: 400 invalid_request, 401 unauthorized, 403 forbidden, 409 category_exists or idempotency_conflict, 413 payload_too_large, 415 unsupported_media_type, 422 validation_failed, 503 service_unavailable. */
+        /** @description RFC 9457 problem details. Status/code: 400 invalid_request, 401 unauthorized, 403 forbidden, 404 not_found, 409 category_exists, category_archived, category_in_use, counterparty_exists, counterparty_in_use, or idempotency_conflict, 412 precondition_failed, 413 payload_too_large, 415 unsupported_media_type, 422 validation_failed, 428 precondition_required, 503 service_unavailable. */
         Problem: {
             /** Format: uri */
             type: string;
@@ -249,6 +312,7 @@ export interface components {
             status: number;
             /** @description Stable machine-readable error code. */
             code: string;
+            category_id?: components["schemas"]["UUIDv4"];
             errors?: components["schemas"]["FieldError"][];
         };
     };
@@ -466,6 +530,85 @@ export interface operations {
                 };
             };
             401: components["responses"]["ProblemResponse"];
+            default: components["responses"]["ProblemResponse"];
+        };
+    };
+    listReferences: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Managed reference directories. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReferenceDirectories"];
+                };
+            };
+            401: components["responses"]["ProblemResponse"];
+            default: components["responses"]["ProblemResponse"];
+        };
+    };
+    deleteReference: {
+        parameters: {
+            query?: never;
+            header: {
+                "If-Match": string;
+            };
+            path: {
+                kind: components["schemas"]["ReferenceKind"];
+                id: components["schemas"]["UUIDv4"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Reference deleted. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["ProblemResponse"];
+            default: components["responses"]["ProblemResponse"];
+        };
+    };
+    updateReference: {
+        parameters: {
+            query?: never;
+            header: {
+                "If-Match": string;
+            };
+            path: {
+                kind: components["schemas"]["ReferenceKind"];
+                id: components["schemas"]["UUIDv4"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateReferenceRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated reference. */
+            200: {
+                headers: {
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManagedReference"];
+                };
+            };
+            400: components["responses"]["ProblemResponse"];
             default: components["responses"]["ProblemResponse"];
         };
     };

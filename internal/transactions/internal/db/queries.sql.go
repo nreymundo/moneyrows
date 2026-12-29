@@ -103,6 +103,40 @@ func (q *Queries) CreateTransaction(ctx context.Context, arg CreateTransactionPa
 	return err
 }
 
+const deleteCategory = `-- name: DeleteCategory :exec
+DELETE FROM categories WHERE id = ?
+`
+
+func (q *Queries) DeleteCategory(ctx context.Context, id string) error {
+	_, err := q.db.ExecContext(ctx, deleteCategory, id)
+	return err
+}
+
+const deleteCounterparty = `-- name: DeleteCounterparty :exec
+DELETE FROM counterparties WHERE id = ?
+`
+
+func (q *Queries) DeleteCounterparty(ctx context.Context, id string) error {
+	_, err := q.db.ExecContext(ctx, deleteCounterparty, id)
+	return err
+}
+
+const getCategoryByGroupAndNormalizedName = `-- name: GetCategoryByGroupAndNormalizedName :one
+SELECT id, archived_at FROM categories WHERE category_group = ? AND normalized_name = ?
+`
+
+type GetCategoryByGroupAndNormalizedNameRow struct {
+	ID         string
+	ArchivedAt sql.NullInt64
+}
+
+func (q *Queries) GetCategoryByGroupAndNormalizedName(ctx context.Context, categoryGroup string, normalizedName string) (GetCategoryByGroupAndNormalizedNameRow, error) {
+	row := q.db.QueryRowContext(ctx, getCategoryByGroupAndNormalizedName, categoryGroup, normalizedName)
+	var i GetCategoryByGroupAndNormalizedNameRow
+	err := row.Scan(&i.ID, &i.ArchivedAt)
+	return i, err
+}
+
 const getCategoryForEntry = `-- name: GetCategoryForEntry :one
 SELECT category_group, archived_at
 FROM categories
@@ -319,6 +353,62 @@ func (q *Queries) ListCounterparties(ctx context.Context) ([]ListCounterpartiesR
 	return items, nil
 }
 
+const listManagedReferences = `-- name: ListManagedReferences :many
+SELECT 'categories' AS kind, c.id, c.category_group, c.name, c.normalized_name, c.revision, c.archived_at,
+       CAST(EXISTS (SELECT 1 FROM transactions t WHERE t.category_id = c.id) AS INTEGER) AS in_use
+FROM categories c
+WHERE (CAST(?1 AS TEXT) = '' OR c.id = ?1)
+UNION ALL
+SELECT 'counterparties' AS kind, c.id, '' AS category_group, c.name, c.normalized_name, c.revision, NULL AS archived_at,
+       CAST(EXISTS (SELECT 1 FROM transactions t WHERE t.counterparty_id = c.id) AS INTEGER) AS in_use
+FROM counterparties c
+WHERE (CAST(?1 AS TEXT) = '' OR c.id = ?1)
+ORDER BY 1 ASC, 3 ASC, 5 ASC, 2 ASC
+`
+
+type ListManagedReferencesRow struct {
+	Kind           string
+	ID             string
+	CategoryGroup  string
+	Name           string
+	NormalizedName string
+	Revision       int64
+	ArchivedAt     sql.NullInt64
+	InUse          int64
+}
+
+func (q *Queries) ListManagedReferences(ctx context.Context, dollar_1 string) ([]ListManagedReferencesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listManagedReferences, dollar_1)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListManagedReferencesRow
+	for rows.Next() {
+		var i ListManagedReferencesRow
+		if err := rows.Scan(
+			&i.Kind,
+			&i.ID,
+			&i.CategoryGroup,
+			&i.Name,
+			&i.NormalizedName,
+			&i.Revision,
+			&i.ArchivedAt,
+			&i.InUse,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listRecentCategoriesByGroup = `-- name: ListRecentCategoriesByGroup :many
 SELECT c.id
 FROM categories c
@@ -385,4 +475,27 @@ func (q *Queries) ListRecentCounterparties(ctx context.Context) ([]string, error
 		return nil, err
 	}
 	return items, nil
+}
+
+const updateCategory = `-- name: UpdateCategory :exec
+UPDATE categories SET name = ?, normalized_name = ?, archived_at = ?, revision = revision + 1 WHERE id = ?
+`
+
+func (q *Queries) UpdateCategory(ctx context.Context, name string, normalizedName string, archivedAt sql.NullInt64, iD string) error {
+	_, err := q.db.ExecContext(ctx, updateCategory,
+		name,
+		normalizedName,
+		archivedAt,
+		iD,
+	)
+	return err
+}
+
+const updateCounterparty = `-- name: UpdateCounterparty :exec
+UPDATE counterparties SET name = ?, normalized_name = ?, revision = revision + 1 WHERE id = ?
+`
+
+func (q *Queries) UpdateCounterparty(ctx context.Context, name string, normalizedName string, iD string) error {
+	_, err := q.db.ExecContext(ctx, updateCounterparty, name, normalizedName, iD)
+	return err
 }
