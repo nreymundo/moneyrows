@@ -31,6 +31,7 @@ var (
 	errInvalidRequest       = errors.New("invalid request")
 	errPayloadTooLarge      = errors.New("payload too large")
 	errUnsupportedMediaType = errors.New("unsupported media type")
+	errPreconditionRequired = errors.New("precondition required")
 )
 
 type Handler struct {
@@ -135,31 +136,49 @@ func (h *Handler) tryServe(w http.ResponseWriter, r *http.Request, name string) 
 func writeProblem(w http.ResponseWriter, err error) {
 	status, code := http.StatusServiceUnavailable, "service_unavailable"
 	var fieldErrors []generated.FieldError
+	var categoryID *string
 	var validationErr *transactions.ValidationError
+	var catConflict *transactions.CategoryConflictError
 	switch {
 	case errors.Is(err, auth.ErrUnauthorized):
 		status, code = http.StatusUnauthorized, "unauthorized"
-	case errors.Is(err, auth.ErrMalformedHeader), errors.Is(err, errInvalidRequest), errors.Is(err, transactions.ErrInvalidIdempotencyKey), errors.Is(err, transactions.ErrConflictingCounterparty):
+	case errors.Is(err, auth.ErrMalformedHeader), errors.Is(err, errInvalidRequest), errors.Is(err, transactions.ErrInvalidIdempotencyKey), errors.Is(err, transactions.ErrConflictingCounterparty), errors.Is(err, transactions.ErrInvalidRequest):
 		status, code = http.StatusBadRequest, "invalid_request"
 	case errors.Is(err, auth.ErrForbidden):
 		status, code = http.StatusForbidden, "forbidden"
+	case errors.Is(err, transactions.ErrNotFound):
+		status, code = http.StatusNotFound, "not_found"
 	case errors.Is(err, errUnsupportedMediaType):
 		status, code = http.StatusUnsupportedMediaType, "unsupported_media_type"
 	case errors.Is(err, errPayloadTooLarge):
 		status, code = http.StatusRequestEntityTooLarge, "payload_too_large"
+	case errors.Is(err, errPreconditionRequired):
+		status, code = http.StatusPreconditionRequired, "precondition_required"
+	case errors.Is(err, transactions.ErrPreconditionFailed):
+		status, code = http.StatusPreconditionFailed, "precondition_failed"
 	case errors.As(err, &validationErr):
 		status, code = http.StatusUnprocessableEntity, "validation_failed"
 		fieldErrors = make([]generated.FieldError, len(validationErr.Errors))
 		for i, fe := range validationErr.Errors {
 			fieldErrors[i] = generated.FieldError{Field: fe.Field, Code: fe.Code}
 		}
+	case errors.As(err, &catConflict) && catConflict.Archived:
+		status, code, categoryID = http.StatusConflict, "category_archived", &catConflict.CategoryID
+		fieldErrors = []generated.FieldError{{Field: "name", Code: code}}
 	case errors.Is(err, transactions.ErrCategoryExists):
 		status, code = http.StatusConflict, "category_exists"
-		fieldErrors = []generated.FieldError{{Field: "name", Code: "category_exists"}}
+		fieldErrors = []generated.FieldError{{Field: "name", Code: code}}
+	case errors.Is(err, transactions.ErrCounterpartyExists):
+		status, code = http.StatusConflict, "counterparty_exists"
+		fieldErrors = []generated.FieldError{{Field: "name", Code: code}}
+	case errors.Is(err, transactions.ErrCategoryInUse):
+		status, code = http.StatusConflict, "category_in_use"
+	case errors.Is(err, transactions.ErrCounterpartyInUse):
+		status, code = http.StatusConflict, "counterparty_in_use"
 	case errors.Is(err, transactions.ErrIdempotencyConflict):
 		status, code = http.StatusConflict, "idempotency_conflict"
 	}
-	problem := generated.Problem{Type: "about:blank", Title: http.StatusText(status), Status: status, Code: code}
+	problem := generated.Problem{Type: "about:blank", Title: http.StatusText(status), Status: status, Code: code, CategoryId: categoryID}
 	if len(fieldErrors) > 0 {
 		problem.Errors = &fieldErrors
 	}
@@ -175,8 +194,9 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 }
 
 var (
-	categoryFields    = map[string]bool{"name": false, "group": false}
-	transactionFields = map[string]bool{"type": false, "amount_cents": true, "currency": false, "transaction_date": false, "category_id": false, "counterparty_id": false, "counterparty_name": false, "notes": false}
+	categoryFields       = map[string]bool{"name": false, "group": false}
+	updateReferenceField = map[string]bool{"name": false, "archived": false}
+	transactionFields    = map[string]bool{"type": false, "amount_cents": true, "currency": false, "transaction_date": false, "category_id": false, "counterparty_id": false, "counterparty_name": false, "notes": false}
 )
 
 func decodeStrictJSON(w http.ResponseWriter, r *http.Request, intField map[string]bool) (map[string]any, error) {
@@ -215,16 +235,15 @@ func decodeStrictJSON(w http.ResponseWriter, r *http.Request, intField map[strin
 		if vErr != nil {
 			return nil, errInvalidRequest
 		}
-		if isInt {
-			if vTok.Kind() != '0' {
-				return nil, errInvalidRequest
-			}
+		if key == "archived" && (vTok.Kind() == 't' || vTok.Kind() == 'f') {
+			values[key] = vTok.Bool()
+		} else if isInt && vTok.Kind() == '0' {
 			v, pErr := vTok.Int()
 			if pErr != nil && !errors.Is(pErr, strconv.ErrRange) {
 				return nil, errInvalidRequest
 			}
 			values[key] = v
-		} else if vTok.Kind() == '"' {
+		} else if !isInt && key != "archived" && vTok.Kind() == '"' {
 			values[key] = vTok.String()
 		} else {
 			return nil, errInvalidRequest
@@ -237,6 +256,32 @@ func decodeStrictJSON(w http.ResponseWriter, r *http.Request, intField map[strin
 		return nil, errInvalidRequest
 	}
 	return values, nil
+}
+
+func (h *Handler) authIfMatch(r *http.Request) (string, error) {
+	if err := h.auth.AuthorizeBrowserWrite(r); err != nil {
+		return "", err
+	}
+	if vals := r.Header.Values("If-Match"); len(vals) > 1 {
+		return "", errInvalidRequest
+	} else if len(vals) == 0 || strings.TrimSpace(vals[0]) == "" {
+		return "", errPreconditionRequired
+	} else {
+		return strings.TrimSpace(vals[0]), nil
+	}
+}
+
+func toGenRefs(in []transactions.ManagedReference) []generated.ManagedReference {
+	out := make([]generated.ManagedReference, len(in))
+	for i, c := range in {
+		r := generated.ManagedReference{Id: c.ID, Name: c.Name, ArchivedAt: c.ArchivedAt, Etag: c.ETag, InUse: c.InUse}
+		if c.Group != "" {
+			g := generated.CategoryGroup(c.Group)
+			r.Group = &g
+		}
+		out[i] = r
+	}
+	return out
 }
 
 func (h *Handler) ListCategories(w http.ResponseWriter, r *http.Request) {
@@ -365,6 +410,49 @@ func (h *Handler) ListTransactions(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, generated.TransactionList{
 		Transactions: items, Page: res.Page, PageSize: res.PageSize, TotalCount: int(res.TotalCount),
 	})
+}
+
+func (h *Handler) ListReferences(w http.ResponseWriter, r *http.Request) {
+	if _, err := h.auth.Session(r); err != nil {
+		writeProblem(w, err)
+	} else if refs, err := h.transactions.ListReferences(r.Context()); err != nil {
+		writeProblem(w, err)
+	} else {
+		writeJSON(w, http.StatusOK, generated.ReferenceDirectories{Categories: toGenRefs(refs.Categories), Counterparties: toGenRefs(refs.Counterparties)})
+	}
+}
+
+func (h *Handler) UpdateReference(w http.ResponseWriter, r *http.Request) {
+	ifMatch, err := h.authIfMatch(r)
+	var fields map[string]any
+	if err == nil {
+		fields, err = decodeStrictJSON(w, r, updateReferenceField)
+	}
+	var in transactions.UpdateReferenceInput
+	if s, ok := fields["name"].(string); ok {
+		in.Name = &s
+	}
+	if b, ok := fields["archived"].(bool); ok {
+		in.Archived = &b
+	}
+	if err != nil {
+		writeProblem(w, err)
+	} else if ref, err := h.transactions.UpdateReference(r.Context(), transactions.ReferenceKind(r.PathValue("kind")), r.PathValue("id"), ifMatch, in); err != nil {
+		writeProblem(w, err)
+	} else {
+		w.Header().Set("ETag", ref.ETag)
+		writeJSON(w, http.StatusOK, toGenRefs([]transactions.ManagedReference{ref})[0])
+	}
+}
+
+func (h *Handler) DeleteReference(w http.ResponseWriter, r *http.Request) {
+	if ifMatch, err := h.authIfMatch(r); err != nil {
+		writeProblem(w, err)
+	} else if err := h.transactions.DeleteReference(r.Context(), transactions.ReferenceKind(r.PathValue("kind")), r.PathValue("id"), ifMatch); err != nil {
+		writeProblem(w, err)
+	} else {
+		w.WriteHeader(http.StatusNoContent)
+	}
 }
 
 func (h *Handler) CreateTransaction(w http.ResponseWriter, r *http.Request) {

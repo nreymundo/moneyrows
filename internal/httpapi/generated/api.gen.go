@@ -46,6 +46,24 @@ func (e CreateTransactionRequestCurrency) Valid() bool {
 	}
 }
 
+// Defines values for ReferenceKind.
+const (
+	Categories     ReferenceKind = "categories"
+	Counterparties ReferenceKind = "counterparties"
+)
+
+// Valid indicates whether the value is a known member of the ReferenceKind enum.
+func (e ReferenceKind) Valid() bool {
+	switch e {
+	case Categories:
+		return true
+	case Counterparties:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for SortDirection.
 const (
 	Asc  SortDirection = "asc"
@@ -214,14 +232,31 @@ type EntrySuggestions struct {
 	RecentCounterpartyIds []UUIDv4                 `json:"recent_counterparty_ids"`
 }
 
-// FieldError Field error codes: name (required, too_long, invalid_name, category_exists), group (required, invalid_group), type (required, invalid_type), amount_cents (required, out_of_range), currency (required, invalid_currency), transaction_date (required, invalid_date, out_of_range), category_id (required, invalid_category), counterparty_id (required, invalid_counterparty), counterparty_name (required, too_long, invalid_name), notes (too_long, invalid_notes), date_from (invalid_date, out_of_range), date_to (invalid_date, out_of_range, invalid_range), sort_by (invalid_sort_by), sort_dir (invalid_sort_dir), page (out_of_range), page_size (out_of_range).
+// FieldError Field error codes: name (required, too_long, invalid_name, category_exists, category_archived, counterparty_exists), group (required, invalid_group), type (required, invalid_type), amount_cents (required, out_of_range), currency (required, invalid_currency), transaction_date (required, invalid_date, out_of_range), category_id (required, invalid_category), counterparty_id (required, invalid_counterparty), counterparty_name (required, too_long, invalid_name), notes (too_long, invalid_notes), date_from (invalid_date, out_of_range), date_to (invalid_date, out_of_range, invalid_range), sort_by (invalid_sort_by), sort_dir (invalid_sort_dir), page (out_of_range), page_size (out_of_range).
 type FieldError struct {
 	Code  string `json:"code"`
 	Field string `json:"field"`
 }
 
-// Problem RFC 9457 problem details. Status/code: 400 invalid_request, 401 unauthorized, 403 forbidden, 409 category_exists or idempotency_conflict, 413 payload_too_large, 415 unsupported_media_type, 422 validation_failed, 503 service_unavailable.
+// ManagedReference defines model for ManagedReference.
+type ManagedReference struct {
+	ArchivedAt *time.Time `json:"archived_at,omitempty"`
+	Etag       string     `json:"etag"`
+
+	// Group Immutable category group determining compatible transaction types.
+	Group *CategoryGroup `json:"group,omitempty"`
+
+	// Id Stable canonical lowercase UUIDv4 identifier.
+	Id    UUIDv4 `json:"id"`
+	InUse bool   `json:"in_use"`
+	Name  string `json:"name"`
+}
+
+// Problem RFC 9457 problem details. Status/code: 400 invalid_request, 401 unauthorized, 403 forbidden, 404 not_found, 409 category_exists, category_archived, category_in_use, counterparty_exists, counterparty_in_use, or idempotency_conflict, 412 precondition_failed, 413 payload_too_large, 415 unsupported_media_type, 422 validation_failed, 428 precondition_required, 503 service_unavailable.
 type Problem struct {
+	// CategoryId Stable canonical lowercase UUIDv4 identifier.
+	CategoryId *UUIDv4 `json:"category_id,omitempty"`
+
 	// Code Stable machine-readable error code.
 	Code   string        `json:"code"`
 	Errors *[]FieldError `json:"errors,omitempty"`
@@ -236,6 +271,15 @@ type RecentCategoryIDsByGroup struct {
 	Income     []UUIDv4 `json:"income"`
 	Investment []UUIDv4 `json:"investment"`
 }
+
+// ReferenceDirectories defines model for ReferenceDirectories.
+type ReferenceDirectories struct {
+	Categories     []ManagedReference `json:"categories"`
+	Counterparties []ManagedReference `json:"counterparties"`
+}
+
+// ReferenceKind defines model for ReferenceKind.
+type ReferenceKind string
 
 // Session defines model for Session.
 type Session struct {
@@ -308,8 +352,24 @@ type TransactionType string
 // UUIDv4 Stable canonical lowercase UUIDv4 identifier.
 type UUIDv4 = string
 
-// ProblemResponse RFC 9457 problem details. Status/code: 400 invalid_request, 401 unauthorized, 403 forbidden, 409 category_exists or idempotency_conflict, 413 payload_too_large, 415 unsupported_media_type, 422 validation_failed, 503 service_unavailable.
+// UpdateReferenceRequest defines model for UpdateReferenceRequest.
+type UpdateReferenceRequest struct {
+	Archived *bool   `json:"archived,omitempty"`
+	Name     *string `json:"name,omitempty"`
+}
+
+// ProblemResponse RFC 9457 problem details. Status/code: 400 invalid_request, 401 unauthorized, 403 forbidden, 404 not_found, 409 category_exists, category_archived, category_in_use, counterparty_exists, counterparty_in_use, or idempotency_conflict, 412 precondition_failed, 413 payload_too_large, 415 unsupported_media_type, 422 validation_failed, 428 precondition_required, 503 service_unavailable.
 type ProblemResponse = Problem
+
+// DeleteReferenceParams defines parameters for DeleteReference.
+type DeleteReferenceParams struct {
+	IfMatch string `json:"If-Match"`
+}
+
+// UpdateReferenceParams defines parameters for UpdateReference.
+type UpdateReferenceParams struct {
+	IfMatch string `json:"If-Match"`
+}
 
 // ListTransactionsParams defines parameters for ListTransactions.
 type ListTransactionsParams struct {
@@ -341,6 +401,9 @@ type CreateTransactionParams struct {
 // CreateCategoryJSONRequestBody defines body for CreateCategory for application/json ContentType.
 type CreateCategoryJSONRequestBody = CreateCategoryRequest
 
+// UpdateReferenceJSONRequestBody defines body for UpdateReference for application/json ContentType.
+type UpdateReferenceJSONRequestBody = UpdateReferenceRequest
+
 // CreateTransactionJSONRequestBody defines body for CreateTransaction for application/json ContentType.
 type CreateTransactionJSONRequestBody = CreateTransactionRequest
 
@@ -349,6 +412,9 @@ type ServerInterface interface {
 	CreateCategory(w http.ResponseWriter, r *http.Request)
 	GetEntrySuggestions(w http.ResponseWriter, r *http.Request)
 	Logout(w http.ResponseWriter, r *http.Request)
+	ListReferences(w http.ResponseWriter, r *http.Request)
+	DeleteReference(w http.ResponseWriter, r *http.Request)
+	UpdateReference(w http.ResponseWriter, r *http.Request)
 	GetSession(w http.ResponseWriter, r *http.Request)
 	ListTransactions(w http.ResponseWriter, r *http.Request)
 	CreateTransaction(w http.ResponseWriter, r *http.Request)
@@ -362,5 +428,8 @@ func Register(m *http.ServeMux, baseURL string, server ServerInterface) {
 	m.HandleFunc(http.MethodGet+" "+baseURL+"/transactions", server.ListTransactions)
 	m.HandleFunc(http.MethodPost+" "+baseURL+"/transactions", server.CreateTransaction)
 	m.HandleFunc(http.MethodGet+" "+baseURL+"/entry-suggestions", server.GetEntrySuggestions)
+	m.HandleFunc(http.MethodGet+" "+baseURL+"/references", server.ListReferences)
+	m.HandleFunc(http.MethodDelete+" "+baseURL+"/references/{kind}/{id}", server.DeleteReference)
+	m.HandleFunc(http.MethodPatch+" "+baseURL+"/references/{kind}/{id}", server.UpdateReference)
 
 }

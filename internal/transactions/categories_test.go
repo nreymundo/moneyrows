@@ -167,3 +167,83 @@ func TestCategoryBoundsAndEligibleGroup(t *testing.T) {
 		t.Fatalf("unknown type err = %v, want ErrInvalidTransactionType", err)
 	}
 }
+
+func TestReferenceLifecycleETagAndDeletion(t *testing.T) {
+	t.Parallel()
+	db, svc, _, now := openTestService(t)
+	ctx := t.Context()
+	must, mkCat := txTestHelpers(t, svc)
+	catK, cpK, tTrue, tFalse := transactions.KindCategories, transactions.KindCounterparties, true, false
+	check := func(ok bool, m string, a ...any) {
+		t.Helper()
+		if !ok {
+			t.Fatalf(m, a...)
+		}
+	}
+	exec := func(q string, a ...any) { _, err := db.Writer().ExecContext(ctx, q, a...); must(err) }
+	mkTx := func(cid, cp string) (transactions.CreateTransactionResult, error) {
+		return svc.CreateTransaction(ctx, txIn{IdempotencyKey: uuid.NewString(), Type: transactions.TypeExpense, AmountCents: ip(1500), Currency: "EUR", TransactionDate: "2026-01-10", CategoryID: cid, CounterpartyName: sp(cp)})
+	}
+	tx := func(cid, cp string) string { r, err := mkTx(cid, cp); must(err); return r.ID }
+	upd := func(k transactions.ReferenceKind, id, etag string, name *string, arch *bool) transactions.ManagedReference {
+		r, err := svc.UpdateReference(ctx, k, id, etag, transactions.UpdateReferenceInput{Name: name, Archived: arch})
+		must(err)
+		return r
+	}
+	exp, other, inc := mkCat("Groceries", transactions.GroupExpense), mkCat("Straße", transactions.GroupExpense), mkCat("Salary", transactions.GroupIncome)
+	t1Upd, t2Upd := now.UnixMilli(), now.Add(time.Hour).UnixMilli()
+	r1 := tx(exp.ID, "Corner Shop")
+	*now = now.Add(time.Hour)
+	r2 := tx(exp.ID, "Corner Shop")
+	exec("UPDATE transactions SET deleted_at = ? WHERE id = ?", now.UnixMilli(), r2)
+	refs, err := svc.ListReferences(ctx)
+	must(err)
+	catRef, otherRef, incRef, cpRef := refs.Categories[0], refs.Categories[1], refs.Categories[2], refs.Counterparties[0]
+	check(catRef.ID == exp.ID && otherRef.ID == other.ID && incRef.ID == inc.ID && catRef.InUse && catRef.ArchivedAt == nil && cpRef.InUse && !otherRef.InUse, "refs=%+v/%+v", catRef, cpRef)
+	for _, bad := range []string{"*", cpRef.ETag} {
+		_, err = svc.UpdateReference(ctx, catK, exp.ID, bad, transactions.UpdateReferenceInput{Name: sp("X")})
+		check(errors.Is(err, transactions.ErrPreconditionFailed), "etag %q err=%v", bad, err)
+	}
+	check(upd(catK, exp.ID, catRef.ETag, sp("  Groceries  "), nil).ETag == catRef.ETag, "unchanged ETag")
+	*now = now.Add(time.Hour)
+	renCat := upd(catK, exp.ID, catRef.ETag, sp("  Supermarket  "), nil)
+	caseCat := upd(catK, exp.ID, renCat.ETag, sp("SUPERMARKET"), nil)
+	check(renCat.Name == "Supermarket" && renCat.Group == transactions.GroupExpense && caseCat.Name == "SUPERMARKET" && caseCat.ETag != renCat.ETag && mkCat("Groceries", transactions.GroupExpense).ID != exp.ID, "ren=%+v/%+v", renCat, caseCat)
+	_, err = svc.UpdateReference(ctx, catK, exp.ID, caseCat.ETag, transactions.UpdateReferenceInput{Name: sp("STRASSE")})
+	check(errors.Is(err, transactions.ErrCategoryExists), "dup rename err=%v", err)
+	check(upd(catK, other.ID, otherRef.ETag, nil, &tTrue).ArchivedAt != nil, "other not archived")
+	var ce *transactions.CategoryConflictError
+	_, err = svc.CreateCategory(ctx, "  STRASSE ", transactions.GroupExpense)
+	check(errors.As(err, &ce) && ce.Archived && ce.CategoryID == other.ID, "archived create=%v", err)
+	_, err = svc.UpdateReference(ctx, catK, exp.ID, caseCat.ETag, transactions.UpdateReferenceInput{Name: sp("STRASSE")})
+	check(errors.As(err, &ce) && ce.Archived && ce.CategoryID == other.ID, "archived rename=%v", err)
+	upd(catK, inc.ID, incRef.ETag, sp("SUPERMARKET"), nil)
+	archExp := upd(catK, exp.ID, caseCat.ETag, nil, &tTrue)
+	check(archExp.ArchivedAt != nil && upd(catK, exp.ID, archExp.ETag, nil, &tTrue).ETag == archExp.ETag, "archive ETag")
+	activeCats, err := svc.ListActiveCategories(ctx)
+	must(err)
+	sug, err := svc.EntrySuggestions(ctx)
+	must(err)
+	check(!slices.ContainsFunc(activeCats, func(c transactions.Category) bool { return c.ID == exp.ID }) && !slices.Contains(sug.RecentCategoryIDs.Expense, exp.ID), "archived eligible")
+	_, err = mkTx(exp.ID, "Another")
+	requireFieldError(t, err, transactions.FieldError{Field: "category_id", Code: "invalid_category"})
+	restoredExp := upd(catK, exp.ID, archExp.ETag, nil, &tFalse)
+	check(restoredExp.ArchivedAt == nil && upd(cpK, cpRef.ID, cpRef.ETag, sp("  Corner   Shop "), nil).ETag == cpRef.ETag, "restore/cp no-op")
+	renCP := upd(cpK, cpRef.ID, cpRef.ETag, sp("  Corner   Market "), nil)
+	check(renCP.Name == "Corner Market" && renCP.ETag != cpRef.ETag, "renCP=%+v", renCP)
+	r3 := tx(restoredExp.ID, "Corner Shop")
+	_, err = svc.UpdateReference(ctx, cpK, cpRef.ID, renCP.ETag, transactions.UpdateReferenceInput{Name: sp(" corner shop ")})
+	check(errors.Is(err, transactions.ErrCounterpartyExists), "cp dup err=%v", err)
+	for id, want := range map[string]int64{r1: t1Upd, r2: t2Upd} {
+		var cn, pn string
+		var rev, uAt int64
+		must(db.Reader().QueryRowContext(ctx, "SELECT c.name, p.name, t.revision, t.updated_at FROM transactions t JOIN categories c ON c.id=t.category_id JOIN counterparties p ON p.id=t.counterparty_id WHERE t.id=?", id).Scan(&cn, &pn, &rev, &uAt))
+		check(cn == "SUPERMARKET" && pn == "Corner Market" && rev == 1 && uAt == want, "tx %s=%q %q %d %d", id, cn, pn, rev, uAt)
+	}
+	exec("DELETE FROM transactions WHERE id IN (?, ?)", r1, r3)
+	check(errors.Is(svc.DeleteReference(ctx, catK, exp.ID, restoredExp.ETag), transactions.ErrCategoryInUse) && errors.Is(svc.DeleteReference(ctx, cpK, cpRef.ID, renCP.ETag), transactions.ErrCounterpartyInUse), "trashed ref deleted")
+	exec("DELETE FROM transactions WHERE id = ?", r2)
+	check(errors.Is(svc.DeleteReference(ctx, catK, exp.ID, caseCat.ETag), transactions.ErrPreconditionFailed) && errors.Is(svc.DeleteReference(ctx, cpK, cpRef.ID, cpRef.ETag), transactions.ErrPreconditionFailed), "stale del")
+	must(svc.DeleteReference(ctx, catK, exp.ID, restoredExp.ETag))
+	must(svc.DeleteReference(ctx, cpK, cpRef.ID, renCP.ETag))
+}

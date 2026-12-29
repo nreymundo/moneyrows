@@ -311,11 +311,47 @@ func TestIntegration(t *testing.T) {
 	txEmptyRec := request(http.MethodGet, "/api/v1/transactions?date_from=2020-01-01&date_to=2020-12-31", sessionB, nil, http.StatusOK)
 	require(strings.Contains(txEmptyRec.Body.String(), `"transactions":[]`), "empty tx list = %s", txEmptyRec.Body.String())
 
+	archBody := requestBody(http.MethodPost, "/api/v1/categories", sessionB, jsonHeaders, `{"name":" retired ","group":"expense"}`, http.StatusConflict).Body.String()
+	require(strings.Contains(archBody, `"code":"category_archived"`) && strings.Contains(archBody, archivedCat["id"]), "archived dup = %s", archBody)
+	request(http.MethodGet, "/api/v1/references", nil, nil, http.StatusUnauthorized)
+	request(http.MethodGet, "/api/v1/references", sessionB, http.Header{"Authorization": {"Bearer token"}}, http.StatusUnauthorized)
+	var refs generated.ReferenceDirectories
+	must(json.NewDecoder(request(http.MethodGet, "/api/v1/references", sessionB, nil, http.StatusOK).Body).Decode(&refs))
+	require(len(refs.Categories) == 3 && len(refs.Counterparties) == 1, "refs = %+v", refs)
+	alphaRef, cafeRef, retiredRef, cpRef := refs.Categories[0], refs.Categories[1], refs.Categories[2], refs.Counterparties[0]
+	require(alphaRef.Name == "Alpha" && cafeRef.Name == "Café" && retiredRef.Name == "Retired" && cafeRef.InUse && retiredRef.ArchivedAt != nil && !alphaRef.InUse, "cats = %+v", refs.Categories)
+	withMatch := func(etag string) http.Header { h := jsonHeaders.Clone(); h.Set("If-Match", etag); return h }
+	catURL, cpURL := "/api/v1/references/categories/", "/api/v1/references/counterparties/"
+	requestBody(http.MethodPatch, catURL+cafeRef.Id, sessionB, jsonHeaders, `{"name":"Coffee"}`, http.StatusPreconditionRequired)
+	requestBody(http.MethodPatch, catURL+cafeRef.Id, sessionB, withMatch(`"stale"`), `{"name":"Coffee"}`, http.StatusPreconditionFailed)
+	requestBody(http.MethodPatch, catURL+"not-a-uuid", sessionB, withMatch(cafeRef.Etag), `{"name":"Coffee"}`, http.StatusBadRequest)
+	requestBody(http.MethodPatch, catURL+"44444444-4444-4444-8444-444444444444", sessionB, withMatch(cafeRef.Etag), `{"name":"Coffee"}`, http.StatusNotFound)
+	for _, bad := range []string{`{}`, `{"name":"Coffee","group":"income"}`, `{"archived":"true"}`} {
+		requestBody(http.MethodPatch, catURL+cafeRef.Id, sessionB, withMatch(cafeRef.Etag), bad, http.StatusBadRequest)
+	}
+	var renCat, archUpdated, renCP generated.ManagedReference
+	renCatRec := requestBody(http.MethodPatch, catURL+cafeRef.Id, sessionB, withMatch(cafeRef.Etag), `{"name":"Coffee"}`, http.StatusOK)
+	must(json.NewDecoder(renCatRec.Body).Decode(&renCat))
+	must(json.NewDecoder(requestBody(http.MethodPatch, catURL+renCat.Id, sessionB, withMatch(renCat.Etag), `{"archived":true}`, http.StatusOK).Body).Decode(&archUpdated))
+	require(renCat.Name == "Coffee" && renCatRec.Header().Get("ETag") == renCat.Etag && archUpdated.ArchivedAt != nil && archUpdated.Etag != renCat.Etag, "cat update = %+v / %+v", renCat, archUpdated)
+	requestBody(http.MethodDelete, catURL+archUpdated.Id, sessionB, jsonHeaders, "", http.StatusPreconditionRequired)
+	require(strings.Contains(requestBody(http.MethodDelete, catURL+archUpdated.Id, sessionB, withMatch(archUpdated.Etag), "", http.StatusConflict).Body.String(), `"code":"category_in_use"`), "in-use cat")
+	requestBody(http.MethodDelete, catURL+alphaRef.Id, sessionB, withMatch(alphaRef.Etag), "", http.StatusNoContent)
+	requestBody(http.MethodPatch, cpURL+cpRef.Id, sessionB, withMatch(`"stale"`), `{"name":"Corner Grocer"}`, http.StatusPreconditionFailed)
+	requestBody(http.MethodPatch, cpURL+cpRef.Id, sessionB, withMatch(cpRef.Etag), `{"archived":true}`, http.StatusBadRequest)
+	renCPRec := requestBody(http.MethodPatch, cpURL+cpRef.Id, sessionB, withMatch(cpRef.Etag), `{"name":"Corner Grocer"}`, http.StatusOK)
+	must(json.NewDecoder(renCPRec.Body).Decode(&renCP))
+	require(renCP.Name == "Corner Grocer" && renCPRec.Header().Get("ETag") == renCP.Etag, "cp = %+v", renCP)
+	require(strings.Contains(requestBody(http.MethodDelete, cpURL+renCP.Id, sessionB, withMatch(renCP.Etag), "", http.StatusConflict).Body.String(), `"code":"counterparty_in_use"`), "in-use cp")
+	_, err = db.Writer().ExecContext(t.Context(), "DELETE FROM transactions WHERE counterparty_id = ?", renCP.Id)
+	must(err)
+	requestBody(http.MethodDelete, cpURL+renCP.Id, sessionB, withMatch(renCP.Etag), "", http.StatusNoContent)
+
 	providerDown.Store(false)
 	now = base.Add(15*time.Minute + 7*24*time.Hour)
 	request(http.MethodGet, "/api/v1/session", sessionB, nil, http.StatusUnauthorized)
-	callback, binding = login("/", "")
-	sessionC := finish(callback, binding, "/")
+	callback, binding = login("/references", "")
+	sessionC := finish(callback, binding, "/references")
 	createdC := now
 	for day := 6; day < 30; day += 6 {
 		now = createdC.Add(time.Duration(day) * 24 * time.Hour)
@@ -331,9 +367,10 @@ func TestIntegration(t *testing.T) {
 	require(strings.Contains(body, `operation="get_session"`), "sqlite operation metrics missing")
 	require(strings.Contains(body, `operation="list_entry_suggestions"`), "entry suggestions metrics missing")
 	require(strings.Contains(body, `operation="list_transactions"`), "list transactions metrics missing")
+	require(strings.Contains(body, `operation="list_references"`) && strings.Contains(body, `operation="update_category"`) && strings.Contains(body, `operation="delete_counterparty"`), "reference metrics missing")
 	require(strings.Contains(body, `reason="unauthorized"`), "auth rejection metrics missing")
 	require(strings.Contains(body, "moneyrows_auth_sign_in_failures_total") && !strings.Contains(body, "moneyrows_auth_sign_in_failures_total 0"), "sign-in failure counter not incremented")
-	for _, secret := range []string{sessionB.Value, sessionC.Value, csrfA, syntheticSubject, "Café", archivedCat["id"], txKey, txSentinel, "Corner Market", cpID, createdTx["id"].(string)} {
+	for _, secret := range []string{sessionB.Value, sessionC.Value, csrfA, syntheticSubject, "Café", "Coffee", "Corner Grocer", archivedCat["id"], renCat.Etag, renCP.Etag, txKey, txSentinel, "Corner Market", cpID, createdTx["id"].(string)} {
 		require(!strings.Contains(body, secret), "sensitive value leaked into metrics")
 	}
 }

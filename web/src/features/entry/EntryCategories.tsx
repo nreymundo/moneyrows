@@ -11,6 +11,7 @@ import EntryForm, {
   validateName,
   type DraftState,
 } from "./EntryForm.tsx";
+import * as refApi from "../references/ReferencesView.tsx";
 
 type CategoryGroup = components["schemas"]["CategoryGroup"];
 type TransactionType = components["schemas"]["TransactionType"];
@@ -82,6 +83,9 @@ export default function EntryCategories(p: Props) {
   const [status, setStatus] = useState("");
   const [alert, setAlert] = useState("");
   const [uncertain, setUncertain] = useState(false);
+  type CatDraft = { name: string; group: CategoryGroup };
+  type Arch = refApi.Cfl & { item: refApi.ManagedRef; draft?: CatDraft };
+  const [archived, setArchived] = useState<Arch | null>(null);
   const nameRef = useRef<HTMLInputElement>(null);
 
   const form = useForm<{ name: string; group: CategoryGroup }>({
@@ -143,6 +147,55 @@ export default function EntryCategories(p: Props) {
     void categories.refetch();
   };
 
+  const sameForm = (d: CatDraft) =>
+    form.getValues().name === d.name && form.getValues().group === d.group;
+  const deny = () => setAlert(ACCESS_DENIED_MSG);
+  const syncArch = async (id: string, d: CatDraft, rev?: refApi.ManagedRef) => {
+    const { st, item } = await refApi.fetchRef("categories", id);
+    if (refApi.onAuth(st, p, deny) || !sameForm(d)) return;
+    if (st === 200 && !item?.archived_at) {
+      setArchived(null);
+      const msg = item
+        ? `"${item.name}" is already active.`
+        : refApi.deletedMsg("categories");
+      return setAlert(msg);
+    }
+    const found = st === 200 ? item : undefined;
+    if (rev) {
+      setArchived({ item: rev, saved: found, draft: d });
+      if (found) clearMsg();
+      else setAlert("Could not refresh category. Try again.");
+      return;
+    }
+    if (found) setArchived({ item: found });
+    form.setFieldError("name", refApi.archivedMsg(d.group, found));
+    nameRef.current?.focus();
+  };
+  const restore = useMutation({
+    networkMode: "always",
+    retry: false,
+    mutationFn: ({ item }: { item: refApi.ManagedRef; draft: CatDraft }) =>
+      refApi.sendRef(p.csrf, "categories", item, { archived: false }),
+    onSuccess: async ({ st }, { item, draft }) => {
+      if (st === 200) {
+        setArchived(null);
+        if (sameForm(draft)) {
+          form.setFieldValue("name", "");
+          form.clearErrors();
+        }
+        clearMsg();
+        setStatus("Category restored.");
+      } else if (refApi.onAuth(st, p, deny)) return;
+      else if (st === 404) {
+        setArchived(null);
+        setAlert(refApi.deletedMsg("categories"));
+      } else if (st === 412) await syncArch(item.id, draft, item);
+      else return markUncertain();
+      await refApi.invalidateReferenceViews(qc);
+    },
+    onError: markUncertain,
+  });
+
   const create = useMutation({
     mutationFn: (body: { name: string; group: CategoryGroup }) =>
       api.POST("/categories", {
@@ -150,9 +203,7 @@ export default function EntryCategories(p: Props) {
         body,
       }),
     onSuccess: async (r, submitted) => {
-      const cur = form.getValues();
-      const sameDraft =
-        cur.name === submitted.name && cur.group === submitted.group;
+      const sameDraft = sameForm(submitted);
       const code = r.response.status;
       if (code === 201 && r.data) {
         if (sameDraft) {
@@ -160,20 +211,20 @@ export default function EntryCategories(p: Props) {
           form.clearErrors();
         }
         setUncertain(false);
+        setArchived(null);
         setAlert("");
         setStatus("Category created.");
-        await qc.invalidateQueries({ queryKey: ["categories"] });
+        await refApi.invalidateReferenceViews(qc);
         return;
       }
       if (code >= 500) return markUncertain();
       clearMsg();
       setUncertain(false);
+      const cid = r.error?.code === "category_archived" && r.error.category_id;
+      if (code === 409 && cid) return syncArch(cid, submitted);
+      if (refApi.onAuth(code, p, deny)) return;
       const err = nameErr(r.error);
-      if (code === 401) p.onSessionExpired();
-      else if (code === 403) {
-        p.onSessionRefresh();
-        setAlert(ACCESS_DENIED_MSG);
-      } else if (err && sameDraft) {
+      if (err && sameDraft) {
         form.setFieldError("name", err);
         nameRef.current?.focus();
       } else
@@ -211,7 +262,7 @@ export default function EntryCategories(p: Props) {
     : [];
   const categoriesReady =
     categories.isSuccess && categories.fetchStatus === "idle";
-  const canCreate = p.csrf !== null && categoriesReady;
+  const canCreate = p.csrf !== null && categoriesReady && !restore.isPending;
   const needsRefresh = uncertain && !categoriesReady;
   const emptyDesc =
     valid && categories.isSuccess && eligible.length === 0
@@ -236,6 +287,41 @@ export default function EntryCategories(p: Props) {
     }
     create.mutate(form.getValues());
   };
+  const restOff = !canCreate || create.isPending;
+  const rest = (item: refApi.ManagedRef, draft = form.getValues()) =>
+    !restore.isPending && restore.mutate({ item, draft });
+  const goRest = () => archived && rest(archived.item);
+  const cflOn = {
+    discard: () => {
+      setArchived(null);
+      if (!archived?.saved) return;
+      setStatus("Loaded saved version.");
+      void refApi.invalidateReferenceViews(qc);
+    },
+    review: () => setArchived((c) => c && { ...c, reviewing: true }),
+    apply: () => archived?.saved && rest(archived.saved, archived.draft),
+    retry: () =>
+      archived?.draft &&
+      void syncArch(archived.item.id, archived.draft, archived.item),
+  };
+  const archivedUI = !archived ? null : !archived.draft ? (
+    refApi.btn("Restore category", goRest, "", restOff, restore.isPending)
+  ) : (
+    <Stack gap="xs" role="alert">
+      <p>
+        {refApi.cflText("categories", archived.item, archived.saved, "Restore")}
+      </p>
+      <Group gap="xs">
+        <refApi.ConflictActions
+          cfl={archived}
+          retryOff={!valid}
+          applyOff={restOff}
+          pending={restore.isPending}
+          on={cflOn}
+        />
+      </Group>
+    </Stack>
+  );
 
   return (
     <Stack gap="lg" maw={480} w="100%">
@@ -341,13 +427,19 @@ export default function EntryCategories(p: Props) {
               ref={nameRef}
               label="Category name"
               {...form.getInputProps("name")}
+              onChange={(e) => {
+                setArchived(null);
+                form.setFieldValue("name", e.currentTarget.value);
+              }}
             />
+            {archivedUI}
             <NativeSelect
               label="Category group"
               description="Group cannot be changed after creation."
               data={GROUP_OPTIONS}
               {...form.getInputProps("group")}
               onChange={(e) => {
+                setArchived(null);
                 form.setFieldValue(
                   "group",
                   e.currentTarget.value as CategoryGroup,

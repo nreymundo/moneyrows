@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { NavLink, useBlocker, useLocation, useNavigate } from "react-router";
 import { api } from "../api/client.ts";
 import EntryCategories from "../features/entry/EntryCategories.tsx";
+import ReferencesView from "../features/references/ReferencesView.tsx";
 import {
   ABANDON_WARNING,
   ConfirmModal,
@@ -16,7 +17,7 @@ const RESET_FIELDSET = { border: 0, margin: 0, padding: 0, minWidth: 0 };
 const normalizePath = (p: string | null) => p?.replace(/\/+$/, "") || "/";
 const loginPath = (returnTo: string | null) => {
   const p = normalizePath(returnTo);
-  return `/auth/login?return_to=${p === "/entry" || p === "/transactions" ? p : "/"}`;
+  return `/auth/login?return_to=${p === "/entry" || p === "/transactions" || p === "/references" ? p : "/"}`;
 };
 
 const sessionQuery = (path: string, activity: boolean) => ({
@@ -120,6 +121,7 @@ export default function App() {
       queryClient.removeQueries({ queryKey: ["categories"] });
       queryClient.removeQueries({ queryKey: ["entry-suggestions"] });
       queryClient.removeQueries({ queryKey: ["transactions"] });
+      queryClient.removeQueries({ queryKey: ["references"] });
       if (!hasDraft) {
         window.location.assign(loginPath(path));
         return;
@@ -186,6 +188,7 @@ export default function App() {
         <NavLink to="/entry">Entry</NavLink>
         <NavLink to="/">Dashboard</NavLink>
         <NavLink to="/transactions">Transactions</NavLink>
+        <NavLink to="/references">References</NavLink>
         <Menu position="top-end">
           <Menu.Target>
             <Button variant="subtle">More</Button>
@@ -207,7 +210,9 @@ export default function App() {
             ? "New transaction"
             : path === "/transactions"
               ? "Transactions"
-              : "Dashboard"}
+              : path === "/references"
+                ? "References"
+                : "Dashboard"}
         </h1>
         {path === "/entry" && (csrf || hasDraft) && (
           <fieldset disabled={loggingOut} style={RESET_FIELDSET}>
@@ -230,6 +235,18 @@ export default function App() {
             isPhone={Boolean(isPhone)}
             onSessionExpired={expireSession}
           />
+        )}
+        {path === "/references" && (csrf || hasDraft) && (
+          <fieldset disabled={loggingOut} style={RESET_FIELDSET}>
+            <ReferencesView
+              csrf={csrf}
+              sessionState={sessionState}
+              loginHref={loginPath(path)}
+              onDraftStateChange={handleDraftState}
+              onSessionRefresh={refreshSession}
+              onSessionExpired={expireSession}
+            />
+          </fieldset>
         )}
       </Flex>
       <ConfirmModal
