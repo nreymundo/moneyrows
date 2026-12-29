@@ -71,14 +71,43 @@ func run(ctx context.Context, dataDir, worktreeID, worktreeRoot, command string)
 
 func seedSynthetic(ctx context.Context, db *database.DB) error {
 	svc := transactions.NewService(db.Writer(), db.Reader(), func() time.Time { return time.Date(2026, 1, 10, 9, 0, 0, 0, time.UTC) }, diagnostics.NewMetrics())
-	exp, err := svc.CreateCategory(ctx, "Groceries", transactions.GroupExpense)
-	if err != nil {
-		return err
+	cats := map[string]string{}
+	for _, c := range []struct {
+		name  string
+		group transactions.CategoryGroup
+	}{
+		{"Salary", transactions.GroupIncome},
+		{"Equity compensation", transactions.GroupIncome},
+		{"Groceries", transactions.GroupExpense},
+		{"Business Trip", transactions.GroupExpense},
+		{"Investments", transactions.GroupInvestment},
+	} {
+		created, err := svc.CreateCategory(ctx, c.name, c.group)
+		if err != nil {
+			return err
+		}
+		cats[c.name] = created.ID
 	}
-	amt, notes := int64(4285), "Weekly vegetables"
-	_, err = svc.CreateTransaction(ctx, transactions.CreateTransactionInput{
-		IdempotencyKey: "00000000-0000-4000-8000-000000000001", Type: transactions.TypeExpense, AmountCents: &amt,
-		Currency: "EUR", TransactionDate: "2026-01-10", CategoryID: exp.ID, CounterpartyName: "Corner Market", Notes: &notes,
-	})
-	return err
+	for _, s := range []struct {
+		key, date, cat, cp, notes string
+		typ                       transactions.TransactionType
+		cents                     int64
+	}{
+		{"00000000-0000-4000-8000-000000000001", "2026-01-10", "Groceries", "Corner Market", "Weekly vegetables", transactions.TypeExpense, 4285},
+		{"00000000-0000-4000-8000-000000000002", "2026-01-25", "Salary", "Northwind GmbH", "January salary", transactions.TypeIncome, 500000},
+		{"00000000-0000-4000-8000-000000000003", "2026-02-05", "Equity compensation", "Northwind GmbH", "Employer-granted share sale proceeds", transactions.TypeIncome, 150000},
+		{"00000000-0000-4000-8000-000000000004", "2026-01-20", "Business Trip", "EuroRail", "Conference train ticket", transactions.TypeExpense, 32000},
+		{"00000000-0000-4000-8000-000000000005", "2026-02-03", "Business Trip", "Northwind GmbH", "Partial employer reimbursement on receipt", transactions.TypeRefund, 16000},
+		{"00000000-0000-4000-8000-000000000006", "2026-01-28", "Investments", "Broker Direct", "Monthly index allocation", transactions.TypeInvestmentContribution, 200000},
+		{"00000000-0000-4000-8000-000000000007", "2027-01-15", "Investments", "Broker Direct", "Personally funded sale proceeds", transactions.TypeInvestmentWithdrawal, 45000},
+	} {
+		amt, notes := s.cents, s.notes
+		if _, err := svc.CreateTransaction(ctx, transactions.CreateTransactionInput{
+			IdempotencyKey: s.key, Type: s.typ, AmountCents: &amt, Currency: "EUR",
+			TransactionDate: s.date, CategoryID: cats[s.cat], CounterpartyName: s.cp, Notes: &notes,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }

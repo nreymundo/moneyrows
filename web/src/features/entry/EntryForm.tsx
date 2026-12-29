@@ -35,7 +35,8 @@ const normName = (raw: string) =>
 
 export const validateName = (raw: string, label: string): string | null => {
   const s = normName(raw);
-  if (!s) return `Enter a ${label.toLowerCase()}.`;
+  if (!s)
+    return `Enter ${/^[aeiou]/i.test(label) ? "an" : "a"} ${label.toLowerCase()}.`;
   return [...s].length > 200
     ? `${label} must be 200 characters or fewer.`
     : null;
@@ -82,10 +83,12 @@ export default function EntryForm(p: {
   valid: boolean;
   categoriesReady: boolean;
   categories: S["ActiveCategory"][];
-  txType: string;
+  txType: S["TransactionType"];
+  typeMeta: { role: string; roleErr: string; prep: string };
   typeOptions: Array<{ value: string; label: string }>;
   emptyDesc: string | undefined;
-  onTypeChange: (next: string, clearCat: () => void) => void;
+  onTypeChange: (next: S["TransactionType"], clearCat: () => void) => void;
+  onTypeReset: () => void;
   onDirtyChange: (dirty: boolean) => void;
   onSessionRefresh: () => void;
   onSessionExpired: () => void;
@@ -97,7 +100,6 @@ export default function EntryForm(p: {
   const keyRef = useRef<string | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
-  const isExpense = p.txType === "expense";
 
   const form = useForm<Record<F, string>>({
     mode: "controlled",
@@ -109,8 +111,7 @@ export default function EntryForm(p: {
         return typeof r === "string" ? r : null;
       },
       date: (v) => (parseDate(v) ? null : "Enter DD/MM/YYYY (1900–2100)."),
-      cp: (v) =>
-        validateName(v, isExpense ? "Merchant name" : "Counterparty name"),
+      cp: (v) => validateName(v, p.typeMeta.roleErr),
       cat: (v) =>
         p.categories.some((c) => c.id === v) ? null : "Select a category.",
       notes: validateNotes,
@@ -159,6 +160,7 @@ export default function EntryForm(p: {
         setFocusField(null);
         form.setInitialValues(blank());
         form.reset();
+        p.onTypeReset();
         return setNotice(["ok", v.summary]);
       }
       if (code >= 500) return failUncertain();
@@ -181,14 +183,14 @@ export default function EntryForm(p: {
       if (first) return focusOn(first);
       setNotice([
         "err",
-        code === 403 ? "Access denied." : "Could not save expense.",
+        code === 403 ? "Access denied." : "Could not save transaction.",
       ]);
     },
     onError: failUncertain,
   });
 
   const locked = !p.valid || uncertain || save.isPending;
-  const canSave = !locked && p.csrf !== null && p.categoriesReady && isExpense;
+  const canSave = !locked && p.csrf !== null && p.categoriesReady;
 
   useEffect(() => {
     if (notice[0] === "ok" && notice[1])
@@ -228,7 +230,7 @@ export default function EntryForm(p: {
     save.mutate({
       key: keyRef.current,
       body: {
-        type: "expense",
+        type: p.txType,
         amount_cents: cents,
         currency: "EUR",
         transaction_date: parseDate(v.date) ?? "",
@@ -236,7 +238,7 @@ export default function EntryForm(p: {
         counterparty_name: v.cp,
         ...(v.notes ? { notes: v.notes } : {}),
       },
-      summary: `Saved ${formatEurCents(cents)} at ${normName(v.cp)} in ${cat}.`,
+      summary: `Saved ${formatEurCents(cents)} ${p.typeMeta.prep} ${normName(v.cp)} in ${cat}.`,
     });
   };
 
@@ -256,7 +258,8 @@ export default function EntryForm(p: {
           data={p.typeOptions}
           onChange={(e) => {
             setNotice(["", ""]);
-            p.onTypeChange(e.currentTarget.value, () =>
+            form.clearFieldError("cp");
+            p.onTypeChange(e.currentTarget.value as S["TransactionType"], () =>
               form.setFieldValue("cat", ""),
             );
           }}
@@ -266,10 +269,7 @@ export default function EntryForm(p: {
           placeholder="DD/MM/YYYY"
           {...fp("date")}
         />
-        <TextInput
-          label={isExpense ? "Merchant" : "Counterparty"}
-          {...fp("cp")}
-        />
+        <TextInput label={p.typeMeta.role} {...fp("cp")} />
         <NativeSelect
           label="Category"
           description={p.emptyDesc}
@@ -291,7 +291,7 @@ export default function EntryForm(p: {
         </Button>
         {notesOpen && <Textarea label="Notes" {...fp("notes")} />}
         <Button type="submit" disabled={!canSave} loading={save.isPending}>
-          Save expense
+          Save transaction
         </Button>
       </Stack>
     </form>

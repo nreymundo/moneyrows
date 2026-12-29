@@ -48,12 +48,17 @@ func TestRun(t *testing.T) {
 	}
 	db, err := database.Open(ctx, path)
 	must(err)
-	for _, table := range []string{"categories", "counterparties", "transactions", "submissions"} {
+	for table, want := range map[string]int{"categories": 5, "counterparties": 4, "transactions": 7, "submissions": 7} {
 		var n int
 		must(db.Reader().QueryRowContext(ctx, "SELECT count(*) FROM "+table).Scan(&n))
-		if n != 1 {
-			t.Fatalf("expected 1 seeded row in %s, got %d", table, n)
+		if n != want {
+			t.Fatalf("expected %d seeded rows in %s, got %d", want, table, n)
 		}
+	}
+	var types, future int
+	must(db.Reader().QueryRowContext(ctx, "SELECT count(DISTINCT transaction_type), sum(CASE WHEN transaction_date > '2026-01-10' THEN 1 ELSE 0 END) FROM transactions").Scan(&types, &future))
+	if types != 5 || future < 1 {
+		t.Fatalf("expected all 5 transaction types and at least 1 future date, got types=%d future=%d", types, future)
 	}
 	if err := devDB("reset"); !errors.Is(err, database.ErrLockContended) {
 		t.Fatalf("held lock must refuse reset, got %v", err)
