@@ -214,20 +214,42 @@ func (a *Authenticator) Session(r *http.Request) (string, error) {
 	return csrfToken, err
 }
 
-func (a *Authenticator) Logout(w http.ResponseWriter, r *http.Request) error {
+func (a *Authenticator) AuthorizeBrowserRead(r *http.Request) error {
 	ctx, cancel := context.WithTimeout(r.Context(), dbTimeout)
 	defer cancel()
+	_, _, err := a.session(ctx, r)
+	return err
+}
+
+func (a *Authenticator) browserWriteSession(ctx context.Context, r *http.Request) (string, error) {
 	idHash, csrfToken, err := a.session(ctx, r)
 	origin, header := r.Header.Values("Origin"), r.Header.Values("X-CSRF-Token")
 	switch {
 	case err != nil:
-		return err
+		return "", err
 	case len(origin) != 1 || len(header) != 1:
 		a.metrics.ObserveAuthRejected("malformed")
-		return ErrMalformedHeader
+		return "", ErrMalformedHeader
 	case origin[0] != a.PublicURL || header[0] != csrfToken:
 		a.metrics.ObserveAuthRejected("forbidden")
-		return ErrForbidden
+		return "", ErrForbidden
+	}
+	return idHash, nil
+}
+
+func (a *Authenticator) AuthorizeBrowserWrite(r *http.Request) error {
+	ctx, cancel := context.WithTimeout(r.Context(), dbTimeout)
+	defer cancel()
+	_, err := a.browserWriteSession(ctx, r)
+	return err
+}
+
+func (a *Authenticator) Logout(w http.ResponseWriter, r *http.Request) error {
+	ctx, cancel := context.WithTimeout(r.Context(), dbTimeout)
+	defer cancel()
+	idHash, err := a.browserWriteSession(ctx, r)
+	if err != nil {
+		return err
 	}
 	start := time.Now()
 	err = a.queries.DeleteSession(ctx, idHash)

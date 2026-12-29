@@ -6,8 +6,16 @@ nav {
 }
 nav a,
 .mantine-Button-root,
+.mantine-Input-input,
 [role="menuitem"] {
   min-height: 44px;
+}
+.mantine-InputWrapper-description {
+  color: var(--mantine-color-gray-7);
+}
+.mantine-InputWrapper-error,
+.mantine-Input-input[data-error] {
+  color: var(--mantine-color-red-8);
 }
 nav a {
   display: flex;

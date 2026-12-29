@@ -17,3 +17,12 @@ sql:
         out: internal/auth/internal/db
         omit_unused_structs: true
         query_parameter_limit: 6
+  - engine: sqlite
+    schema: internal/database/migrations
+    queries: internal/transactions/queries.sql
+    gen:
+      go:
+        package: db
+        out: internal/transactions/internal/db
+        omit_unused_structs: true
+        query_parameter_limit: 6

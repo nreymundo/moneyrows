@@ -18,6 +18,7 @@ import (
 	"github.com/nreymundo/moneyrows/internal/database"
 	"github.com/nreymundo/moneyrows/internal/diagnostics"
 	"github.com/nreymundo/moneyrows/internal/httpapi"
+	"github.com/nreymundo/moneyrows/internal/transactions"
 	"github.com/nreymundo/moneyrows/web"
 )
 
@@ -130,13 +131,14 @@ func run(ctx context.Context, dbPath string, appListener, probesListener net.Lis
 	}
 
 	authenticator := auth.NewAuthenticator(authConfig, db.Writer(), time.Now, metrics)
+	txService := transactions.NewService(db.Writer(), db.Reader(), time.Now, metrics)
 	cleanup := time.NewTicker(time.Hour)
 	defer cleanup.Stop()
 
 	requestCtx, cancelRequests := context.WithCancel(context.Background())
 	defer cancelRequests()
 	appServer := &http.Server{
-		Handler:           metrics.Instrument(slog.Default(), httpapi.NewHandler(web.Dist, authenticator)),
+		Handler:           metrics.Instrument(slog.Default(), httpapi.NewHandler(web.Dist, authenticator, txService)),
 		ReadHeaderTimeout: readHeaderTimeout,
 		BaseContext:       func(net.Listener) context.Context { return requestCtx },
 	}

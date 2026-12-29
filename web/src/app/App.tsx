@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 import { NavLink, useLocation, useNavigate } from "react-router";
 import { api } from "../api/client.ts";
+import EntryCategories from "../features/entry/EntryCategories.tsx";
 
 const normalizePath = (p: string | null) => p?.replace(/\/+$/, "") || "/";
 const loginPath = (returnTo: string | null) =>
@@ -51,9 +52,9 @@ export default function App() {
   useEffect(() => {
     if (isAuth || status === "pending") return;
     if (status === "success" || (status === "error" && csrf === null)) {
+      void navigate("/signed-out", { replace: true });
       queryClient.clear();
       reset();
-      void navigate("/signed-out", { replace: true });
       return;
     }
     if (csrf === null) {
@@ -116,6 +117,14 @@ export default function App() {
         <h1 ref={headingRef} tabIndex={-1}>
           {path === "/entry" ? "New transaction" : "Dashboard"}
         </h1>
+        {path === "/entry" && csrf && (
+          <EntryCategories
+            csrf={csrf}
+            onSessionRefresh={() =>
+              void queryClient.prefetchQuery(sessionQuery(path, false))
+            }
+          />
+        )}
       </Flex>
     </Flex>
   );
