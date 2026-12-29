@@ -119,7 +119,7 @@ export const parseAmount = (raw: string): number | string => {
   return c >= 1 && c <= 999_999_999 ? c : "Must be €0.01–€9,999,999.99.";
 };
 
-const formatEurCents = (c: number): string =>
+export const formatEurCents = (c: number): string =>
   `€${String(Math.trunc(c / 100)).replace(/\B(?=(\d{3})+(?!\d))/g, ",")}.${String(c % 100).padStart(2, "0")}`;
 
 export const parseDate = (raw: string): string | null => {
@@ -131,6 +131,9 @@ export const parseDate = (raw: string): string | null => {
     return null;
   return iso >= "1900-01-01" && iso <= "2100-12-31" ? iso : null;
 };
+
+export const validateDate = (raw: string): string | null =>
+  parseDate(raw) ? null : "Enter DD/MM/YYYY (1900–2100).";
 
 export const validateNotes = (raw: string): string | null =>
   [...raw].length > 4000 ? "Max 4,000 chars." : null;
@@ -204,7 +207,7 @@ export default function EntryForm(p: {
         const r = parseAmount(v);
         return typeof r === "string" ? r : null;
       },
-      date: (v) => (parseDate(v) ? null : "Enter DD/MM/YYYY (1900–2100)."),
+      date: validateDate,
       cp: (v) => validateName(v, p.typeMeta.roleErr),
       cat: (v) =>
         p.categories.some((c) => c.id === v) ? null : "Select a category.",
@@ -271,6 +274,7 @@ export default function EntryForm(p: {
       if ((code === 201 || code === 200) && r.data?.id) {
         resetDraft();
         void qc.invalidateQueries({ queryKey: ["entry-suggestions"] });
+        void qc.invalidateQueries({ queryKey: ["transactions"] });
         return setNotice(["ok", v.summary]);
       }
       if (code >= 500 || code === 201 || code === 200) return failUncertain(v);

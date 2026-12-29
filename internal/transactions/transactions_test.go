@@ -381,3 +381,107 @@ func TestEntrySuggestionsRankingAndExclusions(t *testing.T) {
 		t.Fatalf("counterparties directory = %v, want %v", dirNames, wantDir)
 	}
 }
+
+func TestListTransactionsOrderingPaginationFiltersAndValidation(t *testing.T) {
+	t.Parallel()
+	db, svc, _, now := openTestService(t)
+	ctx := t.Context()
+	must, mkCat := txTestHelpers(t, svc)
+	list := func(in transactions.ListTransactionsInput) transactions.TransactionList {
+		t.Helper()
+		res, err := svc.ListTransactions(ctx, in)
+		must(err)
+		return res
+	}
+	if empty := list(transactions.ListTransactionsInput{}); len(empty.Transactions) != 0 || empty.TotalCount != 0 || empty.Page != 1 || empty.PageSize != 25 {
+		t.Fatalf("empty list = %+v", empty)
+	}
+
+	expCat, archCat, incCat, invCat := mkCat("Groceries", transactions.GroupExpense), mkCat("Archived Travel", transactions.GroupExpense), mkCat("Salary", transactions.GroupIncome), mkCat("Index Fund", transactions.GroupInvestment)
+	record := func(atMs int64, typ transactions.TransactionType, date, catID, cp string, cents int64, notes string) string {
+		*now = time.UnixMilli(atMs).UTC()
+		res, err := svc.CreateTransaction(ctx, txIn{IdempotencyKey: uuid.NewString(), Type: typ, AmountCents: ip(cents), Currency: "EUR", TransactionDate: date, CategoryID: catID, CounterpartyName: sp(cp), Notes: sp(notes)})
+		must(err)
+		return res.ID
+	}
+	oldID := record(1_000, transactions.TypeExpense, "1900-01-01", archCat.ID, "Old Store", 100, "Historical note")
+	tieA := record(2_000, transactions.TypeExpense, "2026-01-15", expCat.ID, "Beta Shop", 2000, "")
+	tieB := record(2_000, transactions.TypeRefund, "2026-01-15", expCat.ID, "Alpha Shop", 500, "Partial refund")
+	tieC := record(2_000, transactions.TypeIncome, "2026-01-15", incCat.ID, "Zeta Corp", 50000, "")
+	tieLater := record(3_000, transactions.TypeInvestmentContribution, "2026-01-15", invCat.ID, "Broker One", 15000, "")
+	futureID := record(4_000, transactions.TypeInvestmentWithdrawal, "2100-12-31", invCat.ID, "Broker One", 999_999_999, "")
+	trashedID := record(5_000, transactions.TypeExpense, "2026-01-15", expCat.ID, "Hidden Shop", 777, "")
+	for _, s := range [][2]string{
+		{"UPDATE transactions SET deleted_at = 9000 WHERE id = ?", trashedID},
+		{"UPDATE categories SET archived_at = 8000 WHERE id = ?", archCat.ID},
+		{"UPDATE counterparties SET name = 'Old Store Renamed', normalized_name = 'old store renamed' WHERE name = ?", "Old Store"},
+	} {
+		_, err := db.Writer().ExecContext(ctx, s[0], s[1])
+		must(err)
+	}
+
+	sameInstant := []string{tieA, tieB, tieC}
+	slices.Sort(sameInstant)
+	wantDefault := append([]string{futureID, tieLater}, append(sameInstant, oldID)...)
+	var traversed []string
+	for page := 1; page <= 4; page++ {
+		res := list(transactions.ListTransactionsInput{Page: page, PageSize: 2})
+		if res.TotalCount != 6 || res.Page != page || res.PageSize != 2 {
+			t.Fatalf("page %d meta = %+v", page, res)
+		}
+		for _, tx := range res.Transactions {
+			traversed = append(traversed, tx.ID)
+		}
+	}
+	if !slices.Equal(traversed, wantDefault) {
+		t.Fatalf("traversed IDs = %v, want %v", traversed, wantDefault)
+	}
+	if r := list(transactions.ListTransactionsInput{DateFrom: "2026-01-15", DateTo: "2026-01-15"}); r.TotalCount != 4 || len(r.Transactions) != 4 {
+		t.Fatalf("single day = %+v", r)
+	}
+	gotOld := list(transactions.ListTransactionsInput{DateFrom: "1900-01-01", DateTo: "1900-01-01"}).Transactions[0]
+	if gotOld.ID != oldID || !gotOld.CategoryArchived || gotOld.CategoryName != "Archived Travel" || gotOld.CounterpartyName != "Old Store Renamed" ||
+		gotOld.Notes != "Historical note" || gotOld.ETag != `"1"` || !gotOld.CreatedAt.Equal(time.UnixMilli(1_000).UTC()) || !gotOld.UpdatedAt.Equal(gotOld.CreatedAt) {
+		t.Fatalf("old item = %+v", gotOld)
+	}
+	_, err := db.Writer().ExecContext(ctx, "UPDATE transactions SET revision = 2 WHERE id = ?", oldID)
+	must(err)
+	if rev2 := list(transactions.ListTransactionsInput{DateTo: "1900-01-01"}).Transactions[0]; rev2.ETag != `"2"` || !rev2.UpdatedAt.Equal(gotOld.UpdatedAt) {
+		t.Fatalf("revision ETag independence failed: %+v", rev2)
+	}
+	if noMatch := list(transactions.ListTransactionsInput{DateFrom: "2020-01-01", DateTo: "2020-12-31"}); noMatch.TotalCount != 0 || len(noMatch.Transactions) != 0 {
+		t.Fatalf("empty range = %+v", noMatch)
+	}
+	byAmt := list(transactions.ListTransactionsInput{SortBy: transactions.SortByAmountCents, SortDir: transactions.SortAsc})
+	gotAmts := make([]int64, len(byAmt.Transactions))
+	for i, tx := range byAmt.Transactions {
+		gotAmts[i] = tx.AmountCents
+	}
+	if !slices.Equal(gotAmts, []int64{100, 500, 2000, 15000, 50000, 999_999_999}) {
+		t.Fatalf("amount asc = %v", gotAmts)
+	}
+	if byCP := list(transactions.ListTransactionsInput{SortBy: transactions.SortByCounterparty, SortDir: transactions.SortAsc}).Transactions; byCP[0].CounterpartyName != "Alpha Shop" || byCP[len(byCP)-1].CounterpartyName != "Zeta Corp" {
+		t.Fatalf("counterparty asc = %+v", byCP)
+	}
+	if byDate := list(transactions.ListTransactionsInput{SortBy: transactions.SortByTransactionDate, SortDir: transactions.SortAsc}).Transactions; byDate[0].ID != oldID || byDate[len(byDate)-1].ID != futureID {
+		t.Fatalf("date asc = %+v", byDate)
+	}
+	for _, tc := range []struct {
+		in   transactions.ListTransactionsInput
+		f, c string
+	}{
+		{transactions.ListTransactionsInput{DateFrom: "2026-02-29"}, "date_from", "invalid_date"},
+		{transactions.ListTransactionsInput{DateFrom: "1899-12-31"}, "date_from", "out_of_range"},
+		{transactions.ListTransactionsInput{DateTo: "2101-01-01"}, "date_to", "out_of_range"},
+		{transactions.ListTransactionsInput{DateFrom: "2026-02-01", DateTo: "2026-01-01"}, "date_to", "invalid_range"},
+		{transactions.ListTransactionsInput{SortBy: transactions.SortBy("notes")}, "sort_by", "invalid_sort_by"},
+		{transactions.ListTransactionsInput{SortDir: transactions.SortDir("up")}, "sort_dir", "invalid_sort_dir"},
+		{transactions.ListTransactionsInput{Page: -1}, "page", "out_of_range"},
+		{transactions.ListTransactionsInput{Page: 1_000_001}, "page", "out_of_range"},
+		{transactions.ListTransactionsInput{PageSize: -1}, "page_size", "out_of_range"},
+		{transactions.ListTransactionsInput{PageSize: 101}, "page_size", "out_of_range"},
+	} {
+		_, err := svc.ListTransactions(ctx, tc.in)
+		requireFieldError(t, err, transactions.FieldError{Field: tc.f, Code: tc.c})
+	}
+}

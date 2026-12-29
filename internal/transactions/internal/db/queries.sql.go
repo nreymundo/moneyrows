@@ -10,6 +10,18 @@ import (
 	"database/sql"
 )
 
+const countActiveTransactions = `-- name: CountActiveTransactions :one
+SELECT COUNT(*) AS total_count FROM transactions t
+WHERE t.deleted_at IS NULL AND (?1 = '' OR t.transaction_date >= ?1) AND (?2 = '' OR t.transaction_date <= ?2)
+`
+
+func (q *Queries) CountActiveTransactions(ctx context.Context, dateFrom any, dateTo any) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countActiveTransactions, dateFrom, dateTo)
+	var total_count int64
+	err := row.Scan(&total_count)
+	return total_count, err
+}
+
 const createCategory = `-- name: CreateCategory :exec
 INSERT INTO categories (id, category_group, name, normalized_name, created_at)
 VALUES (?, ?, ?, ?, ?)
@@ -177,6 +189,89 @@ func (q *Queries) ListActiveCategories(ctx context.Context) ([]ListActiveCategor
 	for rows.Next() {
 		var i ListActiveCategoriesRow
 		if err := rows.Scan(&i.ID, &i.Name, &i.CategoryGroup); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listActiveTransactions = `-- name: ListActiveTransactions :many
+SELECT t.id, t.transaction_type, t.amount_cents, t.currency, t.transaction_date, t.counterparty_id, cp.name AS counterparty_name, t.category_id, cat.name AS category_name, cat.category_group, cat.archived_at AS category_archived_at, t.notes, t.revision, t.created_at, t.updated_at
+FROM transactions t JOIN counterparties cp ON cp.id = t.counterparty_id JOIN categories cat ON cat.id = t.category_id
+WHERE t.deleted_at IS NULL AND (?1 = '' OR t.transaction_date >= ?1) AND (?2 = '' OR t.transaction_date <= ?2)
+ORDER BY
+  CASE WHEN ?3 = 'transaction_date' AND ?4 = 'asc'  THEN t.transaction_date END ASC,
+  CASE WHEN ?3 = 'amount_cents'     AND ?4 = 'desc' THEN t.amount_cents END DESC,
+  CASE WHEN ?3 = 'amount_cents'     AND ?4 = 'asc'  THEN t.amount_cents END ASC,
+  CASE WHEN ?3 = 'type'             AND ?4 = 'desc' THEN t.transaction_type END DESC,
+  CASE WHEN ?3 = 'type'             AND ?4 = 'asc'  THEN t.transaction_type END ASC,
+  CASE WHEN ?3 = 'counterparty'     AND ?4 = 'desc' THEN cp.normalized_name END DESC,
+  CASE WHEN ?3 = 'counterparty'     AND ?4 = 'asc'  THEN cp.normalized_name END ASC,
+  CASE WHEN ?3 = 'category'         AND ?4 = 'desc' THEN cat.normalized_name END DESC,
+  CASE WHEN ?3 = 'category'         AND ?4 = 'asc'  THEN cat.normalized_name END ASC,
+  CASE WHEN ?3 = 'transaction_date' AND ?4 = 'asc'  THEN t.created_at END ASC,
+  t.transaction_date DESC, t.created_at DESC, t.id ASC
+LIMIT ?5 OFFSET ?6
+`
+
+type ListActiveTransactionsRow struct {
+	ID                 string
+	TransactionType    string
+	AmountCents        int64
+	Currency           string
+	TransactionDate    string
+	CounterpartyID     string
+	CounterpartyName   string
+	CategoryID         string
+	CategoryName       string
+	CategoryGroup      string
+	CategoryArchivedAt sql.NullInt64
+	Notes              string
+	Revision           int64
+	CreatedAt          int64
+	UpdatedAt          int64
+}
+
+func (q *Queries) ListActiveTransactions(ctx context.Context, dateFrom any, dateTo any, sortBy any, sortDir any, pageLimit int64, pageOffset int64) ([]ListActiveTransactionsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listActiveTransactions,
+		dateFrom,
+		dateTo,
+		sortBy,
+		sortDir,
+		pageLimit,
+		pageOffset,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListActiveTransactionsRow
+	for rows.Next() {
+		var i ListActiveTransactionsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.TransactionType,
+			&i.AmountCents,
+			&i.Currency,
+			&i.TransactionDate,
+			&i.CounterpartyID,
+			&i.CounterpartyName,
+			&i.CategoryID,
+			&i.CategoryName,
+			&i.CategoryGroup,
+			&i.CategoryArchivedAt,
+			&i.Notes,
+			&i.Revision,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

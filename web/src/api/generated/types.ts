@@ -75,7 +75,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * List active transactions
+         * @description Browser-only. Returns active transactions (excluding trashed rows) in paginated, deterministically ordered result sets. Defaults to transaction_date descending with created_at descending and id ascending ties (transaction_date ascending uses created_at ascending and id ascending ties). Inclusive date_from and date_to boundaries accept YYYY-MM-DD from 1900-01-01 through 2100-12-31. Each item includes its opaque reviewed revision etag (independent of updated_at) and whether its category is archived.
+         */
+        get: operations["listTransactions"];
         put?: never;
         /**
          * Create a transaction
@@ -183,7 +187,56 @@ export interface components {
             /** @description Stable canonical lowercase UUIDv4 identifier of the created or replayed transaction. */
             id: string;
         };
-        /** @description Field error codes: name (required, too_long, invalid_name, category_exists), group (required, invalid_group), type (required, invalid_type), amount_cents (required, out_of_range), currency (required, invalid_currency), transaction_date (required, invalid_date, out_of_range), category_id (required, invalid_category), counterparty_id (required, invalid_counterparty), counterparty_name (required, too_long, invalid_name), notes (too_long, invalid_notes). */
+        /**
+         * @description Sort column for active transaction listings.
+         * @enum {string}
+         */
+        TransactionSortBy: "transaction_date" | "type" | "counterparty" | "category" | "amount_cents";
+        /**
+         * @description Sort direction for active transaction listings.
+         * @enum {string}
+         */
+        SortDirection: "asc" | "desc";
+        Transaction: {
+            id: components["schemas"]["UUIDv4"];
+            type: components["schemas"]["TransactionType"];
+            /** @description Positive integer EUR minor units. */
+            amount_cents: number;
+            /**
+             * @description Supported ISO 4217 currency code.
+             * @enum {string}
+             */
+            currency: "EUR";
+            /** @description Fixed local calendar date in YYYY-MM-DD. */
+            transaction_date: string;
+            counterparty_id: components["schemas"]["UUIDv4"];
+            counterparty_name: string;
+            category_id: components["schemas"]["UUIDv4"];
+            category_name: string;
+            category_group: components["schemas"]["CategoryGroup"];
+            /** @description True when the transaction's category has been archived. */
+            category_archived: boolean;
+            notes: string;
+            /** @description Opaque strong HTTP ETag representing the reviewed integer revision, independent of updated_at. */
+            etag: string;
+            /**
+             * Format: date-time
+             * @description UTC RFC 3339 creation timestamp ending in Z.
+             */
+            created_at: string;
+            /**
+             * Format: date-time
+             * @description UTC RFC 3339 last modification timestamp ending in Z.
+             */
+            updated_at: string;
+        };
+        TransactionList: {
+            transactions: components["schemas"]["Transaction"][];
+            page: number;
+            page_size: number;
+            total_count: number;
+        };
+        /** @description Field error codes: name (required, too_long, invalid_name, category_exists), group (required, invalid_group), type (required, invalid_type), amount_cents (required, out_of_range), currency (required, invalid_currency), transaction_date (required, invalid_date, out_of_range), category_id (required, invalid_category), counterparty_id (required, invalid_counterparty), counterparty_name (required, too_long, invalid_name), notes (too_long, invalid_notes), date_from (invalid_date, out_of_range), date_to (invalid_date, out_of_range, invalid_range), sort_by (invalid_sort_by), sort_dir (invalid_sort_dir), page (out_of_range), page_size (out_of_range). */
         FieldError: {
             field: string;
             code: string;
@@ -309,6 +362,43 @@ export interface operations {
             409: components["responses"]["ProblemResponse"];
             413: components["responses"]["ProblemResponse"];
             415: components["responses"]["ProblemResponse"];
+            422: components["responses"]["ProblemResponse"];
+            default: components["responses"]["ProblemResponse"];
+        };
+    };
+    listTransactions: {
+        parameters: {
+            query?: {
+                /** @description Optional inclusive lower transaction_date bound (YYYY-MM-DD, 1900-01-01 through 2100-12-31). */
+                date_from?: string;
+                /** @description Optional inclusive upper transaction_date bound (YYYY-MM-DD, 1900-01-01 through 2100-12-31). */
+                date_to?: string;
+                /** @description Sort column; defaults to transaction_date. */
+                sort_by?: components["schemas"]["TransactionSortBy"];
+                /** @description Sort direction; defaults to desc. */
+                sort_dir?: components["schemas"]["SortDirection"];
+                /** @description 1-indexed page number; defaults to 1. */
+                page?: number;
+                /** @description Page size (1 through 100); defaults to 25. */
+                page_size?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Paginated active transactions. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransactionList"];
+                };
+            };
+            400: components["responses"]["ProblemResponse"];
+            401: components["responses"]["ProblemResponse"];
             422: components["responses"]["ProblemResponse"];
             default: components["responses"]["ProblemResponse"];
         };

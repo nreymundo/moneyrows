@@ -10,11 +10,14 @@ import {
   ConfirmModal,
   type DraftState,
 } from "../features/entry/EntryForm.tsx";
+import TransactionsPage from "../features/transactions/TransactionsPage.tsx";
 
 const RESET_FIELDSET = { border: 0, margin: 0, padding: 0, minWidth: 0 };
 const normalizePath = (p: string | null) => p?.replace(/\/+$/, "") || "/";
-const loginPath = (returnTo: string | null) =>
-  `/auth/login?return_to=${normalizePath(returnTo) === "/entry" ? "/entry" : "/"}`;
+const loginPath = (returnTo: string | null) => {
+  const p = normalizePath(returnTo);
+  return `/auth/login?return_to=${p === "/entry" || p === "/transactions" ? p : "/"}`;
+};
 
 const sessionQuery = (path: string, activity: boolean) => ({
   queryKey: ["session", path],
@@ -116,6 +119,7 @@ export default function App() {
     if (expired) {
       queryClient.removeQueries({ queryKey: ["categories"] });
       queryClient.removeQueries({ queryKey: ["entry-suggestions"] });
+      queryClient.removeQueries({ queryKey: ["transactions"] });
       if (!hasDraft) {
         window.location.assign(loginPath(path));
         return;
@@ -181,6 +185,7 @@ export default function App() {
       >
         <NavLink to="/entry">Entry</NavLink>
         <NavLink to="/">Dashboard</NavLink>
+        <NavLink to="/transactions">Transactions</NavLink>
         <Menu position="top-end">
           <Menu.Target>
             <Button variant="subtle">More</Button>
@@ -198,7 +203,11 @@ export default function App() {
       <Flex component="main" direction="column" flex={1} p="md">
         {status === "error" && <p role="alert">Sign-out failed. Try again.</p>}
         <h1 ref={headingRef} tabIndex={-1}>
-          {path === "/entry" ? "New transaction" : "Dashboard"}
+          {path === "/entry"
+            ? "New transaction"
+            : path === "/transactions"
+              ? "Transactions"
+              : "Dashboard"}
         </h1>
         {path === "/entry" && (csrf || hasDraft) && (
           <fieldset disabled={loggingOut} style={RESET_FIELDSET}>
@@ -215,6 +224,12 @@ export default function App() {
               onSessionExpired={expireSession}
             />
           </fieldset>
+        )}
+        {path === "/transactions" && csrf && (
+          <TransactionsPage
+            isPhone={Boolean(isPhone)}
+            onSessionExpired={expireSession}
+          />
         )}
       </Flex>
       <ConfirmModal

@@ -17,7 +17,29 @@ import (
 	sqlcdb "github.com/nreymundo/moneyrows/internal/transactions/internal/db"
 )
 
-const currentFingerprintVersion int64 = 1
+const (
+	currentFingerprintVersion int64 = 1
+	DefaultPageSize           int   = 25
+	MaxPageSize               int   = 100
+	MaxPage                   int   = 1_000_000
+)
+
+type (
+	SortBy  string
+	SortDir string
+)
+
+const (
+	SortByTransactionDate SortBy  = "transaction_date"
+	SortByType            SortBy  = "type"
+	SortByCounterparty    SortBy  = "counterparty"
+	SortByCategory        SortBy  = "category"
+	SortByAmountCents     SortBy  = "amount_cents"
+	SortAsc               SortDir = "asc"
+	SortDesc              SortDir = "desc"
+)
+
+func FormatRevisionETag(revision int64) string { return `"` + strconv.FormatInt(revision, 10) + `"` }
 
 var (
 	ErrInvalidIdempotencyKey   = errors.New("invalid idempotency key")
@@ -52,6 +74,25 @@ type (
 		Counterparties        []Counterparty
 		RecentCategoryIDs     RecentCategoryIDs
 	}
+	ListTransactionsInput struct {
+		DateFrom, DateTo string
+		SortBy           SortBy
+		SortDir          SortDir
+		Page, PageSize   int
+	}
+	Transaction struct {
+		ID, Currency, TransactionDate, CounterpartyID, CounterpartyName, CategoryID, CategoryName, Notes, ETag string
+		Type                                                                                                   TransactionType
+		CategoryGroup                                                                                          CategoryGroup
+		CategoryArchived                                                                                       bool
+		AmountCents                                                                                            int64
+		CreatedAt, UpdatedAt                                                                                   time.Time
+	}
+	TransactionList struct {
+		Transactions   []Transaction
+		Page, PageSize int
+		TotalCount     int64
+	}
 	normalizedTransaction struct {
 		key, date, categoryID, cpID, cpDisplay, cpNorm, notes string
 		txType                                                TransactionType
@@ -66,6 +107,16 @@ func parseUUIDv4(raw string, allowUpper bool) (string, bool) {
 	}
 	id, err := uuid.Parse(raw)
 	return id.String(), err == nil && id.Version() == 4 && id.Variant() == uuid.RFC4122 && (allowUpper || raw == id.String())
+}
+
+func validateCalendarDate(raw string) string {
+	if _, err := time.Parse("2006-01-02", raw); err != nil {
+		return "invalid_date"
+	}
+	if raw < "1900-01-01" || raw > "2100-12-31" {
+		return "out_of_range"
+	}
+	return ""
 }
 
 func validateTransactionInput(in CreateTransactionInput) (normalizedTransaction, error) {
@@ -94,9 +145,8 @@ func validateTransactionInput(in CreateTransactionInput) (normalizedTransaction,
 		out.amountCents = *in.AmountCents
 	}
 	req(in.Currency == "", in.Currency != "EUR", "currency", "invalid_currency")
-	if _, err := time.Parse("2006-01-02", in.TransactionDate); req(in.TransactionDate == "", err != nil, "transaction_date", "invalid_date") {
-		req(false, in.TransactionDate < "1900-01-01" || in.TransactionDate > "2100-12-31", "transaction_date", "out_of_range")
-	}
+	dateCode := validateCalendarDate(in.TransactionDate)
+	req(in.TransactionDate == "", dateCode != "", "transaction_date", dateCode)
 	_, validCat := parseUUIDv4(in.CategoryID, false)
 	req(in.CategoryID == "", !validCat, "category_id", "invalid_category")
 	switch {
@@ -273,4 +323,89 @@ func (s *Service) EntrySuggestions(ctx context.Context) (EntrySuggestions, error
 		*pair.dst = nonNil(ids)
 	}
 	return out, nil
+}
+
+func validateListInput(in ListTransactionsInput) (ListTransactionsInput, error) {
+	out := in
+	var errs []FieldError
+	checkDate := func(val, field string) bool {
+		if val == "" {
+			return false
+		}
+		if code := validateCalendarDate(val); code != "" {
+			errs = append(errs, FieldError{Field: field, Code: code})
+			return false
+		}
+		return true
+	}
+	fromOK, toOK := checkDate(out.DateFrom, "date_from"), checkDate(out.DateTo, "date_to")
+	if fromOK && toOK && out.DateFrom > out.DateTo {
+		errs = append(errs, FieldError{Field: "date_to", Code: "invalid_range"})
+	}
+	switch out.SortBy {
+	case "":
+		out.SortBy = SortByTransactionDate
+	case SortByTransactionDate, SortByType, SortByCounterparty, SortByCategory, SortByAmountCents:
+	default:
+		errs = append(errs, FieldError{Field: "sort_by", Code: "invalid_sort_by"})
+	}
+	if out.SortDir == "" {
+		out.SortDir = SortDesc
+	} else if out.SortDir != SortAsc && out.SortDir != SortDesc {
+		errs = append(errs, FieldError{Field: "sort_dir", Code: "invalid_sort_dir"})
+	}
+	if out.Page == 0 {
+		out.Page = 1
+	} else if out.Page < 1 || out.Page > MaxPage {
+		errs = append(errs, FieldError{Field: "page", Code: "out_of_range"})
+	}
+	if out.PageSize == 0 {
+		out.PageSize = DefaultPageSize
+	} else if out.PageSize < 1 || out.PageSize > MaxPageSize {
+		errs = append(errs, FieldError{Field: "page_size", Code: "out_of_range"})
+	}
+	if len(errs) > 0 {
+		return ListTransactionsInput{}, &ValidationError{Errors: errs}
+	}
+	return out, nil
+}
+
+func (s *Service) ListTransactions(ctx context.Context, input ListTransactionsInput) (TransactionList, error) {
+	norm, err := validateListInput(input)
+	if err != nil {
+		return TransactionList{}, err
+	}
+	qCtx, cancel := context.WithTimeout(ctx, dbTimeout)
+	defer cancel()
+	start := time.Now()
+	var sqlErr error
+	defer func() { s.metrics.ObserveSQLOperation("list_transactions", start, sqlErr) }()
+	fail := func(e error) (TransactionList, error) { sqlErr = e; return TransactionList{}, e }
+
+	tx, err := s.reader.BeginTx(qCtx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return fail(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	q := sqlcdb.New(tx)
+
+	total, err := q.CountActiveTransactions(qCtx, norm.DateFrom, norm.DateTo)
+	if err != nil {
+		return fail(err)
+	}
+	rows, err := q.ListActiveTransactions(qCtx, norm.DateFrom, norm.DateTo, string(norm.SortBy), string(norm.SortDir), int64(norm.PageSize), int64(norm.Page-1)*int64(norm.PageSize))
+	if err != nil {
+		return fail(err)
+	}
+	items := make([]Transaction, len(rows))
+	for i, r := range rows {
+		items[i] = Transaction{
+			ID: r.ID, Type: TransactionType(r.TransactionType), AmountCents: r.AmountCents, Currency: r.Currency,
+			TransactionDate: r.TransactionDate, CounterpartyID: r.CounterpartyID, CounterpartyName: r.CounterpartyName,
+			CategoryID: r.CategoryID, CategoryName: r.CategoryName, CategoryGroup: CategoryGroup(r.CategoryGroup),
+			CategoryArchived: r.CategoryArchivedAt.Valid, Notes: r.Notes, ETag: FormatRevisionETag(r.Revision),
+			CreatedAt: time.UnixMilli(r.CreatedAt).UTC(), UpdatedAt: time.UnixMilli(r.UpdatedAt).UTC(),
+		}
+	}
+	return TransactionList{Transactions: items, Page: norm.Page, PageSize: norm.PageSize, TotalCount: total}, nil
 }

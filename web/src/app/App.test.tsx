@@ -449,6 +449,7 @@ it("entry: five-type compatibility, draft preservation and gated category creati
 it.each([
   ["https://evil.example", "/auth/login?return_to=/"],
   ["/entry", "/auth/login?return_to=/entry"],
+  ["/transactions", "/auth/login?return_to=/transactions"],
 ])("sanitizes retry link for %s", (returnTo, expected) => {
   renderApp(`/sign-in-failed?return_to=${encodeURIComponent(returnTo)}`);
   const link = screen.getByRole("link", { name: "Retry" });
@@ -936,4 +937,85 @@ it("entry: recent counterparties, autocomplete, category sheet and stable ID tra
   );
   expect(posts[3]).toMatchObject({ counterparty_name: "Northwind GmbH EU" });
   expect("counterparty_id" in posts[3]).toBe(false);
+});
+
+it("transactions: fixed dates, local instants, archived badge, pagination and invalid focus", async () => {
+  const localCreated = new Date(2026, 0, 15, 23, 30, 0).toISOString();
+  const localUpdated = new Date(2026, 0, 16, 8, 5, 0).toISOString();
+  const tx1 = {
+    id: "11111111-1111-4111-8111-111111111111",
+    type: "expense" as const,
+    amount_cents: 4250,
+    currency: "EUR" as const,
+    transaction_date: "1999-12-31",
+    counterparty_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    counterparty_name: "Corner Market",
+    category_id: "22222222-2222-4222-8222-222222222222",
+    category_name: "Old Groceries",
+    category_group: "expense" as const,
+    category_archived: true,
+    notes: "Receipt #42",
+    etag: '"2"',
+    created_at: localCreated,
+    updated_at: localUpdated,
+  };
+  const tx2 = {
+    ...tx1,
+    id: "33333333-3333-4333-8333-333333333333",
+    counterparty_name: "Northwind GmbH",
+  };
+  vi.stubGlobal("fetch", (req: Request) => {
+    const u = new URL(req.url);
+    if (u.pathname === "/api/v1/session")
+      return Promise.resolve(jsonRes({ csrf_token: "csrf-1" }));
+    if (u.pathname !== "/api/v1/transactions")
+      return Promise.resolve(new Response(null, { status: 404 }));
+    const page = Number(u.searchParams.get("page") ?? "1");
+    return Promise.resolve(
+      jsonRes({
+        transactions: page === 2 ? [tx2] : [tx1],
+        page,
+        page_size: 25,
+        total_count: 26,
+      }),
+    );
+  });
+
+  const user = userEvent.setup();
+  renderApp("/transactions");
+  const table = await screen.findByRole("table");
+  expect(within(table).getByText("31/12/1999")).toBeTruthy();
+  expect(within(table).getByText("Corner Market")).toBeTruthy();
+  expect(within(table).getByText("Archived")).toBeTruthy();
+
+  await user.click(within(table).getByRole("button", { name: "Details" }));
+  expect(await screen.findByText("Receipt #42")).toBeTruthy();
+  expect(screen.getByText("15/01/2026 23:30")).toBeTruthy();
+  expect(screen.getByText("16/01/2026 08:05")).toBeTruthy();
+
+  await user.click(roleBtn("Next"));
+  expect(
+    await screen.findByRole("cell", { name: "Northwind GmbH" }),
+  ).toBeTruthy();
+  expect(screen.queryByRole("cell", { name: "Corner Market" })).toBeNull();
+  expect(document.activeElement).toBe(screen.getByRole("status"));
+  await user.click(roleBtn("Previous"));
+  expect(
+    await screen.findByRole("cell", { name: "Corner Market" }),
+  ).toBeTruthy();
+  expect(screen.queryByRole("cell", { name: "Northwind GmbH" })).toBeNull();
+  expect(document.activeElement).toBe(screen.getByRole("status"));
+
+  const fromEl = screen.getByLabelText<HTMLInputElement>("From date");
+  const toEl = screen.getByLabelText<HTMLInputElement>("To date");
+  set(fromEl, "31/02/2026");
+  fireEvent.blur(fromEl);
+  await screen.findByText(/DD\/MM\/YYYY/i);
+  await user.click(roleBtn("Apply"));
+  expect(document.activeElement).toBe(fromEl);
+  set(fromEl, "10/01/2026");
+  set(toEl, "05/01/2026");
+  await user.click(roleBtn("Apply"));
+  await screen.findByText(/on or after/i);
+  expect(document.activeElement).toBe(toEl);
 });

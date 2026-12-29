@@ -1,4 +1,5 @@
 nav {
+  flex-wrap: wrap;
   gap: 4px;
   padding: 4px;
   box-shadow: 0 0 0 1px var(--mantine-color-gray-3);
@@ -62,4 +63,89 @@ nav a {
 }
 nav a[aria-current="page"] {
   font-weight: 700;
+}
+.archived-tag {
+  display: inline-block;
+  padding: 1px 6px;
+  border: 1px solid var(--mantine-color-gray-7);
+  border-radius: 4px;
+  background: var(--mantine-color-gray-1);
+  color: var(--mantine-color-gray-9);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+.tx-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.tx-table th,
+.tx-table td:first-child:not(.tx-detail) {
+  white-space: nowrap;
+}
+.tx-table th,
+.tx-table td {
+  padding: 6px 4px;
+  border-bottom: 1px solid var(--mantine-color-gray-3);
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+.sort-btn {
+  min-width: 44px;
+  min-height: 44px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+.tx-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.tx-card {
+  border: 1px solid var(--mantine-color-gray-3);
+  border-radius: 6px;
+}
+.tx-row-btn {
+  width: 100%;
+  padding: 10px 12px;
+  color: inherit;
+}
+.tx-row-btn .mantine-Button-label {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+}
+.tx-row-main {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+.tx-row-sub {
+  font-weight: 400;
+  color: var(--mantine-color-gray-8);
+}
+.tx-detail {
+  padding: 10px 12px;
+  background: var(--mantine-color-gray-0);
+}
+.tx-meta {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 8px 16px;
+  margin: 0;
+}
+.tx-meta dt {
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: var(--mantine-color-gray-7);
+}
+.tx-meta dd {
+  margin: 0;
+  min-width: 0;
 }

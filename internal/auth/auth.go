@@ -89,8 +89,10 @@ func setCookie(w http.ResponseWriter, name, value string, maxAge int) {
 func (a *Authenticator) HandleAuth(w http.ResponseWriter, r *http.Request) {
 	login := r.URL.Path == "/auth/login"
 	returnTo := "/"
-	if !login || r.URL.Query().Get("return_to") == "/entry" {
+	if !login {
 		returnTo = "/entry"
+	} else if rto := r.URL.Query().Get("return_to"); rto == "/entry" || rto == "/transactions" {
+		returnTo = rto
 	}
 	var location string
 	reason := "signin_failed"

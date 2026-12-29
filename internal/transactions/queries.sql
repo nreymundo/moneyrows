@@ -64,3 +64,25 @@ WHERE c.archived_at IS NULL
 GROUP BY c.id, c.normalized_name
 ORDER BY MAX(t.created_at) DESC, c.normalized_name ASC, c.id ASC
 LIMIT 5;
+
+-- name: CountActiveTransactions :one
+SELECT COUNT(*) AS total_count FROM transactions t
+WHERE t.deleted_at IS NULL AND (sqlc.arg(date_from) = '' OR t.transaction_date >= sqlc.arg(date_from)) AND (sqlc.arg(date_to) = '' OR t.transaction_date <= sqlc.arg(date_to));
+
+-- name: ListActiveTransactions :many
+SELECT t.id, t.transaction_type, t.amount_cents, t.currency, t.transaction_date, t.counterparty_id, cp.name AS counterparty_name, t.category_id, cat.name AS category_name, cat.category_group, cat.archived_at AS category_archived_at, t.notes, t.revision, t.created_at, t.updated_at
+FROM transactions t JOIN counterparties cp ON cp.id = t.counterparty_id JOIN categories cat ON cat.id = t.category_id
+WHERE t.deleted_at IS NULL AND (sqlc.arg(date_from) = '' OR t.transaction_date >= sqlc.arg(date_from)) AND (sqlc.arg(date_to) = '' OR t.transaction_date <= sqlc.arg(date_to))
+ORDER BY
+  CASE WHEN sqlc.arg(sort_by) = 'transaction_date' AND sqlc.arg(sort_dir) = 'asc'  THEN t.transaction_date END ASC,
+  CASE WHEN sqlc.arg(sort_by) = 'amount_cents'     AND sqlc.arg(sort_dir) = 'desc' THEN t.amount_cents END DESC,
+  CASE WHEN sqlc.arg(sort_by) = 'amount_cents'     AND sqlc.arg(sort_dir) = 'asc'  THEN t.amount_cents END ASC,
+  CASE WHEN sqlc.arg(sort_by) = 'type'             AND sqlc.arg(sort_dir) = 'desc' THEN t.transaction_type END DESC,
+  CASE WHEN sqlc.arg(sort_by) = 'type'             AND sqlc.arg(sort_dir) = 'asc'  THEN t.transaction_type END ASC,
+  CASE WHEN sqlc.arg(sort_by) = 'counterparty'     AND sqlc.arg(sort_dir) = 'desc' THEN cp.normalized_name END DESC,
+  CASE WHEN sqlc.arg(sort_by) = 'counterparty'     AND sqlc.arg(sort_dir) = 'asc'  THEN cp.normalized_name END ASC,
+  CASE WHEN sqlc.arg(sort_by) = 'category'         AND sqlc.arg(sort_dir) = 'desc' THEN cat.normalized_name END DESC,
+  CASE WHEN sqlc.arg(sort_by) = 'category'         AND sqlc.arg(sort_dir) = 'asc'  THEN cat.normalized_name END ASC,
+  CASE WHEN sqlc.arg(sort_by) = 'transaction_date' AND sqlc.arg(sort_dir) = 'asc'  THEN t.created_at END ASC,
+  t.transaction_date DESC, t.created_at DESC, t.id ASC
+LIMIT sqlc.arg(page_limit) OFFSET sqlc.arg(page_offset);
