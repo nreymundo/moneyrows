@@ -23,14 +23,13 @@ const shot = async (page, project, name) => {
 };
 
 const field = (page, l) => page.getByLabel(l, { exact: true });
-const isTxPost = (r) =>
-  r.url().endsWith("/api/v1/transactions") && r.request().method() === "POST";
+const isPost = (path) => (r) =>
+  r.url().endsWith(path) && r.request().method() === "POST";
+const isTxPost = isPost("/api/v1/transactions");
 const createCategory = async (page, name) => {
-  const isCatPost = (r) =>
-    r.url().endsWith("/api/v1/categories") && r.request().method() === "POST";
   await field(page, "Category name").fill(name);
   const [catRes] = await Promise.all([
-    page.waitForResponse(isCatPost),
+    page.waitForResponse(isPost("/api/v1/categories")),
     page.getByRole("button", { name: "Create category" }).click(),
   ]);
   expect(catRes.status()).toBe(201);
@@ -226,11 +225,12 @@ test("recover from lost save response after commit without duplicating", async (
   await field(page, "Merchant").fill(cp);
   await pickCategory(page, cat);
 
+  const btn = (name) => page.getByRole("button", { name });
   let committedId = null;
   let firstKey = null;
   let postCount = 0;
-  page.on("request", (req) => {
-    if (req.url().endsWith("/api/v1/transactions") && req.method() === "POST")
+  page.on("request", (r) => {
+    if (r.url().endsWith("/api/v1/transactions") && r.method() === "POST")
       postCount += 1;
   });
   await page.route(
@@ -247,12 +247,12 @@ test("recover from lost save response after commit without duplicating", async (
     { times: 1 },
   );
 
-  await page.getByRole("button", { name: "Save transaction" }).click();
-  await expect(page.getByRole("button", { name: "Retry" })).toBeVisible();
+  await btn("Save transaction").click();
+  await expect(btn("Retry")).toBeVisible();
   await expect(field(page, "Amount (EUR)")).toBeDisabled();
   await shot(page, project, "entry-uncertain");
 
-  await page.getByRole("button", { name: "Abandon" }).click();
+  await btn("Abandon").click();
   const dlg = page.getByRole("dialog", { name: "Abandon uncertain save?" });
   await expect(dlg).toBeVisible();
   await shot(page, project, "entry-abandon-confirm");
@@ -261,17 +261,18 @@ test("recover from lost save response after commit without duplicating", async (
 
   const [retryRes] = await Promise.all([
     page.waitForResponse(isTxPost),
-    page.getByRole("button", { name: "Retry" }).click(),
+    btn("Retry").click(),
   ]);
   expect(retryRes.status()).toBe(200);
   expect(retryRes.request().headers()["idempotency-key"]).toBe(firstKey);
   expect((await retryRes.json()).id).toBe(committedId);
   expect(postCount).toBe(2);
 
-  const status = page
-    .getByRole("status")
-    .filter({ hasText: `Saved €19.75 at ${cp} in ${cat}.` });
-  await expect(status).toBeInViewport();
+  await expect(
+    page
+      .getByRole("status")
+      .filter({ hasText: `Saved €19.75 at ${cp} in ${cat}.` }),
+  ).toBeInViewport();
   await expect(field(page, "Amount (EUR)")).toHaveValue("");
   await shot(page, project, "entry-retry-confirmed");
 });

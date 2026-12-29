@@ -17,6 +17,8 @@ const loginPath = (returnTo: string | null) =>
 
 const sessionQuery = (path: string, activity: boolean) => ({
   queryKey: ["session", path],
+  retry: false,
+  staleTime: 0,
   queryFn: async () => {
     const headers = activity ? { "X-Moneyrows-Activity": "1" } : {};
     const r = await api.GET("/session", { headers });
@@ -46,7 +48,6 @@ export default function App() {
 
   const session = useQuery({
     ...sessionQuery(path, true),
-    retry: false,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
     enabled: !isAuth,
@@ -57,10 +58,7 @@ export default function App() {
   const sessionState = csrf ? "valid" : expired ? "expired" : "error";
 
   const refreshSession = useCallback(() => {
-    void queryClient.prefetchQuery({
-      ...sessionQuery(path, false),
-      staleTime: 0,
-    });
+    void queryClient.prefetchQuery(sessionQuery(path, false));
   }, [path, queryClient]);
 
   const expireSession = useCallback(() => {
@@ -69,16 +67,17 @@ export default function App() {
 
   const { status, mutate, reset } = useMutation({
     mutationFn: async () => {
-      const { response } = await api.POST("/logout", {
-        headers: { "X-CSRF-Token": csrf ?? undefined },
-      });
-      if (response.status !== 204 && response.status !== 401)
-        throw new Error("Logout failed");
+      const res = await api
+        .POST("/logout", { headers: { "X-CSRF-Token": csrf ?? undefined } })
+        .catch(() => null);
+      if (res && (res.response.status === 204 || res.response.status === 401))
+        return;
+      const next = await queryClient.fetchQuery(sessionQuery(path, false));
+      if (next !== null) throw new Error("Logout failed");
     },
-    onError: refreshSession,
   });
 
-  const signingOut = status === "success" || (status === "error" && expired);
+  const signingOut = status === "success";
   const blocker = useBlocker(
     ({ currentLocation, nextLocation }) =>
       hasDraft &&
@@ -94,8 +93,7 @@ export default function App() {
   useEffect(() => {
     if (!hasDraft) return;
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
-      if (skipUnloadRef.current) return;
-      e.preventDefault();
+      if (!skipUnloadRef.current) e.preventDefault();
     };
     window.addEventListener("beforeunload", onBeforeUnload);
     return () => window.removeEventListener("beforeunload", onBeforeUnload);

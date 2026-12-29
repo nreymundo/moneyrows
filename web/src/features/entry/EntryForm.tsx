@@ -22,6 +22,9 @@ export type DraftState = "clean" | "dirty" | "uncertain";
 export const ABANDON_WARNING =
   "This transaction may already have been saved. Leaving or abandoning clears this entry and its submission key from memory. Check history before re-entering to avoid a duplicate.";
 
+export const ACCESS_DENIED_MSG =
+  "Access denied for this request. Confirm your session and origin before trying again.";
+
 export function ConfirmModal(p: {
   opened: boolean;
   title: string;
@@ -213,11 +216,8 @@ export default function EntryForm(p: {
 
   useEffect(() => {
     if (retryAfter <= 0) return;
-    const until = Date.now() + retryAfter * 1000;
-    const timer = window.setInterval(() => {
-      setRetryAfter(Math.max(0, Math.ceil((until - Date.now()) / 1000)));
-    }, 250);
-    return () => window.clearInterval(timer);
+    const t = window.setTimeout(() => setRetryAfter(0), retryAfter * 1000);
+    return () => window.clearTimeout(t);
   }, [retryAfter]);
 
   const catId = p.categories.some((c) => c.id === form.values.cat)
@@ -277,16 +277,10 @@ export default function EntryForm(p: {
         return setNotice(["ok", v.summary]);
       }
       if (code >= 500 || code === 201 || code === 200) return failUncertain(v);
-      if (code === 401) {
-        if (!uncertain) setNotice(["", ""]);
-        return p.onSessionExpired();
-      }
+      if (code === 401) return p.onSessionExpired();
       if (code === 403) {
         p.onSessionRefresh();
-        return setNotice([
-          "err",
-          "Access denied for this request. Confirm your session and origin before trying again.",
-        ]);
+        return setNotice(["err", ACCESS_DENIED_MSG]);
       }
       if (code === 429) {
         const wait =
@@ -294,7 +288,9 @@ export default function EntryForm(p: {
         setRetryAfter(wait);
         return setNotice([
           "err",
-          wait > 0 ? "" : "Too many requests. Wait a moment and try again.",
+          wait > 0
+            ? `Too many requests. Wait ${wait}s before retrying.`
+            : "Too many requests. Wait a moment and try again.",
         ]);
       }
       if (code === 409) {
@@ -347,10 +343,12 @@ export default function EntryForm(p: {
     p.valid && p.csrf !== null && !save.isPending && retryAfter === 0;
   const canSave = !uncertain && canSubmit && p.categoriesReady;
   const canRetry = uncertain && canSubmit;
-  const alertText =
-    retryAfter > 0
-      ? `Too many requests. Wait ${retryAfter}s before retrying.`
-      : (notice[0] !== "ok" && notice[1]) || (uncertain ? UNCERTAIN_MSG : "");
+  const alertText = [
+    notice[0] === "err" ? notice[1] : "",
+    uncertain ? UNCERTAIN_MSG : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
 
   useEffect(() => {
     if (notice[0] === "ok" && notice[1])
@@ -378,6 +376,11 @@ export default function EntryForm(p: {
 
   const onSubmit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (uncertain) {
+      if (!canRetry || !uncertainSub) return;
+      setNotice(["", ""]);
+      return save.mutate(uncertainSub);
+    }
     if (!canSave) return;
     setNotice(["", ""]);
     const res = form.validate();
@@ -664,22 +667,13 @@ export default function EntryForm(p: {
         </Button>
         {notesOpen && <Textarea label="Notes" {...fp("notes")} />}
         <Group gap="sm">
-          {uncertain ? (
-            <Button
-              type="button"
-              disabled={!canRetry}
-              loading={save.isPending}
-              onClick={() => {
-                if (canRetry && uncertainSub) save.mutate(uncertainSub);
-              }}
-            >
-              Retry
-            </Button>
-          ) : (
-            <Button type="submit" disabled={!canSave} loading={save.isPending}>
-              Save transaction
-            </Button>
-          )}
+          <Button
+            type="submit"
+            disabled={uncertain ? !canRetry : !canSave}
+            loading={save.isPending}
+          >
+            {uncertain ? "Retry" : "Save transaction"}
+          </Button>
           {(uncertain || conflict) && (
             <Button
               type="button"

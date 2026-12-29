@@ -90,41 +90,37 @@ async function pickCategory(
   await waitCategorySheetClosed();
 }
 
+type User = ReturnType<typeof userEvent.setup>;
 const roleBtn = (name: string) =>
   screen.getByRole<HTMLButtonElement>("button", { name });
 const jsonRes = (b: unknown, s = 200, h?: HeadersInit) =>
   Response.json(b, h ? { status: s, headers: h } : { status: s });
 const focusWindow = () => window.dispatchEvent(new Event("focus"));
+const expectAlert = async (re: RegExp) =>
+  expect((await screen.findByRole("alert")).textContent).toMatch(re);
+const clickLogout = async (u: User) => {
+  await u.click(roleBtn("More"));
+  await u.click(await screen.findByText("Log out"));
+};
 const unloadPrevented = () => {
   const ev = new Event("beforeunload", { cancelable: true });
   window.dispatchEvent(ev);
   return ev.defaultPrevented;
 };
-const actDialog = async (
-  user: ReturnType<typeof userEvent.setup>,
-  name: RegExp,
-  button: string,
-  text?: RegExp,
-) => {
+const actDialog = async (u: User, name: RegExp, btn: string, text?: RegExp) => {
   const d = await screen.findByRole("dialog", { name });
   if (text) expect(d.textContent).toMatch(text);
-  await user.click(within(d).getByRole("button", { name: button }));
+  await u.click(within(d).getByRole("button", { name: btn }));
   await waitFor(() =>
     expect(screen.queryByRole("dialog", { name })).toBeNull(),
   );
 };
-const fillEntry = async (
-  user: ReturnType<typeof userEvent.setup>,
-  amt: string,
-  cp: string,
-) => {
-  fireEvent.change(screen.getByLabelText("Amount (EUR)"), {
-    target: { value: amt },
-  });
-  fireEvent.change(screen.getByLabelText("Merchant"), {
-    target: { value: cp },
-  });
-  await pickCategory(user, "Groceries");
+const set = (el: Element, value: string) =>
+  fireEvent.change(el, { target: { value } });
+const fillEntry = async (u: User, amt: string, cp: string) => {
+  set(screen.getByLabelText("Amount (EUR)"), amt);
+  set(screen.getByLabelText("Merchant"), cp);
+  await pickCategory(u, "Groceries");
 };
 
 type PostRec = {
@@ -181,6 +177,8 @@ it("journey: open, navigate, focus, logout", async () => {
   fetchMock
     .mockResolvedValueOnce(Response.json({ code: "csrf" }, { status: 403 }))
     .mockResolvedValueOnce(Response.json({ csrf_token: "csrf-4" }))
+    .mockResolvedValueOnce(new Response(null, { status: 401 }))
+    .mockResolvedValueOnce(jsonRes({ csrf_token: "csrf-4" }))
     .mockRejectedValueOnce(new Error("connection lost"))
     .mockResolvedValueOnce(new Response(null, { status: 401 }));
   vi.stubGlobal("fetch", (req: Request) => {
@@ -192,10 +190,7 @@ it("journey: open, navigate, focus, logout", async () => {
     return fetchMock(req);
   });
 
-  const clickLogout = async () => {
-    await userEvent.click(screen.getByRole("button", { name: "More" }));
-    await userEvent.click(await screen.findByText("Log out"));
-  };
+  const user = userEvent.setup();
 
   const { qc } = renderApp("/entry");
   await screen.findByRole("heading", { name: "New transaction" });
@@ -206,13 +201,23 @@ it("journey: open, navigate, focus, logout", async () => {
 
   await userEvent.click(screen.getByRole("link", { name: "Entry" }));
   await waitFor(() => expect(document.activeElement?.tagName).toBe("H1"));
-  window.dispatchEvent(new Event("focus"));
+  focusWindow();
   await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(4));
 
-  await clickLogout();
-  await screen.findByRole("alert");
+  await clickLogout(user);
+  await expectAlert(/sign-out failed/i);
 
-  await clickLogout();
+  const amt = screen.getByLabelText<HTMLInputElement>("Amount (EUR)");
+  set(amt, "5");
+  focusWindow();
+  await screen.findByRole("link", { name: "Sign in in a new tab" });
+  expect(amt.value).toBe("5");
+  expect(screen.queryByRole("heading", { name: "Signed out" })).toBeNull();
+  focusWindow();
+  await waitFor(() => expect(amt.disabled).toBe(false));
+  set(amt, "");
+
+  await clickLogout(user);
   await screen.findByRole("heading", { name: "Signed out" });
 
   const headers = fetchMock.mock.calls.map(([r]) =>
@@ -220,8 +225,8 @@ it("journey: open, navigate, focus, logout", async () => {
       r.method === "POST" ? "x-csrf-token" : "x-moneyrows-activity",
     ),
   );
-  const want = ["1", "1", "1", null, "csrf-3", null, "csrf-4", null];
-  expect(headers).toEqual(want);
+  const head = ["1", "1", "1", null, "csrf-3", null];
+  expect(headers).toEqual([...head, null, null, "csrf-4", null]);
   expect(qc.getQueryData(["transactions"])).toBeUndefined();
 });
 
@@ -234,7 +239,6 @@ it("entry: five-type compatibility, draft preservation and gated category creati
     c("33333333-3333-4333-8333-333333333333", "Index Fund", "investment"),
   ];
   const posts: Array<{ csrf: string | null; body: unknown }> = [];
-  const ok = (body: unknown, status = 200) => Response.json(body, { status });
   let sessionCall = 0;
   let resume: (() => void) | undefined;
   const hold = () =>
@@ -261,9 +265,9 @@ it("entry: five-type compatibility, draft preservation and gated category creati
         sessionCall += 1;
         if (sessionCall === 2) return new Response(null, { status: 500 });
         if (sessionCall === 4) return new Response(null, { status: 401 });
-        return ok({ csrf_token: `csrf-${sessionCall}` });
+        return jsonRes({ csrf_token: `csrf-${sessionCall}` });
       }
-      if (p === "/api/v1/entry-suggestions") return ok(emptySuggestions);
+      if (p === "/api/v1/entry-suggestions") return jsonRes(emptySuggestions);
       if (p === "/api/v1/categories" && req.method === "GET") {
         if (!initialHeld) {
           initialHeld = true;
@@ -274,13 +278,13 @@ it("entry: five-type compatibility, draft preservation and gated category creati
             status: uncertainGets === 1 ? 500 : 401,
           });
         }
-        return ok({ categories: [...categories] });
+        return jsonRes({ categories: [...categories] });
       }
       const body = (await req.json()) as { name: string; group: string };
       posts.push({ csrf: req.headers.get("x-csrf-token"), body });
       if (posts.length <= 2) {
         if (posts.length === 2) await hold();
-        return ok(
+        return jsonRes(
           {
             code: "category_exists",
             errors: [{ field: "name", code: "category_exists" }],
@@ -288,8 +292,8 @@ it("entry: five-type compatibility, draft preservation and gated category creati
           409,
         );
       }
-      if (posts.length === 3) return ok({ code: "forbidden" }, 403);
-      if (posts.length === 4) return ok({ code: "unauthorized" }, 401);
+      if (posts.length === 3) return jsonRes({ code: "forbidden" }, 403);
+      if (posts.length === 4) return jsonRes({ code: "unauthorized" }, 401);
       if (posts.length === 5) return Promise.reject(new Error("network lost"));
       await hold();
       const created = c(
@@ -298,7 +302,7 @@ it("entry: five-type compatibility, draft preservation and gated category creati
         body.group,
       );
       categories.push(created);
-      return ok(created, 201);
+      return jsonRes(created, 201);
     }),
   );
 
@@ -311,10 +315,7 @@ it("entry: five-type compatibility, draft preservation and gated category creati
   const createBtn = screen.getByRole<HTMLButtonElement>("button", {
     name: "Create category",
   });
-  const focus = () => window.dispatchEvent(new Event("focus"));
   const findBtn = (name: string) => screen.findByRole("button", { name });
-  const expectAlert = async (re: RegExp) =>
-    expect((await screen.findByRole("alert")).textContent).toMatch(re);
   const waitEnabled = () =>
     waitFor(() => expect(createBtn.disabled).toBe(false));
   const setName = async (text: string) => {
@@ -346,16 +347,16 @@ it("entry: five-type compatibility, draft preservation and gated category creati
   expect(catEl.textContent).toBe("Groceries");
   expect(screen.getByLabelText("Refunded by")).toBeTruthy();
 
-  focus();
+  focusWindow();
   const retryBtn = await findBtn("Retry session check");
   expect([typeEl.value, createBtn.disabled]).toEqual(["refund", true]);
   await user.click(retryBtn);
   await waitEnabled();
   expect([typeEl.value, catEl.textContent]).toEqual(["refund", "Groceries"]);
 
-  focus();
+  focusWindow();
   await expectExpired();
-  focus();
+  focusWindow();
   await waitEnabled();
   await waitFor(() =>
     expect([typeEl.value, catEl.textContent]).toEqual(["refund", "Groceries"]),
@@ -422,7 +423,7 @@ it("entry: five-type compatibility, draft preservation and gated category creati
   expect(createBtn.disabled).toBe(true);
   await user.click(refreshBtn);
   await expectExpired();
-  focus();
+  focusWindow();
   await waitEnabled();
   await expectAlert(/check the updated list/i);
   expect(nameEl.value).toBe("Coffee");
@@ -467,8 +468,6 @@ it("entry: exact parsing, bounds, validation focus, locking, delayed confirmatio
   const posts: Array<{ key: string | null; body: unknown }> = [];
   let resume: (() => void) | undefined;
   let failNext = false;
-  const set = (el: Element, value: string) =>
-    fireEvent.change(el, { target: { value } });
   const lbl = <T extends HTMLElement>(l: string) => screen.getByLabelText<T>(l);
   const cats = [
     groceriesCat,
@@ -601,9 +600,7 @@ it("entry: exact parsing, bounds, validation focus, locking, delayed confirmatio
   failNext = true;
   await fillEntry(user, "7", "Corner Market");
   await user.click(roleBtn("Save transaction"));
-  expect((await screen.findByRole("alert")).textContent).toMatch(
-    /may have been saved.*reloading/i,
-  );
+  await expectAlert(/may have been saved.*reloading/i);
   expect([amt.disabled, typeEl.disabled]).toEqual([true, true]);
   expect(screen.queryByRole("button", { name: "Save transaction" })).toBeNull();
   const abandonedKey = posts.at(-1)?.key;
@@ -621,22 +618,18 @@ it("entry: guards dirty navigation, browser back, pending save, uncertain leave 
   const user = userEvent.setup();
   let nextPost!: () => Response | Promise<Response>;
   const { state } = stubEntryApi(() => nextPost());
-  const clickLogout = async () => {
-    await user.click(roleBtn("More"));
-    await user.click(await screen.findByText("Log out"));
-  };
 
   const { router } = renderApp(["/", "/entry"]);
   let amt = await screen.findByLabelText<HTMLInputElement>("Amount (EUR)");
   await waitFor(() => expect(roleBtn("Save transaction").disabled).toBe(false));
   expect(unloadPrevented()).toBe(false);
 
-  fireEvent.change(amt, { target: { value: "14.50" } });
+  set(amt, "14.50");
   expect(unloadPrevented()).toBe(true);
   await user.click(screen.getByRole("link", { name: "Dashboard" }));
   await actDialog(user, /discard unsaved changes/i, "Keep editing");
   expect(amt.value).toBe("14.50");
-  await clickLogout();
+  await clickLogout(user);
   await actDialog(user, /discard unsaved changes/i, "Keep editing");
   expect(state.logoutCalls).toBe(0);
   await router.navigate(-1);
@@ -650,18 +643,18 @@ it("entry: guards dirty navigation, browser back, pending save, uncertain leave 
 
   let finishPending: (() => void) | undefined;
   nextPost = () =>
-    new Promise<Response>((res) => {
-      finishPending = () =>
-        res(jsonRes({ id: "93333333-3333-4333-8333-333333333333" }, 201));
+    new Promise<Response>((r) => {
+      const id = "93333333-3333-4333-8333-333333333333";
+      finishPending = () => r(jsonRes({ id }, 201));
     });
   await fillEntry(user, "6.00", "Corner Deli");
   await user.click(roleBtn("Save transaction"));
   await waitFor(() => expect(finishPending).toBeDefined());
-  await clickLogout();
+  await clickLogout(user);
   await screen.findByRole("dialog", { name: /abandon uncertain save/i });
   finishPending!();
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  fireEvent.change(amt, { target: { value: "9.00" } });
+  set(amt, "9.00");
   expect(screen.queryByRole("dialog")).toBeNull();
 
   nextPost = () => jsonRes({ code: "service_unavailable" }, 503);
@@ -671,7 +664,7 @@ it("entry: guards dirty navigation, browser back, pending save, uncertain leave 
   expect(unloadPrevented()).toBe(true);
   await user.click(screen.getByRole("link", { name: "Dashboard" }));
   await actDialog(user, /abandon uncertain save/i, "Cancel", /check history/i);
-  await clickLogout();
+  await clickLogout(user);
   await actDialog(user, /abandon uncertain save/i, "Abandon", /check history/i);
   await screen.findByRole("heading", { name: "Signed out" });
   expect(state.logoutCalls).toBe(1);
@@ -679,14 +672,10 @@ it("entry: guards dirty navigation, browser back, pending save, uncertain leave 
 
 it("entry: timeout, 401/403/409/429, Retry-After and session expiry recovery", async () => {
   const now = Date.parse("2026-10-21T07:27:55Z");
-  expect(parseRetryAfter("3", now)).toBe(3);
-  expect(parseRetryAfter("0", now)).toBe(0);
-  expect(parseRetryAfter("Wed, 21 Oct 2026 07:28:00 GMT", now)).toBe(5);
-  expect(parseRetryAfter("Wed, 21 Oct 2026 07:27:50 GMT", now)).toBe(0);
-  expect([parseRetryAfter("bad", now), parseRetryAfter(null, now)]).toEqual([
-    null,
-    null,
-  ]);
+  const ra = (v: string | null) => parseRetryAfter(v, now);
+  expect([ra("3"), ra("0"), ra("bad"), ra(null)]).toEqual([3, 0, null, null]);
+  expect(ra("Wed, 21 Oct 2026 07:28:00 GMT")).toBe(5);
+  expect(ra("Wed, 21 Oct 2026 07:27:50 GMT")).toBe(0);
 
   vi.useFakeTimers({ shouldAdvanceTime: true });
   const user = userEvent.setup();
@@ -708,12 +697,12 @@ it("entry: timeout, 401/403/409/429, Retry-After and session expiry recovery", a
   nextPost = res403;
   await user.click(save());
   await waitFor(() => expect(state.sessionCalls).toBe(2));
-  expect((await screen.findByRole("alert")).textContent).toMatch(/denied/i);
+  await expectAlert(/denied/i);
   expect([amt.disabled, posts.length]).toEqual([false, 1]);
 
   nextPost = res429("3");
   await user.click(save());
-  expect((await screen.findByRole("alert")).textContent).toMatch(/3s/i);
+  await expectAlert(/3s/i);
   expect([amt.disabled, save().disabled]).toEqual([false, true]);
   expect(posts[1].key).toBe(posts[0].key);
   await vi.advanceTimersByTimeAsync(3_000);
@@ -722,8 +711,8 @@ it("entry: timeout, 401/403/409/429, Retry-After and session expiry recovery", a
 
   nextPost = () => jsonRes({ code: "idempotency_conflict" }, 409);
   await user.click(save());
-  expect((await screen.findByRole("alert")).textContent).toMatch(/already/i);
-  fireEvent.change(amt, { target: { value: "15.00" } });
+  await expectAlert(/already/i);
+  set(amt, "15.00");
   await user.click(save());
   await waitFor(() => expect(posts).toHaveLength(4));
   expect(posts[3].key).toBe(posts[0].key);
@@ -751,13 +740,14 @@ it("entry: timeout, 401/403/409/429, Retry-After and session expiry recovery", a
   nextPost = res403;
   await user.click(retry());
   await waitFor(() => expect(posts).toHaveLength(6));
-  expect((await screen.findByRole("alert")).textContent).toMatch(/denied/i);
+  await expectAlert(/denied.*may have been saved.*reloading/i);
   expect([amt.disabled, retry().disabled]).toEqual([true, false]);
   expect(posts[5].key).toBe(timedOut.key);
 
   nextPost = res429("2");
   await user.click(retry());
   await waitFor(() => expect(posts).toHaveLength(7));
+  await expectAlert(/2s.*may have been saved.*reloading/i);
   expect([amt.disabled, retry().disabled]).toEqual([true, true]);
   expect(posts[6].key).toBe(timedOut.key);
   await vi.advanceTimersByTimeAsync(2_000);
@@ -791,7 +781,7 @@ it("entry: timeout, 401/403/409/429, Retry-After and session expiry recovery", a
   expect(posts[8].csrf).toBe(`csrf-${state.sessionCalls}`);
   expect(posts[8].body).toEqual(timedOut.body);
 
-  fireEvent.change(amt, { target: { value: "9.00" } });
+  set(amt, "9.00");
   state.expireNext = 1;
   focusWindow();
   await screen.findByRole("button", { name: "Sign in on this page" });
@@ -827,16 +817,17 @@ it("entry: recent counterparties, autocomplete, category sheet and stable ID tra
   const posts: Array<Record<string, unknown>> = [];
   let sugFetches = 0;
   let missingErrorsLeft = 2;
-  const j = (b: unknown, s = 200) => Response.json(b, { status: s });
 
   vi.stubGlobal("fetch", async (req: Request) => {
     const p = new URL(req.url).pathname;
-    if (p === "/api/v1/session") return j({ csrf_token: "csrf-1" });
+    if (p === "/api/v1/session") return jsonRes({ csrf_token: "csrf-1" });
     if (p === "/api/v1/categories")
-      return j({ categories: [catAlpha, catCafe, catGroceries, catTravel] });
+      return jsonRes({
+        categories: [catAlpha, catCafe, catGroceries, catTravel],
+      });
     if (p === "/api/v1/entry-suggestions") {
       sugFetches += 1;
-      return j({
+      return jsonRes({
         recent_counterparty_ids: [cp1.id, cp3.id],
         counterparties: [cp2, cp1, cp3],
         recent_category_ids: {
@@ -850,7 +841,7 @@ it("entry: recent counterparties, autocomplete, category sheet and stable ID tra
     posts.push(body);
     if (missingErrorsLeft > 0) {
       missingErrorsLeft -= 1;
-      return j(
+      return jsonRes(
         {
           code: "validation_failed",
           errors: [{ field: "counterparty_id", code: "invalid_counterparty" }],
@@ -858,7 +849,10 @@ it("entry: recent counterparties, autocomplete, category sheet and stable ID tra
         422,
       );
     }
-    return j({ id: `${posts.length}2222222-2222-4222-8222-222222222222` }, 201);
+    return jsonRes(
+      { id: `${posts.length}2222222-2222-4222-8222-222222222222` },
+      201,
+    );
   });
 
   renderApp("/entry");

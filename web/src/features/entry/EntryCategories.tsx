@@ -6,6 +6,7 @@ import { api } from "../../api/client.ts";
 import type { components } from "../../api/generated/types.ts";
 import EntryForm, {
   ABANDON_WARNING,
+  ACCESS_DENIED_MSG,
   ConfirmModal,
   validateName,
   type DraftState,
@@ -171,9 +172,7 @@ export default function EntryCategories(p: Props) {
       if (code === 401) p.onSessionExpired();
       else if (code === 403) {
         p.onSessionRefresh();
-        setAlert(
-          "Access denied for this request. Confirm your session and origin before trying again.",
-        );
+        setAlert(ACCESS_DENIED_MSG);
       } else if (err && sameDraft) {
         form.setFieldError("name", err);
         nameRef.current?.focus();
