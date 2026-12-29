@@ -253,20 +253,17 @@ export default function EntryForm(p: {
     networkMode: "always",
     retry: false,
     mutationFn: async (v: Submission) => {
-      const controller = new AbortController();
-      const timer = window.setTimeout(
-        () => controller.abort(),
-        SAVE_TIMEOUT_MS,
-      );
+      const c = new AbortController();
+      const t = window.setTimeout(() => c.abort(), SAVE_TIMEOUT_MS);
       try {
         return await api.POST("/transactions", {
           params: { header: { "Idempotency-Key": v.key } },
           headers: { "X-CSRF-Token": p.csrf ?? "" },
           body: v.body,
-          signal: controller.signal,
+          signal: c.signal,
         });
       } finally {
-        window.clearTimeout(timer);
+        window.clearTimeout(t);
       }
     },
     onSuccess: (r, v) => {
@@ -283,15 +280,12 @@ export default function EntryForm(p: {
         return setNotice(["err", ACCESS_DENIED_MSG]);
       }
       if (code === 429) {
-        const wait =
-          parseRetryAfter(r.response.headers.get("Retry-After")) ?? 0;
-        setRetryAfter(wait);
-        return setNotice([
-          "err",
-          wait > 0
-            ? `Too many requests. Wait ${wait}s before retrying.`
-            : "Too many requests. Wait a moment and try again.",
-        ]);
+        const w = parseRetryAfter(r.response.headers.get("Retry-After")) ?? 0;
+        setRetryAfter(w);
+        const msg = w
+          ? `Too many requests. Wait ${w}s before retrying.`
+          : "Too many requests. Wait a moment and try again.";
+        return setNotice(["err", msg]);
       }
       if (code === 409) {
         setUncertainSub(null);
@@ -343,12 +337,8 @@ export default function EntryForm(p: {
     p.valid && p.csrf !== null && !save.isPending && retryAfter === 0;
   const canSave = !uncertain && canSubmit && p.categoriesReady;
   const canRetry = uncertain && canSubmit;
-  const alertText = [
-    notice[0] === "err" ? notice[1] : "",
-    uncertain ? UNCERTAIN_MSG : "",
-  ]
-    .filter(Boolean)
-    .join(" ");
+  const errMsg = notice[0] === "err" ? notice[1] : "";
+  const alertText = uncertain ? `${errMsg} ${UNCERTAIN_MSG}`.trim() : errMsg;
 
   useEffect(() => {
     if (notice[0] === "ok" && notice[1])
@@ -376,8 +366,8 @@ export default function EntryForm(p: {
 
   const onSubmit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (uncertain) {
-      if (!canRetry || !uncertainSub) return;
+    if (uncertainSub) {
+      if (!canRetry) return;
       setNotice(["", ""]);
       return save.mutate(uncertainSub);
     }

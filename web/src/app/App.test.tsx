@@ -123,9 +123,7 @@ const fillEntry = async (u: User, amt: string, cp: string) => {
   await pickCategory(u, "Groceries");
 };
 
-type PostRec = {
-  key: string | null;
-  csrf: string | null;
+type PostRec = Record<"key" | "csrf", string | null> & {
   body: unknown;
   aborted: boolean;
 };
@@ -174,12 +172,13 @@ it("journey: open, navigate, focus, logout", async () => {
   const fetchMock = vi.fn<(request: Request) => Promise<Response>>();
   for (const t of ["csrf-1", "csrf-2", "csrf-1", "csrf-3"])
     fetchMock.mockResolvedValueOnce(Response.json({ csrf_token: t }));
+  let failLogout!: (e: Error) => void;
   fetchMock
     .mockResolvedValueOnce(Response.json({ code: "csrf" }, { status: 403 }))
     .mockResolvedValueOnce(Response.json({ csrf_token: "csrf-4" }))
     .mockResolvedValueOnce(new Response(null, { status: 401 }))
     .mockResolvedValueOnce(jsonRes({ csrf_token: "csrf-4" }))
-    .mockRejectedValueOnce(new Error("connection lost"))
+    .mockReturnValueOnce(new Promise((_, r) => (failLogout = r)))
     .mockResolvedValueOnce(new Response(null, { status: 401 }));
   vi.stubGlobal("fetch", (req: Request) => {
     const p = new URL(req.url).pathname;
@@ -204,11 +203,12 @@ it("journey: open, navigate, focus, logout", async () => {
   focusWindow();
   await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(4));
 
-  await clickLogout(user);
-  await expectAlert(/sign-out failed/i);
-
   const amt = screen.getByLabelText<HTMLInputElement>("Amount (EUR)");
   set(amt, "5");
+  await clickLogout(user);
+  await actDialog(user, /discard/i, "Discard");
+  await expectAlert(/sign-out failed/i);
+  expect(amt.value).toBe("5");
   focusWindow();
   await screen.findByRole("link", { name: "Sign in in a new tab" });
   expect(amt.value).toBe("5");
@@ -216,8 +216,11 @@ it("journey: open, navigate, focus, logout", async () => {
   focusWindow();
   await waitFor(() => expect(amt.disabled).toBe(false));
   set(amt, "");
-
   await clickLogout(user);
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(9));
+  await user.type(amt, "9");
+  expect(amt.value).toBe("");
+  failLogout(new Error("connection lost"));
   await screen.findByRole("heading", { name: "Signed out" });
 
   const headers = fetchMock.mock.calls.map(([r]) =>
@@ -234,7 +237,7 @@ it("entry: five-type compatibility, draft preservation and gated category creati
   const user = userEvent.setup();
   const c = (id: string, name: string, group: string) => ({ id, name, group });
   const categories = [
-    c("11111111-1111-4111-8111-111111111111", "Groceries", "expense"),
+    groceriesCat,
     c("22222222-2222-4222-8222-222222222222", "Salary", "income"),
     c("33333333-3333-4333-8333-333333333333", "Index Fund", "investment"),
   ];
@@ -623,7 +626,6 @@ it("entry: guards dirty navigation, browser back, pending save, uncertain leave 
   let amt = await screen.findByLabelText<HTMLInputElement>("Amount (EUR)");
   await waitFor(() => expect(roleBtn("Save transaction").disabled).toBe(false));
   expect(unloadPrevented()).toBe(false);
-
   set(amt, "14.50");
   expect(unloadPrevented()).toBe(true);
   await user.click(screen.getByRole("link", { name: "Dashboard" }));
@@ -640,13 +642,9 @@ it("entry: guards dirty navigation, browser back, pending save, uncertain leave 
   await user.click(screen.getByRole("link", { name: "Entry" }));
   amt = await screen.findByLabelText<HTMLInputElement>("Amount (EUR)");
   await waitFor(() => expect(roleBtn("Save transaction").disabled).toBe(false));
-
   let finishPending: (() => void) | undefined;
-  nextPost = () =>
-    new Promise<Response>((r) => {
-      const id = "93333333-3333-4333-8333-333333333333";
-      finishPending = () => r(jsonRes({ id }, 201));
-    });
+  const ok201 = jsonRes({ id: "93333333-3333-4333-8333-333333333333" }, 201);
+  nextPost = () => new Promise((r) => (finishPending = () => r(ok201)));
   await fillEntry(user, "6.00", "Corner Deli");
   await user.click(roleBtn("Save transaction"));
   await waitFor(() => expect(finishPending).toBeDefined());

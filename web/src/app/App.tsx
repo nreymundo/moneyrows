@@ -11,6 +11,7 @@ import {
   type DraftState,
 } from "../features/entry/EntryForm.tsx";
 
+const RESET_FIELDSET = { border: 0, margin: 0, padding: 0, minWidth: 0 };
 const normalizePath = (p: string | null) => p?.replace(/\/+$/, "") || "/";
 const loginPath = (returnTo: string | null) =>
   `/auth/login?return_to=${normalizePath(returnTo) === "/entry" ? "/entry" : "/"}`;
@@ -77,27 +78,26 @@ export default function App() {
     },
   });
 
-  const signingOut = status === "success";
+  const loggingOut = status === "pending" || status === "success";
   const blocker = useBlocker(
     ({ currentLocation, nextLocation }) =>
       hasDraft &&
-      !signingOut &&
+      status !== "success" &&
       normalizePath(currentLocation.pathname) !==
         normalizePath(nextLocation.pathname),
   );
 
   useEffect(() => {
-    if (!hasDraft && blocker.state === "blocked") blocker.reset();
-  }, [hasDraft, blocker]);
-
-  useEffect(() => {
-    if (!hasDraft) return;
+    if (!hasDraft) {
+      if (blocker.state === "blocked") blocker.reset();
+      return;
+    }
     const onBeforeUnload = (e: BeforeUnloadEvent) => {
       if (!skipUnloadRef.current) e.preventDefault();
     };
     window.addEventListener("beforeunload", onBeforeUnload);
     return () => window.removeEventListener("beforeunload", onBeforeUnload);
-  }, [hasDraft]);
+  }, [hasDraft, blocker]);
 
   useEffect(() => {
     if (isAuth) {
@@ -109,7 +109,7 @@ export default function App() {
       return;
     }
     if (status === "pending") return;
-    if (signingOut) {
+    if (status === "success") {
       void navigate("/signed-out", { replace: true });
       return;
     }
@@ -138,7 +138,6 @@ export default function App() {
   }, [
     isAuth,
     status,
-    signingOut,
     expired,
     csrf,
     hasDraft,
@@ -172,6 +171,7 @@ export default function App() {
       </div>
     );
 
+  const uncertain = draftState === "uncertain";
   return (
     <Flex mih="100dvh" direction={isPhone ? "column-reverse" : "row"}>
       <Flex
@@ -188,7 +188,7 @@ export default function App() {
           <Menu.Dropdown>
             <Menu.Item
               onClick={() => (hasDraft ? setLogoutConfirm(true) : mutate())}
-              disabled={status === "pending"}
+              disabled={loggingOut}
             >
               Log out
             </Menu.Item>
@@ -201,34 +201,34 @@ export default function App() {
           {path === "/entry" ? "New transaction" : "Dashboard"}
         </h1>
         {path === "/entry" && (csrf || hasDraft) && (
-          <EntryCategories
-            csrf={csrf}
-            sessionState={sessionState}
-            loginHref={loginPath(path)}
-            onDraftStateChange={handleDraftState}
-            onSamePageSignIn={() => {
-              skipUnloadRef.current = true;
-              window.location.assign(loginPath(path));
-            }}
-            onSessionRefresh={refreshSession}
-            onSessionExpired={expireSession}
-          />
+          <fieldset disabled={loggingOut} style={RESET_FIELDSET}>
+            <EntryCategories
+              csrf={csrf}
+              sessionState={sessionState}
+              loginHref={loginPath(path)}
+              onDraftStateChange={handleDraftState}
+              onSamePageSignIn={() => {
+                skipUnloadRef.current = true;
+                window.location.assign(loginPath(path));
+              }}
+              onSessionRefresh={refreshSession}
+              onSessionExpired={expireSession}
+            />
+          </fieldset>
         )}
       </Flex>
       <ConfirmModal
         opened={(blocker.state === "blocked" || logoutConfirm) && hasDraft}
         title={
-          draftState === "uncertain"
-            ? "Abandon uncertain save?"
-            : "Discard unsaved changes?"
+          uncertain ? "Abandon uncertain save?" : "Discard unsaved changes?"
         }
         body={
-          draftState === "uncertain"
+          uncertain
             ? ABANDON_WARNING
             : "Your draft is kept only in memory and will be lost if you leave or reload this page."
         }
-        cancelLabel={draftState === "uncertain" ? "Cancel" : "Keep editing"}
-        confirmLabel={draftState === "uncertain" ? "Abandon" : "Discard"}
+        cancelLabel={uncertain ? "Cancel" : "Keep editing"}
+        confirmLabel={uncertain ? "Abandon" : "Discard"}
         danger
         onCancel={() => {
           setLogoutConfirm(false);
