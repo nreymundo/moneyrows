@@ -4,6 +4,7 @@ import {
   Drawer,
   Group,
   Input,
+  Modal,
   NativeSelect,
   Stack,
   Textarea,
@@ -16,9 +17,65 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api } from "../../api/client.ts";
 import type { components } from "../../api/generated/types.ts";
 
+export type DraftState = "clean" | "dirty" | "uncertain";
+
+export const ABANDON_WARNING =
+  "This transaction may already have been saved. Leaving or abandoning clears this entry and its submission key from memory. Check history before re-entering to avoid a duplicate.";
+
+export const ACCESS_DENIED_MSG =
+  "Access denied for this request. Confirm your session and origin before trying again.";
+
+export function ConfirmModal(p: {
+  opened: boolean;
+  title: string;
+  body: string;
+  cancelLabel?: string;
+  confirmLabel: string;
+  danger?: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  return (
+    <Modal
+      opened={p.opened}
+      onClose={p.onCancel}
+      title={p.title}
+      trapFocus
+      returnFocus
+      transitionProps={{ duration: 0 }}
+      closeButtonProps={{ "aria-label": "Close dialog" }}
+    >
+      <Stack gap="sm">
+        <p>{p.body}</p>
+        <Group gap="sm" justify="flex-end">
+          <Button type="button" variant="default" onClick={p.onCancel}>
+            {p.cancelLabel ?? "Cancel"}
+          </Button>
+          <Button
+            type="button"
+            color={p.danger ? "red" : undefined}
+            onClick={p.onConfirm}
+          >
+            {p.confirmLabel}
+          </Button>
+        </Group>
+      </Stack>
+    </Modal>
+  );
+}
+
 type S = components["schemas"];
 type F = "amt" | "date" | "cp" | "cat" | "notes";
-type Notice = ["" | "ok" | "err" | "uncertain", string];
+type Notice = ["" | "ok" | "err", string];
+type Submission = {
+  key: string;
+  body: S["CreateTransactionRequest"];
+  summary: string;
+};
+
+const SAVE_TIMEOUT_MS = 15_000;
+const UNCERTAIN_MSG =
+  "Save outcome is uncertain. This transaction may have been saved; reloading or closing loses this retry. Retry sends the exact same entry safely.";
 
 const ORDER: F[] = ["amt", "date", "cp", "cat", "notes"];
 const FMAP: Record<string, F> = {
@@ -78,6 +135,17 @@ export const parseDate = (raw: string): string | null => {
 export const validateNotes = (raw: string): string | null =>
   [...raw].length > 4000 ? "Max 4,000 chars." : null;
 
+export const parseRetryAfter = (
+  header: string | null,
+  now = Date.now(),
+): number | null => {
+  const raw = header?.trim();
+  if (!raw) return null;
+  if (/^\d+$/.test(raw)) return Number(raw);
+  const ms = Date.parse(raw);
+  return Number.isNaN(ms) ? null : Math.max(0, Math.ceil((ms - now) / 1000));
+};
+
 const blank = (): Record<F, string> => ({
   amt: "",
   date: localToday(),
@@ -100,7 +168,7 @@ export default function EntryForm(p: {
   emptyDesc: string | undefined;
   onTypeChange: (next: S["TransactionType"], clearCat: () => void) => void;
   onTypeReset: () => void;
-  onDirtyChange: (dirty: boolean) => void;
+  onDraftStateChange: (state: DraftState) => void;
   onSessionRefresh: () => void;
   onSessionExpired: () => void;
 }) {
@@ -109,6 +177,10 @@ export default function EntryForm(p: {
   const [sheetOpen, setSheetOpen] = useState(false);
   const [catSearch, setCatSearch] = useState("");
   const [selectedCp, setSelectedCp] = useState<S["Counterparty"] | null>(null);
+  const [uncertainSub, setUncertainSub] = useState<Submission | null>(null);
+  const [conflict, setConflict] = useState(false);
+  const [retryAfter, setRetryAfter] = useState(0);
+  const [abandonOpen, setAbandonOpen] = useState(false);
   const [notice, setNotice] = useState<Notice>(["", ""]);
   const [focusField, setFocusField] = useState<F | null>(null);
   const keyRef = useRef<string | null>(null);
@@ -140,12 +212,13 @@ export default function EntryForm(p: {
     },
   });
 
-  const uncertain = notice[0] === "uncertain";
-  const { onDirtyChange } = p;
-  const dirty = form.isDirty() || uncertain;
+  const uncertain = uncertainSub !== null;
+
   useEffect(() => {
-    onDirtyChange(dirty);
-  }, [dirty, onDirtyChange]);
+    if (retryAfter <= 0) return;
+    const t = window.setTimeout(() => setRetryAfter(0), retryAfter * 1000);
+    return () => window.clearTimeout(t);
+  }, [retryAfter]);
 
   const catId = p.categories.some((c) => c.id === form.values.cat)
     ? form.values.cat
@@ -155,44 +228,76 @@ export default function EntryForm(p: {
     if (f === "notes") setNotesOpen(true);
     setFocusField(f);
   };
-  const failUncertain = () =>
-    setNotice([
-      "uncertain",
-      "Could not confirm save. Check history before re-entering.",
-    ]);
+  const resetDraft = () => {
+    keyRef.current = null;
+    setUncertainSub(null);
+    setConflict(false);
+    setRetryAfter(0);
+    setAbandonOpen(false);
+    setNotesOpen(false);
+    setSheet(false);
+    setCatSearch("");
+    setSelectedCp(null);
+    setFocusField(null);
+    form.setInitialValues(blank());
+    form.reset();
+    p.onTypeReset();
+  };
+  const failUncertain = (v: Submission) => {
+    setUncertainSub(v);
+    setConflict(false);
+    setNotice(["", ""]);
+  };
 
   const save = useMutation({
     networkMode: "always",
     retry: false,
-    mutationFn: (v: {
-      key: string;
-      body: S["CreateTransactionRequest"];
-      summary: string;
-    }) =>
-      api.POST("/transactions", {
-        params: { header: { "Idempotency-Key": v.key } },
-        headers: { "X-CSRF-Token": p.csrf ?? "" },
-        body: v.body,
-      }),
+    mutationFn: async (v: Submission) => {
+      const c = new AbortController();
+      const t = window.setTimeout(() => c.abort(), SAVE_TIMEOUT_MS);
+      try {
+        return await api.POST("/transactions", {
+          params: { header: { "Idempotency-Key": v.key } },
+          headers: { "X-CSRF-Token": p.csrf ?? "" },
+          body: v.body,
+          signal: c.signal,
+        });
+      } finally {
+        window.clearTimeout(t);
+      }
+    },
     onSuccess: (r, v) => {
       const code = r.response.status;
       if ((code === 201 || code === 200) && r.data?.id) {
-        keyRef.current = null;
-        setNotesOpen(false);
-        setSheet(false);
-        setCatSearch("");
-        setSelectedCp(null);
-        setFocusField(null);
-        form.setInitialValues(blank());
-        form.reset();
-        p.onTypeReset();
+        resetDraft();
         void qc.invalidateQueries({ queryKey: ["entry-suggestions"] });
         return setNotice(["ok", v.summary]);
       }
-      if (code >= 500) return failUncertain();
-      setNotice(["", ""]);
+      if (code >= 500 || code === 201 || code === 200) return failUncertain(v);
       if (code === 401) return p.onSessionExpired();
-      if (code === 403) p.onSessionRefresh();
+      if (code === 403) {
+        p.onSessionRefresh();
+        return setNotice(["err", ACCESS_DENIED_MSG]);
+      }
+      if (code === 429) {
+        const w = parseRetryAfter(r.response.headers.get("Retry-After")) ?? 0;
+        setRetryAfter(w);
+        const msg = w
+          ? `Too many requests. Wait ${w}s before retrying.`
+          : "Too many requests. Wait a moment and try again.";
+        return setNotice(["err", msg]);
+      }
+      if (code === 409) {
+        setUncertainSub(null);
+        setConflict(true);
+        return setNotice([
+          "err",
+          "This submission key was already saved with different details. Check history before re-entering, or abandon this draft to start a new entry.",
+        ]);
+      }
+      setUncertainSub(null);
+      setConflict(false);
+      setNotice(["", ""]);
       let first: F | undefined;
       for (const e of (r.error as S["Problem"] | undefined)?.errors ?? []) {
         const f = FMAP[e.field];
@@ -211,16 +316,29 @@ export default function EntryForm(p: {
           void qc.invalidateQueries({ queryKey: ["entry-suggestions"] });
       }
       if (first) return focusOn(first);
-      setNotice([
-        "err",
-        code === 403 ? "Access denied." : "Could not save transaction.",
-      ]);
+      setNotice(["err", "Could not save transaction."]);
     },
-    onError: failUncertain,
+    onError: (_err, v) => failUncertain(v),
   });
 
+  const { onDraftStateChange } = p;
+  const draftState: DraftState =
+    uncertain || save.isPending
+      ? "uncertain"
+      : form.isDirty() || conflict
+        ? "dirty"
+        : "clean";
+  useEffect(() => {
+    onDraftStateChange(draftState);
+  }, [draftState, onDraftStateChange]);
+
   const locked = !p.valid || uncertain || save.isPending;
-  const canSave = !locked && p.csrf !== null && p.categoriesReady;
+  const canSubmit =
+    p.valid && p.csrf !== null && !save.isPending && retryAfter === 0;
+  const canSave = !uncertain && canSubmit && p.categoriesReady;
+  const canRetry = uncertain && canSubmit;
+  const errMsg = notice[0] === "err" ? notice[1] : "";
+  const alertText = uncertain ? `${errMsg} ${UNCERTAIN_MSG}`.trim() : errMsg;
 
   useEffect(() => {
     if (notice[0] === "ok" && notice[1])
@@ -248,6 +366,11 @@ export default function EntryForm(p: {
 
   const onSubmit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (uncertainSub) {
+      if (!canRetry) return;
+      setNotice(["", ""]);
+      return save.mutate(uncertainSub);
+    }
     if (!canSave) return;
     setNotice(["", ""]);
     const res = form.validate();
@@ -341,10 +464,12 @@ export default function EntryForm(p: {
   return (
     <form ref={formRef} noValidate onSubmit={onSubmit}>
       <Stack gap="sm">
-        {notice[1] && (
-          <p ref={statusRef} role={notice[0] === "ok" ? "status" : "alert"}>
+        {notice[0] === "ok" && notice[1] ? (
+          <p ref={statusRef} role="status">
             {notice[1]}
           </p>
+        ) : (
+          alertText && <p role="alert">{alertText}</p>
         )}
         <TextInput label="Amount (EUR)" inputMode="decimal" {...fp("amt")} />
         <NativeSelect
@@ -531,10 +656,40 @@ export default function EntryForm(p: {
           {notesOpen ? "Hide notes" : "Add notes"}
         </Button>
         {notesOpen && <Textarea label="Notes" {...fp("notes")} />}
-        <Button type="submit" disabled={!canSave} loading={save.isPending}>
-          Save transaction
-        </Button>
+        <Group gap="sm">
+          <Button
+            type="submit"
+            disabled={uncertain ? !canRetry : !canSave}
+            loading={save.isPending}
+          >
+            {uncertain ? "Retry" : "Save transaction"}
+          </Button>
+          {(uncertain || conflict) && (
+            <Button
+              type="button"
+              variant="default"
+              disabled={save.isPending}
+              onClick={() => setAbandonOpen(true)}
+            >
+              Abandon
+            </Button>
+          )}
+        </Group>
       </Stack>
+      <ConfirmModal
+        opened={abandonOpen}
+        title={
+          uncertain ? "Abandon uncertain save?" : "Abandon conflicted draft?"
+        }
+        body={ABANDON_WARNING}
+        confirmLabel="Confirm abandon"
+        danger
+        onCancel={() => setAbandonOpen(false)}
+        onConfirm={() => {
+          resetDraft();
+          setNotice(["", ""]);
+        }}
+      />
     </form>
   );
 }

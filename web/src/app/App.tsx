@@ -2,16 +2,24 @@ import { Button, Flex, Menu } from "@mantine/core";
 import { useMediaQuery } from "@mantine/hooks";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { NavLink, useLocation, useNavigate } from "react-router";
+import { NavLink, useBlocker, useLocation, useNavigate } from "react-router";
 import { api } from "../api/client.ts";
 import EntryCategories from "../features/entry/EntryCategories.tsx";
+import {
+  ABANDON_WARNING,
+  ConfirmModal,
+  type DraftState,
+} from "../features/entry/EntryForm.tsx";
 
+const RESET_FIELDSET = { border: 0, margin: 0, padding: 0, minWidth: 0 };
 const normalizePath = (p: string | null) => p?.replace(/\/+$/, "") || "/";
 const loginPath = (returnTo: string | null) =>
   `/auth/login?return_to=${normalizePath(returnTo) === "/entry" ? "/entry" : "/"}`;
 
 const sessionQuery = (path: string, activity: boolean) => ({
   queryKey: ["session", path],
+  retry: false,
+  staleTime: 0,
   queryFn: async () => {
     const headers = activity ? { "X-Moneyrows-Activity": "1" } : {};
     const r = await api.GET("/session", { headers });
@@ -28,13 +36,19 @@ export default function App() {
   const isPhone = useMediaQuery("(max-width: 47.99em)");
   const headingRef = useRef<HTMLHeadingElement>(null);
   const focusedPath = useRef<string | null>(null);
-  const [hasDraft, setHasDraft] = useState(false);
+  const skipUnloadRef = useRef(false);
+  const [draftState, setDraftState] = useState<DraftState>("clean");
+  const [logoutConfirm, setLogoutConfirm] = useState(false);
+  const handleDraftState = useCallback((next: DraftState) => {
+    setDraftState(next);
+    if (next === "clean") setLogoutConfirm(false);
+  }, []);
+  const hasDraft = draftState !== "clean";
   const path = normalizePath(location.pathname);
   const isAuth = path === "/signed-out" || path === "/sign-in-failed";
 
   const session = useQuery({
     ...sessionQuery(path, true),
-    retry: false,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
     enabled: !isAuth,
@@ -45,10 +59,7 @@ export default function App() {
   const sessionState = csrf ? "valid" : expired ? "expired" : "error";
 
   const refreshSession = useCallback(() => {
-    void queryClient.prefetchQuery({
-      ...sessionQuery(path, false),
-      staleTime: 0,
-    });
+    void queryClient.prefetchQuery(sessionQuery(path, false));
   }, [path, queryClient]);
 
   const expireSession = useCallback(() => {
@@ -57,14 +68,36 @@ export default function App() {
 
   const { status, mutate, reset } = useMutation({
     mutationFn: async () => {
-      const { response } = await api.POST("/logout", {
-        headers: { "X-CSRF-Token": csrf ?? undefined },
-      });
-      if (response.status !== 204 && response.status !== 401)
-        throw new Error("Logout failed");
+      const res = await api
+        .POST("/logout", { headers: { "X-CSRF-Token": csrf ?? undefined } })
+        .catch(() => null);
+      if (res && (res.response.status === 204 || res.response.status === 401))
+        return;
+      const next = await queryClient.fetchQuery(sessionQuery(path, false));
+      if (next !== null) throw new Error("Logout failed");
     },
-    onError: refreshSession,
   });
+
+  const loggingOut = status === "pending" || status === "success";
+  const blocker = useBlocker(
+    ({ currentLocation, nextLocation }) =>
+      hasDraft &&
+      status !== "success" &&
+      normalizePath(currentLocation.pathname) !==
+        normalizePath(nextLocation.pathname),
+  );
+
+  useEffect(() => {
+    if (!hasDraft) {
+      if (blocker.state === "blocked") blocker.reset();
+      return;
+    }
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (!skipUnloadRef.current) e.preventDefault();
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [hasDraft, blocker]);
 
   useEffect(() => {
     if (isAuth) {
@@ -76,7 +109,7 @@ export default function App() {
       return;
     }
     if (status === "pending") return;
-    if (status === "success" || (status === "error" && expired)) {
+    if (status === "success") {
       void navigate("/signed-out", { replace: true });
       return;
     }
@@ -88,12 +121,20 @@ export default function App() {
         return;
       }
     }
+    if (csrf) skipUnloadRef.current = false;
     if (csrf && focusedPath.current !== path) {
       focusedPath.current = path;
       headingRef.current?.focus();
     }
+    const onVisible = () => {
+      if (document.visibilityState === "visible") refreshSession();
+    };
     window.addEventListener("focus", refreshSession);
-    return () => window.removeEventListener("focus", refreshSession);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.removeEventListener("focus", refreshSession);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, [
     isAuth,
     status,
@@ -130,6 +171,7 @@ export default function App() {
       </div>
     );
 
+  const uncertain = draftState === "uncertain";
   return (
     <Flex mih="100dvh" direction={isPhone ? "column-reverse" : "row"}>
       <Flex
@@ -144,7 +186,10 @@ export default function App() {
             <Button variant="subtle">More</Button>
           </Menu.Target>
           <Menu.Dropdown>
-            <Menu.Item onClick={() => mutate()} disabled={status === "pending"}>
+            <Menu.Item
+              onClick={() => (hasDraft ? setLogoutConfirm(true) : mutate())}
+              disabled={loggingOut}
+            >
               Log out
             </Menu.Item>
           </Menu.Dropdown>
@@ -156,16 +201,46 @@ export default function App() {
           {path === "/entry" ? "New transaction" : "Dashboard"}
         </h1>
         {path === "/entry" && (csrf || hasDraft) && (
-          <EntryCategories
-            csrf={csrf}
-            sessionState={sessionState}
-            loginHref={loginPath(path)}
-            onDraftChange={setHasDraft}
-            onSessionRefresh={refreshSession}
-            onSessionExpired={expireSession}
-          />
+          <fieldset disabled={loggingOut} style={RESET_FIELDSET}>
+            <EntryCategories
+              csrf={csrf}
+              sessionState={sessionState}
+              loginHref={loginPath(path)}
+              onDraftStateChange={handleDraftState}
+              onSamePageSignIn={() => {
+                skipUnloadRef.current = true;
+                window.location.assign(loginPath(path));
+              }}
+              onSessionRefresh={refreshSession}
+              onSessionExpired={expireSession}
+            />
+          </fieldset>
         )}
       </Flex>
+      <ConfirmModal
+        opened={(blocker.state === "blocked" || logoutConfirm) && hasDraft}
+        title={
+          uncertain ? "Abandon uncertain save?" : "Discard unsaved changes?"
+        }
+        body={
+          uncertain
+            ? ABANDON_WARNING
+            : "Your draft is kept only in memory and will be lost if you leave or reload this page."
+        }
+        cancelLabel={uncertain ? "Cancel" : "Keep editing"}
+        confirmLabel={uncertain ? "Abandon" : "Discard"}
+        danger
+        onCancel={() => {
+          setLogoutConfirm(false);
+          if (blocker.state === "blocked") blocker.reset();
+        }}
+        onConfirm={() => {
+          if (logoutConfirm) {
+            setLogoutConfirm(false);
+            mutate();
+          } else if (blocker.state === "blocked") blocker.proceed();
+        }}
+      />
     </Flex>
   );
 }

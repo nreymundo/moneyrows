@@ -22,6 +22,27 @@ const shot = async (page, project, name) => {
   });
 };
 
+const field = (page, l) => page.getByLabel(l, { exact: true });
+const isPost = (path) => (r) =>
+  r.url().endsWith(path) && r.request().method() === "POST";
+const isTxPost = isPost("/api/v1/transactions");
+const createCategory = async (page, name) => {
+  await field(page, "Category name").fill(name);
+  const [catRes] = await Promise.all([
+    page.waitForResponse(isPost("/api/v1/categories")),
+    page.getByRole("button", { name: "Create category" }).click(),
+  ]);
+  expect(catRes.status()).toBe(201);
+  await expect(page.getByText("Category created.")).toBeVisible();
+};
+const pickCategory = async (page, name) => {
+  await field(page, "Category").click();
+  const sheet = page.getByRole("dialog", { name: "Select category" });
+  await expect(sheet).toBeVisible();
+  await sheet.getByRole("button", { name, exact: true }).click();
+  await expect(sheet).toHaveCount(0);
+};
+
 test("sign-in and logout journey", async ({ page, request }, { project }) => {
   const heading = (name) => page.getByRole("heading", { name });
   const sessionStatus = async () =>
@@ -52,25 +73,7 @@ test("record expense, recents, searchable category sheet, rotation and 44px cont
   const pad200 = (prefix) => `${prefix} ${"w".repeat(200 - prefix.length - 1)}`;
   const alphaCat = pad200(`Alpha ${project.name}`);
   const cp = pad200(`Corner Bakery ${project.name}`);
-  const f = (l) => page.getByLabel(l, { exact: true });
-  const createCategory = async (name) => {
-    const isCatPost = (r) =>
-      r.url().endsWith("/api/v1/categories") && r.request().method() === "POST";
-    await f("Category name").fill(name);
-    const [catRes] = await Promise.all([
-      page.waitForResponse(isCatPost),
-      page.getByRole("button", { name: "Create category" }).click(),
-    ]);
-    expect(catRes.status()).toBe(201);
-    await expect(page.getByText("Category created.")).toBeVisible();
-  };
-  const pickCategory = async (name) => {
-    await f("Category").click();
-    const sheet = page.getByRole("dialog", { name: "Select category" });
-    await expect(sheet).toBeVisible();
-    await sheet.getByRole("button", { name, exact: true }).click();
-    await expect(sheet).toHaveCount(0);
-  };
+  const f = (l) => field(page, l);
   const expectFits = async (locator) => {
     const m = await locator.evaluate((el) => {
       const r = el.getBoundingClientRect();
@@ -96,21 +99,19 @@ test("record expense, recents, searchable category sheet, rotation and 44px cont
   };
 
   await page.goto("/entry");
-  await createCategory(cat);
-  await createCategory(alphaCat);
+  await createCategory(page, cat);
+  await createCategory(page, alphaCat);
 
   await f("Amount (EUR)").fill("12,50");
   await expect(f("Transaction type")).toHaveValue("expense");
   await expect(f("Transaction date")).toHaveValue(/^\d{2}\/\d{2}\/\d{4}$/);
   await f("Merchant").fill(cp);
-  await pickCategory(cat);
+  await pickCategory(page, cat);
   await page.getByRole("button", { name: "Add notes" }).click();
   await f("Notes").fill("Sourdough 🍞");
 
-  const isPost = (r) =>
-    r.url().endsWith("/api/v1/transactions") && r.request().method() === "POST";
   const [res] = await Promise.all([
-    page.waitForResponse(isPost),
+    page.waitForResponse(isTxPost),
     page.getByRole("button", { name: "Save transaction" }).click(),
   ]);
   expect(res.status()).toBe(201);
@@ -181,7 +182,7 @@ test("record expense, recents, searchable category sheet, rotation and 44px cont
   await f("Amount (EUR)").fill("8.25");
   await expect(page.getByText(msg)).toHaveCount(0);
   await recentCpBtn.click();
-  await pickCategory(alphaCat);
+  await pickCategory(page, alphaCat);
   await expectFits(f("Category"));
 
   const orig = page.viewportSize();
@@ -201,7 +202,7 @@ test("record expense, recents, searchable category sheet, rotation and 44px cont
   if (orig) await page.setViewportSize(orig);
 
   const [res2] = await Promise.all([
-    page.waitForResponse(isPost),
+    page.waitForResponse(isTxPost),
     page.getByRole("button", { name: "Save transaction" }).click(),
   ]);
   expect(res2.status()).toBe(201);
@@ -211,4 +212,67 @@ test("record expense, recents, searchable category sheet, rotation and 44px cont
   await expect(
     page.getByText(`Saved €8.25 at ${cp} in ${alphaCat}.`),
   ).toBeInViewport();
+});
+
+test("recover from lost save response after commit without duplicating", async ({
+  page,
+}, { project }) => {
+  const cat = `Recovery ${project.name}`;
+  const cp = `Signal Cafe ${project.name}`;
+  await page.goto("/entry");
+  await createCategory(page, cat);
+  await field(page, "Amount (EUR)").fill("19.75");
+  await field(page, "Merchant").fill(cp);
+  await pickCategory(page, cat);
+
+  const btn = (name) => page.getByRole("button", { name });
+  let committedId = null;
+  let firstKey = null;
+  let postCount = 0;
+  page.on("request", (r) => {
+    if (r.url().endsWith("/api/v1/transactions") && r.method() === "POST")
+      postCount += 1;
+  });
+  await page.route(
+    "**/api/v1/transactions",
+    async (route) => {
+      if (route.request().method() !== "POST") return route.continue();
+      firstKey = route.request().headers()["idempotency-key"] ?? null;
+      const real = await route.fetch();
+      expect(real.status()).toBe(201);
+      committedId = (await real.json()).id;
+      expect(typeof committedId).toBe("string");
+      await route.abort("failed");
+    },
+    { times: 1 },
+  );
+
+  await btn("Save transaction").click();
+  await expect(btn("Retry")).toBeVisible();
+  await expect(field(page, "Amount (EUR)")).toBeDisabled();
+  await shot(page, project, "entry-uncertain");
+
+  await btn("Abandon").click();
+  const dlg = page.getByRole("dialog", { name: "Abandon uncertain save?" });
+  await expect(dlg).toBeVisible();
+  await shot(page, project, "entry-abandon-confirm");
+  await dlg.getByRole("button", { name: "Cancel" }).click();
+  await expect(dlg).toHaveCount(0);
+
+  const [retryRes] = await Promise.all([
+    page.waitForResponse(isTxPost),
+    btn("Retry").click(),
+  ]);
+  expect(retryRes.status()).toBe(200);
+  expect(retryRes.request().headers()["idempotency-key"]).toBe(firstKey);
+  expect((await retryRes.json()).id).toBe(committedId);
+  expect(postCount).toBe(2);
+
+  await expect(
+    page
+      .getByRole("status")
+      .filter({ hasText: `Saved €19.75 at ${cp} in ${cat}.` }),
+  ).toBeInViewport();
+  await expect(field(page, "Amount (EUR)")).toHaveValue("");
+  await shot(page, project, "entry-retry-confirmed");
 });
