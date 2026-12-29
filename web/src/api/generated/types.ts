@@ -44,6 +44,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/categories": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List active categories
+         * @description Returns active categories with only ID, name, and group in deterministic group and normalized-name order without usage ordering, recency, archived records, or management metadata. External v1 compatibility operation; bearer credentials arrive separately.
+         */
+        get: operations["listCategories"];
+        put?: never;
+        /**
+         * Create a category
+         * @description Browser-only. Creates a flat category in income, expense, or investment with an immutable group and group-scoped normalized uniqueness across active and archived categories. Request JSON bodies are limited to 65536 bytes.
+         */
+        post: operations["createCategory"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -52,7 +76,31 @@ export interface components {
             /** @description Session-bound CSRF token for X-CSRF-Token on browser writes. */
             csrf_token: string;
         };
-        /** @description RFC 9457 problem details. Status/code: 400 invalid_request, 401 unauthorized, 403 forbidden, 503 service_unavailable. */
+        /**
+         * @description Immutable category group determining compatible transaction types.
+         * @enum {string}
+         */
+        CategoryGroup: "income" | "expense" | "investment";
+        ActiveCategory: {
+            /** @description Stable canonical lowercase UUIDv4 identifier. */
+            id: string;
+            /** @description Display name after trimming, collapsing whitespace, and NFC normalization. */
+            name: string;
+            group: components["schemas"]["CategoryGroup"];
+        };
+        ActiveCategoryList: {
+            categories: components["schemas"]["ActiveCategory"][];
+        };
+        CreateCategoryRequest: {
+            /** @description Raw category name; limited to 200 Unicode code points after display normalization. */
+            name: string;
+            group: components["schemas"]["CategoryGroup"];
+        };
+        FieldError: {
+            field: string;
+            code: string;
+        };
+        /** @description RFC 9457 problem details. Status/code: 400 invalid_request, 401 unauthorized, 403 forbidden, 409 category_exists or category_archived_conflict, 413 payload_too_large, 415 unsupported_media_type, 422 validation_failed, 503 service_unavailable. */
         Problem: {
             /** Format: uri */
             type: string;
@@ -60,6 +108,7 @@ export interface components {
             status: number;
             /** @description Stable machine-readable error code. */
             code: string;
+            errors?: components["schemas"]["FieldError"][];
         };
     };
     responses: {
@@ -119,6 +168,60 @@ export interface operations {
                 content?: never;
             };
             401: components["responses"]["ProblemResponse"];
+            default: components["responses"]["ProblemResponse"];
+        };
+    };
+    listCategories: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Active categories. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActiveCategoryList"];
+                };
+            };
+            401: components["responses"]["ProblemResponse"];
+            default: components["responses"]["ProblemResponse"];
+        };
+    };
+    createCategory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateCategoryRequest"];
+            };
+        };
+        responses: {
+            /** @description Created category. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActiveCategory"];
+                };
+            };
+            400: components["responses"]["ProblemResponse"];
+            401: components["responses"]["ProblemResponse"];
+            403: components["responses"]["ProblemResponse"];
+            409: components["responses"]["ProblemResponse"];
+            413: components["responses"]["ProblemResponse"];
+            415: components["responses"]["ProblemResponse"];
+            422: components["responses"]["ProblemResponse"];
             default: components["responses"]["ProblemResponse"];
         };
     };
