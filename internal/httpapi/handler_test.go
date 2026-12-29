@@ -58,7 +58,7 @@ func TestHandler(t *testing.T) {
 	for _, path := range []string{"/entry", "/entry/", "/healthy", "/healthz", "/sign-in-failed", "/signed-out"} {
 		check(http.MethodGet, path, http.StatusOK, "app", "text/html")
 	}
-	for _, path := range []string{"/api", "/auth", "/api/", "/api/v1/transactions", "/auth/", "/auth/logout"} {
+	for _, path := range []string{"/api", "/auth", "/api/", "/api/v1/unknown", "/auth/", "/auth/logout"} {
 		check(http.MethodGet, path, http.StatusNotFound, "", "")
 	}
 	check(http.MethodGet, "/api/v1/session", http.StatusUnauthorized, "unauthorized", "application/problem+json")

@@ -7,6 +7,11 @@ output-options:
   user-templates:
     server-middleware.tmpl: |
       {{""}}
+    server-interface.tmpl: |
+      type ServerInterface interface {
+        {{range .}}{{.OperationId}}(w http.ResponseWriter, r *http.Request)
+        {{end}}
+      }
     server-handler.tmpl: |
       func Register(m *http.ServeMux, baseURL string, server ServerInterface) {
         {{range .}}m.HandleFunc({{.Method | httpMethodConstant}}+" "+baseURL+{{.Path | swaggerUriToStdHttpUri | toGoString}}, server.{{.OperationId}})

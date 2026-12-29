@@ -7,6 +7,7 @@ package db
 
 import (
 	"context"
+	"database/sql"
 )
 
 const createCategory = `-- name: CreateCategory :exec
@@ -23,6 +24,121 @@ func (q *Queries) CreateCategory(ctx context.Context, iD string, categoryGroup s
 		createdAt,
 	)
 	return err
+}
+
+const createCounterparty = `-- name: CreateCounterparty :exec
+INSERT INTO counterparties (id, name, normalized_name, created_at)
+VALUES (?, ?, ?, ?)
+`
+
+func (q *Queries) CreateCounterparty(ctx context.Context, iD string, name string, normalizedName string, createdAt int64) error {
+	_, err := q.db.ExecContext(ctx, createCounterparty,
+		iD,
+		name,
+		normalizedName,
+		createdAt,
+	)
+	return err
+}
+
+const createSubmission = `-- name: CreateSubmission :exec
+INSERT INTO submissions (submission_key, fingerprint, fingerprint_version, transaction_id, created_at)
+VALUES (?, ?, ?, ?, ?)
+`
+
+func (q *Queries) CreateSubmission(ctx context.Context, submissionKey string, fingerprint []byte, fingerprintVersion int64, transactionID string, createdAt int64) error {
+	_, err := q.db.ExecContext(ctx, createSubmission,
+		submissionKey,
+		fingerprint,
+		fingerprintVersion,
+		transactionID,
+		createdAt,
+	)
+	return err
+}
+
+const createTransaction = `-- name: CreateTransaction :exec
+INSERT INTO transactions (id, transaction_type, amount_cents, currency, transaction_date, counterparty_id, category_id, notes, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+`
+
+type CreateTransactionParams struct {
+	ID              string
+	TransactionType string
+	AmountCents     int64
+	Currency        string
+	TransactionDate string
+	CounterpartyID  string
+	CategoryID      string
+	Notes           string
+	CreatedAt       int64
+	UpdatedAt       int64
+}
+
+func (q *Queries) CreateTransaction(ctx context.Context, arg CreateTransactionParams) error {
+	_, err := q.db.ExecContext(ctx, createTransaction,
+		arg.ID,
+		arg.TransactionType,
+		arg.AmountCents,
+		arg.Currency,
+		arg.TransactionDate,
+		arg.CounterpartyID,
+		arg.CategoryID,
+		arg.Notes,
+		arg.CreatedAt,
+		arg.UpdatedAt,
+	)
+	return err
+}
+
+const getCategoryForEntry = `-- name: GetCategoryForEntry :one
+SELECT category_group, archived_at
+FROM categories
+WHERE id = ?
+`
+
+type GetCategoryForEntryRow struct {
+	CategoryGroup string
+	ArchivedAt    sql.NullInt64
+}
+
+func (q *Queries) GetCategoryForEntry(ctx context.Context, id string) (GetCategoryForEntryRow, error) {
+	row := q.db.QueryRowContext(ctx, getCategoryForEntry, id)
+	var i GetCategoryForEntryRow
+	err := row.Scan(&i.CategoryGroup, &i.ArchivedAt)
+	return i, err
+}
+
+const getCounterpartyByNormalizedName = `-- name: GetCounterpartyByNormalizedName :one
+SELECT id
+FROM counterparties
+WHERE normalized_name = ?
+`
+
+func (q *Queries) GetCounterpartyByNormalizedName(ctx context.Context, normalizedName string) (string, error) {
+	row := q.db.QueryRowContext(ctx, getCounterpartyByNormalizedName, normalizedName)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
+const getSubmission = `-- name: GetSubmission :one
+SELECT transaction_id, fingerprint, fingerprint_version
+FROM submissions
+WHERE submission_key = ?
+`
+
+type GetSubmissionRow struct {
+	TransactionID      string
+	Fingerprint        []byte
+	FingerprintVersion int64
+}
+
+func (q *Queries) GetSubmission(ctx context.Context, submissionKey string) (GetSubmissionRow, error) {
+	row := q.db.QueryRowContext(ctx, getSubmission, submissionKey)
+	var i GetSubmissionRow
+	err := row.Scan(&i.TransactionID, &i.Fingerprint, &i.FingerprintVersion)
+	return i, err
 }
 
 const listActiveCategories = `-- name: ListActiveCategories :many

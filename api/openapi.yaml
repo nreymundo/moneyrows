@@ -51,6 +51,27 @@ paths:
         "415": {$ref: "#/components/responses/ProblemResponse"}
         "422": {$ref: "#/components/responses/ProblemResponse"}
         default: {$ref: "#/components/responses/ProblemResponse"}
+  /transactions:
+    post:
+      operationId: createTransaction
+      summary: Create an expense transaction
+      description: "Records an expense transaction with a client-generated UUIDv4 Idempotency-Key (uppercase or lowercase hex canonicalized to lowercase). First commit returns 201 and matching replay returns 200 with only the original transaction ID; changed inputs return 409 idempotency_conflict. Requires type expense (other types arrive separately), explicit YYYY-MM-DD transaction_date within 1900-01-01 through 2100-12-31 inclusive, integer amount_cents 1 through 999999999, EUR currency, active expense category_id, counterparty_name, and optional notes up to 4000 Unicode code points. Request JSON bodies are limited to 65536 bytes (larger payloads fail with 413 payload_too_large). External v1 compatibility operation; bearer credentials arrive separately."
+      x-moneyrows-automation: true
+      security: [{cookieAuth: [], csrfHeader: []}]
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, description: "Client-generated random UUIDv4 per creation intent; uppercase and lowercase hex are accepted and canonicalized to lowercase.", schema: {type: string, pattern: "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$"}}
+      requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/CreateTransactionRequest"}}}}
+      responses:
+        "200": {description: Matching replay of an already committed submission., content: {application/json: {schema: {$ref: "#/components/schemas/CreatedTransaction"}}}}
+        "201": {description: Created transaction., content: {application/json: {schema: {$ref: "#/components/schemas/CreatedTransaction"}}}}
+        "400": {$ref: "#/components/responses/ProblemResponse"}
+        "401": {$ref: "#/components/responses/ProblemResponse"}
+        "403": {$ref: "#/components/responses/ProblemResponse"}
+        "409": {$ref: "#/components/responses/ProblemResponse"}
+        "413": {$ref: "#/components/responses/ProblemResponse"}
+        "415": {$ref: "#/components/responses/ProblemResponse"}
+        "422": {$ref: "#/components/responses/ProblemResponse"}
+        default: {$ref: "#/components/responses/ProblemResponse"}
 components:
   responses:
     ProblemResponse:
@@ -83,9 +104,28 @@ components:
       properties:
         name: {type: string, minLength: 1, description: Raw category name; limited to 200 Unicode code points after display normalization.}
         group: {$ref: "#/components/schemas/CategoryGroup"}
+    CreateTransactionRequest:
+      type: object
+      additionalProperties: false
+      required: [type, amount_cents, currency, transaction_date, category_id, counterparty_name]
+      description: "Omit absent optional fields."
+      properties:
+        type: {type: string, enum: [expense], description: "Transaction type (expense only until multi-type entry lands)."}
+        amount_cents: {type: integer, minimum: 1, maximum: 999999999, description: "Positive integer EUR minor units (EUR 0.01 through EUR 9,999,999.99 inclusive)."}
+        currency: {type: string, enum: [EUR], description: Supported ISO 4217 currency code.}
+        transaction_date: {type: string, pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", description: "Fixed local calendar date in YYYY-MM-DD from 1900-01-01 through 2100-12-31 inclusive."}
+        category_id: {type: string, pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", description: Active compatible category UUIDv4.}
+        counterparty_name: {type: string, minLength: 1, description: Raw counterparty name; limited to 200 Unicode code points after display normalization.}
+        notes: {type: string, maxLength: 4000, description: "Optional notes limited to 4000 Unicode code points as entered; omitted and empty match on replay."}
+    CreatedTransaction:
+      type: object
+      additionalProperties: false
+      required: [id]
+      properties:
+        id: {type: string, pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", description: Stable canonical lowercase UUIDv4 identifier of the created or replayed transaction.}
     FieldError:
       type: object
-      description: "Field error codes: name (required, too_long, invalid_name, category_exists), group (required, invalid_group)."
+      description: "Field error codes: name (required, too_long, invalid_name, category_exists), group (required, invalid_group), type (required, invalid_type), amount_cents (required, out_of_range), currency (required, invalid_currency), transaction_date (required, invalid_date, out_of_range), category_id (required, invalid_category), counterparty_name (required, too_long, invalid_name), notes (too_long, invalid_notes)."
       additionalProperties: false
       required: [field, code]
       properties:
@@ -93,7 +133,7 @@ components:
         code: {type: string}
     Problem:
       type: object
-      description: "RFC 9457 problem details. Status/code: 400 invalid_request, 401 unauthorized, 403 forbidden, 409 category_exists, 413 payload_too_large, 415 unsupported_media_type, 422 validation_failed, 503 service_unavailable."
+      description: "RFC 9457 problem details. Status/code: 400 invalid_request, 401 unauthorized, 403 forbidden, 409 category_exists or idempotency_conflict, 413 payload_too_large, 415 unsupported_media_type, 422 validation_failed, 503 service_unavailable."
       additionalProperties: false
       required: [type, title, status, code]
       properties:

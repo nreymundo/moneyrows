@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api } from "../../api/client.ts";
 import type { components } from "../../api/generated/types.ts";
+import EntryForm, { validateName } from "./EntryForm.tsx";
 
 type CategoryGroup = components["schemas"]["CategoryGroup"];
 type Problem = components["schemas"]["Problem"];
@@ -16,8 +17,10 @@ const TYPES = [
   ["investment_withdrawal", "Investment withdrawal", "investment"],
 ] as const;
 type TxType = (typeof TYPES)[number][0];
-
 const TYPE_OPTIONS = TYPES.map(([value, label]) => ({ value, label }));
+const groupFor = (t: string): CategoryGroup =>
+  TYPES.find(([v]) => v === t)?.[2] ?? "expense";
+
 const GROUPS: Record<CategoryGroup, string> = {
   income: "Income",
   expense: "Expense",
@@ -32,17 +35,6 @@ const ERRORS: Record<string, string> = {
   too_long: "Category name must be 200 characters or fewer.",
   invalid_name: "Enter a valid category name.",
   category_exists: "A category with this name already exists in this group.",
-};
-const groupFor = (t: TxType): CategoryGroup =>
-  TYPES.find(([v]) => v === t)?.[2] ?? "expense";
-
-const validateName = (raw: string): string | null => {
-  const s = raw
-    .replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "")
-    .replace(/\p{White_Space}+/gu, " ")
-    .normalize("NFC");
-  if (!s) return ERRORS["required"] ?? null;
-  return [...s].length > 200 ? (ERRORS["too_long"] ?? null) : null;
 };
 
 const nameErr = (p?: Problem) => {
@@ -62,7 +54,7 @@ interface Props {
 export default function EntryCategories(p: Props) {
   const qc = useQueryClient();
   const [txType, setTxType] = useState<TxType>("expense");
-  const [selectedId, setSelectedId] = useState("");
+  const [txDirty, setTxDirty] = useState(false);
   const [status, setStatus] = useState("");
   const [alert, setAlert] = useState("");
   const [uncertain, setUncertain] = useState(false);
@@ -72,11 +64,11 @@ export default function EntryCategories(p: Props) {
     mode: "controlled",
     initialValues: { name: "", group: "expense" },
     validateInputOnBlur: true,
-    validate: { name: validateName },
+    validate: { name: (v) => validateName(v, "Category name") },
   });
 
   const { onDraftChange } = p;
-  const hasDraft = txType !== "expense" || selectedId !== "" || form.isDirty();
+  const hasDraft = txType !== "expense" || txDirty || form.isDirty();
   useEffect(() => {
     onDraftChange(hasDraft);
   }, [hasDraft, onDraftChange]);
@@ -158,17 +150,10 @@ export default function EntryCategories(p: Props) {
   const eligible = valid
     ? (categories.data ?? []).filter((c) => c.group === group)
     : [];
-  const effectiveId = eligible.some((c) => c.id === selectedId)
-    ? selectedId
-    : "";
   const categoriesReady =
     categories.isSuccess && categories.fetchStatus === "idle";
   const canCreate = p.csrf !== null && categoriesReady;
   const needsRefresh = uncertain && !categoriesReady;
-  const catOptions = [
-    { value: "", label: "Select a category" },
-    ...eligible.map((c) => ({ value: c.id, label: c.name })),
-  ];
   const emptyDesc =
     valid && categories.isSuccess && eligible.length === 0
       ? `No active ${GROUPS[group]} categories yet.`
@@ -224,26 +209,22 @@ export default function EntryCategories(p: Props) {
           <Button onClick={() => void categories.refetch()}>Retry</Button>
         </div>
       )}
-      <Stack gap="sm">
-        <NativeSelect
-          label="Transaction type"
-          value={txType}
-          data={TYPE_OPTIONS}
-          onChange={(e) => {
-            const next = e.currentTarget.value as TxType;
-            if (groupFor(next) !== group) setSelectedId("");
-            setTxType(next);
-          }}
-        />
-        <NativeSelect
-          label="Category"
-          value={effectiveId}
-          disabled={!valid}
-          description={emptyDesc}
-          data={catOptions}
-          onChange={(e) => setSelectedId(e.currentTarget.value)}
-        />
-      </Stack>
+      <EntryForm
+        csrf={p.csrf}
+        valid={valid}
+        categoriesReady={categoriesReady}
+        categories={eligible}
+        txType={txType}
+        typeOptions={TYPE_OPTIONS}
+        emptyDesc={emptyDesc}
+        onTypeChange={(next, clearCat) => {
+          if (groupFor(next) !== group) clearCat();
+          setTxType(next as TxType);
+        }}
+        onDirtyChange={setTxDirty}
+        onSessionRefresh={p.onSessionRefresh}
+        onSessionExpired={p.onSessionExpired}
+      />
       <section aria-labelledby="create-category-heading">
         <h2 id="create-category-heading">Create category</h2>
         <form noValidate onSubmit={onSubmit}>

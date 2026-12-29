@@ -6,17 +6,17 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"io"
 	"io/fs"
 	"mime"
 	"net/http"
 	"path"
-	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
-	"unicode/utf8"
 
 	"github.com/nreymundo/moneyrows/internal/auth"
 	"github.com/nreymundo/moneyrows/internal/diagnostics"
@@ -138,7 +138,7 @@ func writeProblem(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, auth.ErrUnauthorized):
 		status, code = http.StatusUnauthorized, "unauthorized"
-	case errors.Is(err, auth.ErrMalformedHeader), errors.Is(err, errInvalidRequest):
+	case errors.Is(err, auth.ErrMalformedHeader), errors.Is(err, errInvalidRequest), errors.Is(err, transactions.ErrInvalidIdempotencyKey):
 		status, code = http.StatusBadRequest, "invalid_request"
 	case errors.Is(err, auth.ErrForbidden):
 		status, code = http.StatusForbidden, "forbidden"
@@ -155,6 +155,8 @@ func writeProblem(w http.ResponseWriter, err error) {
 	case errors.Is(err, transactions.ErrCategoryExists):
 		status, code = http.StatusConflict, "category_exists"
 		fieldErrors = []generated.FieldError{{Field: "name", Code: "category_exists"}}
+	case errors.Is(err, transactions.ErrIdempotencyConflict):
+		status, code = http.StatusConflict, "idempotency_conflict"
 	}
 	problem := generated.Problem{Type: "about:blank", Title: http.StatusText(status), Status: status, Code: code}
 	if len(fieldErrors) > 0 {
@@ -171,7 +173,12 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 	_ = json.NewEncoder(w).Encode(value)
 }
 
-func decodeStrictStringFields(w http.ResponseWriter, r *http.Request, allowed ...string) (map[string]string, error) {
+var (
+	categoryFields    = map[string]bool{"name": false, "group": false}
+	transactionFields = map[string]bool{"type": false, "amount_cents": true, "currency": false, "transaction_date": false, "category_id": false, "counterparty_name": false, "notes": false}
+)
+
+func decodeStrictJSON(w http.ResponseWriter, r *http.Request, intField map[string]bool) (map[string]any, error) {
 	ct := r.Header.Values("Content-Type")
 	if len(ct) != 1 {
 		return nil, errUnsupportedMediaType
@@ -185,34 +192,47 @@ func decodeStrictStringFields(w http.ResponseWriter, r *http.Request, allowed ..
 	if errors.As(err, &maxErr) {
 		return nil, errPayloadTooLarge
 	}
-	if err != nil || !utf8.Valid(data) {
+	if err != nil {
 		return nil, errInvalidRequest
 	}
-	dec := json.NewDecoder(bytes.NewReader(data))
-	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+	dec := jsontext.NewDecoder(bytes.NewReader(data))
+	if tok, err := dec.ReadToken(); err != nil || tok.Kind() != '{' {
 		return nil, errInvalidRequest
 	}
-	values := make(map[string]string, len(allowed))
-	for dec.More() {
-		kTok, kErr := dec.Token()
-		key, kOk := kTok.(string)
-		if kErr != nil || !kOk || !slices.Contains(allowed, key) {
+	values := make(map[string]any, len(intField))
+	for dec.PeekKind() != '}' {
+		kTok, kErr := dec.ReadToken()
+		if kErr != nil {
 			return nil, errInvalidRequest
 		}
-		if _, exists := values[key]; exists {
+		key := kTok.String()
+		isInt, known := intField[key]
+		if !known {
 			return nil, errInvalidRequest
 		}
-		vTok, vErr := dec.Token()
-		val, vOk := vTok.(string)
-		if vErr != nil || !vOk {
+		vTok, vErr := dec.ReadToken()
+		if vErr != nil {
 			return nil, errInvalidRequest
 		}
-		values[key] = val
+		if isInt {
+			if vTok.Kind() != '0' {
+				return nil, errInvalidRequest
+			}
+			v, pErr := vTok.Int()
+			if pErr != nil && !errors.Is(pErr, strconv.ErrRange) {
+				return nil, errInvalidRequest
+			}
+			values[key] = v
+		} else if vTok.Kind() == '"' {
+			values[key] = vTok.String()
+		} else {
+			return nil, errInvalidRequest
+		}
 	}
-	if tok, err := dec.Token(); err != nil || tok != json.Delim('}') {
+	if _, err := dec.ReadToken(); err != nil {
 		return nil, errInvalidRequest
 	}
-	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+	if _, err := dec.ReadToken(); !errors.Is(err, io.EOF) {
 		return nil, errInvalidRequest
 	}
 	return values, nil
@@ -240,17 +260,58 @@ func (h *Handler) CreateCategory(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, err)
 		return
 	}
-	fields, err := decodeStrictStringFields(w, r, "name", "group")
+	fields, err := decodeStrictJSON(w, r, categoryFields)
 	if err != nil {
 		writeProblem(w, err)
 		return
 	}
-	cat, err := h.transactions.CreateCategory(r.Context(), fields["name"], transactions.CategoryGroup(fields["group"]))
+	name, _ := fields["name"].(string)
+	group, _ := fields["group"].(string)
+	cat, err := h.transactions.CreateCategory(r.Context(), name, transactions.CategoryGroup(group))
 	if err != nil {
 		writeProblem(w, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, generated.ActiveCategory{Id: cat.ID, Name: cat.Name, Group: generated.CategoryGroup(cat.Group)})
+}
+
+func (h *Handler) CreateTransaction(w http.ResponseWriter, r *http.Request) {
+	if err := h.auth.AuthorizeBrowserWrite(r); err != nil {
+		writeProblem(w, err)
+		return
+	}
+	keys := r.Header.Values("Idempotency-Key")
+	if len(keys) != 1 {
+		writeProblem(w, errInvalidRequest)
+		return
+	}
+	fields, err := decodeStrictJSON(w, r, transactionFields)
+	if err != nil {
+		writeProblem(w, err)
+		return
+	}
+	str := func(k string) string { s, _ := fields[k].(string); return s }
+	in := transactions.CreateTransactionInput{
+		IdempotencyKey: keys[0], Type: transactions.TransactionType(str("type")), Currency: str("currency"),
+		TransactionDate: str("transaction_date"), CategoryID: str("category_id"),
+		CounterpartyName: str("counterparty_name"),
+	}
+	if s, ok := fields["notes"].(string); ok {
+		in.Notes = &s
+	}
+	if v, ok := fields["amount_cents"].(int64); ok {
+		in.AmountCents = &v
+	}
+	res, err := h.transactions.CreateTransaction(r.Context(), in)
+	if err != nil {
+		writeProblem(w, err)
+		return
+	}
+	code := http.StatusCreated
+	if res.Replayed {
+		code = http.StatusOK
+	}
+	writeJSON(w, code, generated.CreatedTransaction{Id: res.ID})
 }
 
 func (h *Handler) GetSession(w http.ResponseWriter, r *http.Request) {

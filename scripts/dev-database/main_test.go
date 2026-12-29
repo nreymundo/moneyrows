@@ -28,9 +28,7 @@ func TestRun(t *testing.T) {
 	write(".moneyrows-worktree", "abc123def456\n")
 	write(".moneyrows-path", "/host/checkout\n")
 	must(devDB("init"))
-	db, err := database.Open(ctx, path)
-	must(err)
-	must(db.Close())
+	must(devDB("init"))
 	write(".moneyrows-worktree", "foreign\n")
 	write(".moneyrows-path", "/foreign\n")
 	write("moneyrows.db", "precious")
@@ -48,8 +46,15 @@ func TestRun(t *testing.T) {
 			t.Fatalf("reset removed %s", name)
 		}
 	}
-	db, err = database.Open(ctx, path)
+	db, err := database.Open(ctx, path)
 	must(err)
+	for _, table := range []string{"categories", "counterparties", "transactions", "submissions"} {
+		var n int
+		must(db.Reader().QueryRowContext(ctx, "SELECT count(*) FROM "+table).Scan(&n))
+		if n != 1 {
+			t.Fatalf("expected 1 seeded row in %s, got %d", table, n)
+		}
+	}
 	if err := devDB("reset"); !errors.Is(err, database.ErrLockContended) {
 		t.Fatalf("held lock must refuse reset, got %v", err)
 	}

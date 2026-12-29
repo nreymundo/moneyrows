@@ -1,10 +1,22 @@
 import { MantineProvider } from "@mantine/core";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router";
 import App from "./App.tsx";
+import {
+  localToday,
+  parseAmount,
+  parseDate,
+  validateNotes,
+} from "../features/entry/EntryForm.tsx";
 
 afterEach(() => {
   cleanup();
@@ -297,4 +309,120 @@ it.each([
   renderApp(`/sign-in-failed?return_to=${encodeURIComponent(returnTo)}`);
   const link = screen.getByRole("link", { name: "Retry" });
   expect(link.getAttribute("href")).toBe(expected);
+});
+
+it("entry: exact parsing, bounds, validation focus, locking, delayed confirmation and keys", async () => {
+  const okAmt = ["0.01", "0,01", "12,5", "9999999.99"].map(parseAmount);
+  const badAmt = "0|-1|1,234.56|10000000|12.|1e2|".split("|");
+  const okDt = "01/01/1900 29/02/2000 31/12/2100".split(" ").map(parseDate);
+  const badDt = "31/12/1899 01/01/2101 29/02/2026 2026-01-15 ".split(" ");
+  expect(okAmt).toEqual([1, 1, 1250, 999_999_999]);
+  expect(badAmt.every((b) => typeof parseAmount(b) === "string")).toBe(true);
+  expect(okDt).toEqual(["1900-01-01", "2000-02-29", "2100-12-31"]);
+  expect(badDt.every((b) => parseDate(b) === null)).toBe(true);
+  expect(validateNotes("🍕".repeat(4000))).toBeNull();
+
+  const user = userEvent.setup();
+  const cid = "11111111-1111-4111-8111-111111111111";
+  const posts: Array<{ key: string | null; body: unknown }> = [];
+  let resume: (() => void) | undefined;
+  const j = (b: unknown, s = 200) => Response.json(b, { status: s });
+  const set = (el: Element, value: string) =>
+    fireEvent.change(el, { target: { value } });
+  const lbl = <T extends HTMLElement>(l: string) => screen.getByLabelText<T>(l);
+  const btn = (name: string) => screen.getByRole("button", { name });
+  const cats = [{ id: cid, name: "Groceries", group: "expense" }];
+  const err422 = {
+    code: "validation_failed",
+    errors: [{ field: "category_id", code: "invalid_category" }],
+  };
+  vi.stubGlobal("fetch", async (req: Request) => {
+    const p = new URL(req.url).pathname;
+    if (p === "/api/v1/session") return j({ csrf_token: "csrf-1" });
+    if (p === "/api/v1/categories") return j({ categories: cats });
+    const n = posts.push({
+      key: req.headers.get("idempotency-key"),
+      body: await req.json(),
+    });
+    if (n <= 2) await new Promise<void>((r) => (resume = r));
+    if (n === 1) return j(err422, 422);
+    return n <= 3
+      ? j({ id: `${n}2222222-2222-4222-8222-222222222222` }, 201)
+      : j({ code: "service_unavailable" }, 503);
+  });
+
+  renderApp("/entry");
+  const amt = await screen.findByLabelText<HTMLInputElement>("Amount (EUR)");
+  const typeEl = lbl<HTMLSelectElement>("Transaction type");
+  const cp = lbl<HTMLInputElement>("Merchant");
+  const cat = lbl<HTMLSelectElement>("Category");
+  const save = btn("Save expense") as HTMLButtonElement;
+  expect(lbl<HTMLInputElement>("Transaction date").value).toBe(localToday());
+  expect(amt.inputMode).toBe("decimal");
+  await waitFor(() => expect(cat.options).toHaveLength(2));
+  await user.selectOptions(typeEl, "income");
+  expect(save.disabled).toBe(true);
+  await user.selectOptions(typeEl, "expense");
+
+  await user.type(amt, "12.345");
+  await user.tab();
+  await screen.findByText(/two decimal places/i);
+  await user.click(save);
+  expect([document.activeElement, posts.length]).toEqual([amt, 0]);
+
+  set(amt, "1234,56");
+  set(cp, "  Cafe\u0301   Shop  ");
+  await user.selectOptions(cat, cid);
+  await user.click(btn("Add notes"));
+  set(lbl("Notes"), "🍕".repeat(4001));
+  await user.click(btn("Hide notes"));
+  await user.click(save);
+  const notes = await screen.findByLabelText<HTMLTextAreaElement>("Notes");
+  await waitFor(() => expect(document.activeElement).toBe(notes));
+
+  set(notes, "");
+  await user.click(save);
+  await waitFor(() => expect(resume).toBeDefined());
+  expect([amt.disabled, typeEl.disabled, save.disabled]).toEqual([
+    true,
+    true,
+    true,
+  ]);
+  resume!();
+  resume = undefined;
+  await screen.findByText(/category is unavailable/i);
+  await waitFor(() => expect(document.activeElement).toBe(cat));
+  expect(amt.disabled).toBe(false);
+  expect([amt.value, cp.value]).toEqual(["1234,56", "  Cafe\u0301   Shop  "]);
+
+  await user.click(save);
+  await waitFor(() => expect(resume).toBeDefined());
+  expect(screen.queryByText(/€1,234\.56/)).toBeNull();
+  resume!();
+  const status = await screen.findByRole("status");
+  expect(status.textContent).toBe("Saved €1,234.56 at Café Shop in Groceries.");
+  expect(posts[1].body).toEqual({
+    type: "expense",
+    amount_cents: 123456,
+    currency: "EUR",
+    transaction_date: parseDate(localToday()),
+    category_id: cid,
+    counterparty_name: "  Cafe\u0301   Shop  ",
+  });
+  expect(posts[1].key).toMatch(
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+  );
+
+  set(amt, "1234.56");
+  set(cp, "Café Shop");
+  await user.selectOptions(cat, cid);
+  await user.click(save);
+  await waitFor(() => expect(posts).toHaveLength(3));
+  set(amt, "5");
+  set(cp, "Corner Market");
+  await user.selectOptions(cat, cid);
+  await user.click(save);
+  await screen.findByRole("alert");
+  expect(posts[2].key).not.toBe(posts[1].key);
+  expect([save.disabled, amt.disabled]).toEqual([true, true]);
 });

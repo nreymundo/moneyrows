@@ -227,6 +227,33 @@ func TestIntegration(t *testing.T) {
 	for _, item := range listBody.Categories {
 		require(len(item) == 3 && item["id"] != nil && item["name"] != nil && item["group"] != nil, "unexpected keys in category item: %v", item)
 	}
+
+	expCatID := createdCat["id"].(string)
+	txKey := "11111111-1111-4111-8111-111111111111"
+	txHeaders := http.Header{"Origin": {canonical}, "X-Csrf-Token": {csrfB}, "Content-Type": {"application/json"}, "Idempotency-Key": {txKey}}
+	txBody := `{"type":"expense","amount_cents":1250,"currency":"EUR","transaction_date":"2026-01-15","category_id":"` + expCatID + `","counterparty_name":"Corner Market","notes":"` + strings.Repeat(`\uD83C\uDF55`, 4000) + `"}`
+	requestBody(http.MethodPost, "/api/v1/transactions", sessionB, http.Header{"Origin": {"https://evil.example"}, "X-Csrf-Token": {csrfB}, "Content-Type": {"application/json"}, "Idempotency-Key": {txKey}}, txBody, http.StatusForbidden)
+	requestBody(http.MethodPost, "/api/v1/transactions", sessionB, jsonHeaders, txBody, http.StatusBadRequest)
+	requestBody(http.MethodPost, "/api/v1/transactions", sessionB, http.Header{"Origin": {canonical}, "X-Csrf-Token": {csrfB}, "Content-Type": {"application/json"}, "Idempotency-Key": {"11111111-1111-1111-8111-111111111111"}}, txBody, http.StatusBadRequest)
+	for _, bad := range []string{`{"type":"expense","type":"expense"}`, `{"type":"expense","extra":1}`, `{"type":"expense","amount_cents":"1250"}`, `{"type":"expense","amount_cents":12.5}`, `{"type":"expense","amount_cents":1e2}`, `{"type":"expense","amount_cents":null}`, `{"type":"expense","counterparty_name":"\uD800"}`, `{"type":"expense"}{}`} {
+		requestBody(http.MethodPost, "/api/v1/transactions", sessionB, txHeaders, bad, http.StatusBadRequest)
+	}
+	requestBody(http.MethodPost, "/api/v1/transactions", sessionB, txHeaders, `{"notes":"`+strings.Repeat("a", 70000)+`"}`, http.StatusRequestEntityTooLarge)
+	txSentinel := "sentinel-tx-secret-value"
+	txValRec := requestBody(http.MethodPost, "/api/v1/transactions", sessionB, txHeaders, `{"type":"expense","amount_cents":999999999999999999999,"currency":"USD","transaction_date":"2026-02-29","category_id":"`+archivedCat["id"]+`","counterparty_name":"`+txSentinel+`"}`, http.StatusUnprocessableEntity)
+	require(!strings.Contains(txValRec.Body.String(), txSentinel) && strings.Contains(txValRec.Body.String(), `"code":"validation_failed"`) && strings.Contains(txValRec.Body.String(), `"errors":[`), "tx validation problem = %s", txValRec.Body.String())
+
+	txCreateRec := requestBody(http.MethodPost, "/api/v1/transactions", sessionB, txHeaders, txBody, http.StatusCreated)
+	var createdTx map[string]any
+	must(json.NewDecoder(txCreateRec.Body).Decode(&createdTx))
+	require(len(createdTx) == 1 && createdTx["id"] != "", "created tx = %v", createdTx)
+	txReplayRec := requestBody(http.MethodPost, "/api/v1/transactions", sessionB, txHeaders, txBody, http.StatusOK)
+	var replayedTx map[string]any
+	must(json.NewDecoder(txReplayRec.Body).Decode(&replayedTx))
+	require(len(replayedTx) == 1 && replayedTx["id"] == createdTx["id"], "replayed tx = %v", replayedTx)
+	txConflictRec := requestBody(http.MethodPost, "/api/v1/transactions", sessionB, txHeaders, strings.Replace(txBody, "1250", "1300", 1), http.StatusConflict)
+	require(strings.Contains(txConflictRec.Body.String(), `"code":"idempotency_conflict"`), "tx conflict = %s", txConflictRec.Body.String())
+
 	providerDown.Store(false)
 	now = base.Add(15*time.Minute + 7*24*time.Hour)
 	request(http.MethodGet, "/api/v1/session", sessionB, nil, http.StatusUnauthorized)
@@ -247,7 +274,7 @@ func TestIntegration(t *testing.T) {
 	require(strings.Contains(body, `operation="get_session"`), "sqlite operation metrics missing")
 	require(strings.Contains(body, `reason="unauthorized"`), "auth rejection metrics missing")
 	require(strings.Contains(body, "moneyrows_auth_sign_in_failures_total") && !strings.Contains(body, "moneyrows_auth_sign_in_failures_total 0"), "sign-in failure counter not incremented")
-	for _, secret := range []string{sessionB.Value, sessionC.Value, csrfA, syntheticSubject, "Café", archivedCat["id"]} {
+	for _, secret := range []string{sessionB.Value, sessionC.Value, csrfA, syntheticSubject, "Café", archivedCat["id"], txKey, txSentinel, "Corner Market", createdTx["id"].(string)} {
 		require(!strings.Contains(body, secret), "sensitive value leaked into metrics")
 	}
 }
