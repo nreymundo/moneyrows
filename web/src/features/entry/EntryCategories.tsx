@@ -185,12 +185,11 @@ export default function EntryCategories(p: Props) {
   const onSubmit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!canCreate) return;
+    clearMsg();
     if (form.validate().hasErrors) {
-      clearMsg();
       nameRef.current?.focus();
       return;
     }
-    setAlert("");
     create.mutate(form.getValues());
   };
 
