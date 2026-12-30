@@ -248,6 +248,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/reports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Return period financial totals, complete-month averages and monthly series
+         * @description Browser-only. Returns period totals (including gross expenses, refunds and both ratios), complete-month averages for all seven monetary measures and monthly actuals intersected with active history through max(today, latest active date) from one consistent active-data read snapshot. Returns 422 monetary_overflow when any monetary aggregate exceeds ±9007199254740991 cents.
+         */
+        get: operations["getReport"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/entry-suggestions": {
         parameters: {
             query?: never;
@@ -566,7 +586,68 @@ export interface components {
             year_to_date: components["schemas"]["DashboardPeriodSummary"];
             monthly: components["schemas"]["DashboardMonthlySeries"];
         };
-        /** @description Field error codes: name (required, too_long, invalid_name, category_exists, category_archived, counterparty_exists), group (required, invalid_group), type (required, invalid_type), amount_cents (required, out_of_range), currency (required, invalid_currency), transaction_date (required, invalid_date, out_of_range), category_id (required, invalid_category), counterparty_id (required, invalid_counterparty), counterparty_name (required, too_long, invalid_name), notes (too_long, invalid_notes), date_from (invalid_date, out_of_range), date_to (invalid_date, out_of_range, invalid_range), sort_by (invalid_sort_by), sort_dir (invalid_sort_dir), page (out_of_range), page_size (out_of_range), today (required, invalid_date, out_of_range). */
+        /**
+         * @description Supported P0 reporting period preset.
+         * @enum {string}
+         */
+        ReportPeriod: "this_month" | "last_month" | "last_3_months" | "last_6_months" | "last_12_months" | "year_to_date" | "last_year" | "all_time" | "custom";
+        /**
+         * @description Whether active history overlaps the selected period, no active transactions exist, or no active history falls inside the selection.
+         * @enum {string}
+         */
+        ReportState: "active" | "empty" | "no_overlap";
+        ReportTotals: {
+            /** Format: int64 */
+            income_cents: number;
+            /** Format: int64 */
+            gross_expenses_cents: number;
+            /** Format: int64 */
+            refunds_cents: number;
+            /** Format: int64 */
+            net_expenses_cents: number;
+            /** Format: int64 */
+            savings_cents: number;
+            /** Format: int64 */
+            net_investments_cents: number;
+            /** Format: int64 */
+            net_cash_flow_cents: number;
+            /** Format: int64 */
+            savings_rate_bps: number | null;
+            savings_rate_unavailable_reason?: components["schemas"]["RateUnavailableReason"];
+            /** Format: int64 */
+            net_expenses_rate_bps: number | null;
+            net_expenses_rate_unavailable_reason?: components["schemas"]["RateUnavailableReason"];
+        };
+        ReportAverages: {
+            complete_month_count: number;
+            /** Format: int64 */
+            income_cents: number | null;
+            /** Format: int64 */
+            gross_expenses_cents: number | null;
+            /** Format: int64 */
+            refunds_cents: number | null;
+            /** Format: int64 */
+            net_expenses_cents: number | null;
+            /** Format: int64 */
+            savings_cents: number | null;
+            /** Format: int64 */
+            net_investments_cents: number | null;
+            /** Format: int64 */
+            net_cash_flow_cents: number | null;
+        };
+        PeriodReport: {
+            today: string;
+            /** @enum {string} */
+            currency: "EUR";
+            period: components["schemas"]["ReportPeriod"];
+            state: components["schemas"]["ReportState"];
+            start_date: string | null;
+            end_date: string | null;
+            totals: components["schemas"]["ReportTotals"];
+            averages: components["schemas"]["ReportAverages"];
+            months: components["schemas"]["DashboardMonth"][];
+        };
+        /** @description Field error codes: name (required, too_long, invalid_name, category_exists, category_archived, counterparty_exists), group (required, invalid_group), type (required, invalid_type), amount_cents (required, out_of_range), currency (required, invalid_currency), transaction_date (required, invalid_date, out_of_range), category_id (required, invalid_category), counterparty_id (required, invalid_counterparty), counterparty_name (required, too_long, invalid_name), notes (too_long, invalid_notes), date_from (invalid_date, out_of_range), date_to (invalid_date, out_of_range, invalid_range), sort_by (invalid_sort_by), sort_dir (invalid_sort_dir), page (out_of_range), page_size (out_of_range), today (required, invalid_date, out_of_range), period (required, invalid_period), start_date (required, invalid_date, out_of_range), end_date (required, invalid_date, out_of_range, invalid_range). */
         FieldError: {
             field: string;
             code: string;
@@ -1091,6 +1172,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DashboardSummary"];
+                };
+            };
+            400: components["responses"]["ProblemResponse"];
+            401: components["responses"]["ProblemResponse"];
+            422: components["responses"]["ProblemResponse"];
+            default: components["responses"]["ProblemResponse"];
+        };
+    };
+    getReport: {
+        parameters: {
+            query: {
+                /** @description Device-local calendar date in YYYY-MM-DD (1900-01-01 through 2100-12-31). */
+                today: string;
+                period: components["schemas"]["ReportPeriod"];
+                /** @description Inclusive custom start date in YYYY-MM-DD (1900-01-01 through 2100-12-31). Required when period is custom; rejected for non-custom periods. */
+                start_date?: string;
+                /** @description Inclusive custom end date in YYYY-MM-DD (1900-01-01 through 2100-12-31, on or after start_date). Required when period is custom; rejected for non-custom periods. */
+                end_date?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Period financial report. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PeriodReport"];
                 };
             };
             400: components["responses"]["ProblemResponse"];

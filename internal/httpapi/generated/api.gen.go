@@ -48,19 +48,19 @@ func (e CreateTransactionRequestCurrency) Valid() bool {
 
 // Defines values for DashboardHistoryState.
 const (
-	Active     DashboardHistoryState = "active"
-	Empty      DashboardHistoryState = "empty"
-	FutureOnly DashboardHistoryState = "future_only"
+	DashboardHistoryStateActive     DashboardHistoryState = "active"
+	DashboardHistoryStateEmpty      DashboardHistoryState = "empty"
+	DashboardHistoryStateFutureOnly DashboardHistoryState = "future_only"
 )
 
 // Valid indicates whether the value is a known member of the DashboardHistoryState enum.
 func (e DashboardHistoryState) Valid() bool {
 	switch e {
-	case Active:
+	case DashboardHistoryStateActive:
 		return true
-	case Empty:
+	case DashboardHistoryStateEmpty:
 		return true
-	case FutureOnly:
+	case DashboardHistoryStateFutureOnly:
 		return true
 	default:
 		return false
@@ -76,6 +76,21 @@ const (
 func (e DashboardSummaryCurrency) Valid() bool {
 	switch e {
 	case DashboardSummaryCurrencyEUR:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for PeriodReportCurrency.
+const (
+	PeriodReportCurrencyEUR PeriodReportCurrency = "EUR"
+)
+
+// Valid indicates whether the value is a known member of the PeriodReportCurrency enum.
+func (e PeriodReportCurrency) Valid() bool {
+	switch e {
+	case PeriodReportCurrencyEUR:
 		return true
 	default:
 		return false
@@ -112,6 +127,66 @@ func (e ReferenceKind) Valid() bool {
 	case Categories:
 		return true
 	case Counterparties:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ReportPeriod.
+const (
+	AllTime      ReportPeriod = "all_time"
+	Custom       ReportPeriod = "custom"
+	Last12Months ReportPeriod = "last_12_months"
+	Last3Months  ReportPeriod = "last_3_months"
+	Last6Months  ReportPeriod = "last_6_months"
+	LastMonth    ReportPeriod = "last_month"
+	LastYear     ReportPeriod = "last_year"
+	ThisMonth    ReportPeriod = "this_month"
+	YearToDate   ReportPeriod = "year_to_date"
+)
+
+// Valid indicates whether the value is a known member of the ReportPeriod enum.
+func (e ReportPeriod) Valid() bool {
+	switch e {
+	case AllTime:
+		return true
+	case Custom:
+		return true
+	case Last12Months:
+		return true
+	case Last3Months:
+		return true
+	case Last6Months:
+		return true
+	case LastMonth:
+		return true
+	case LastYear:
+		return true
+	case ThisMonth:
+		return true
+	case YearToDate:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ReportState.
+const (
+	ReportStateActive    ReportState = "active"
+	ReportStateEmpty     ReportState = "empty"
+	ReportStateNoOverlap ReportState = "no_overlap"
+)
+
+// Valid indicates whether the value is a known member of the ReportState enum.
+func (e ReportState) Valid() bool {
+	switch e {
+	case ReportStateActive:
+		return true
+	case ReportStateEmpty:
+		return true
+	case ReportStateNoOverlap:
 		return true
 	default:
 		return false
@@ -390,7 +465,7 @@ type EntrySuggestions struct {
 	RecentCounterpartyIds []UUIDv4                 `json:"recent_counterparty_ids"`
 }
 
-// FieldError Field error codes: name (required, too_long, invalid_name, category_exists, category_archived, counterparty_exists), group (required, invalid_group), type (required, invalid_type), amount_cents (required, out_of_range), currency (required, invalid_currency), transaction_date (required, invalid_date, out_of_range), category_id (required, invalid_category), counterparty_id (required, invalid_counterparty), counterparty_name (required, too_long, invalid_name), notes (too_long, invalid_notes), date_from (invalid_date, out_of_range), date_to (invalid_date, out_of_range, invalid_range), sort_by (invalid_sort_by), sort_dir (invalid_sort_dir), page (out_of_range), page_size (out_of_range), today (required, invalid_date, out_of_range).
+// FieldError Field error codes: name (required, too_long, invalid_name, category_exists, category_archived, counterparty_exists), group (required, invalid_group), type (required, invalid_type), amount_cents (required, out_of_range), currency (required, invalid_currency), transaction_date (required, invalid_date, out_of_range), category_id (required, invalid_category), counterparty_id (required, invalid_counterparty), counterparty_name (required, too_long, invalid_name), notes (too_long, invalid_notes), date_from (invalid_date, out_of_range), date_to (invalid_date, out_of_range, invalid_range), sort_by (invalid_sort_by), sort_dir (invalid_sort_dir), page (out_of_range), page_size (out_of_range), today (required, invalid_date, out_of_range), period (required, invalid_period), start_date (required, invalid_date, out_of_range), end_date (required, invalid_date, out_of_range, invalid_range).
 type FieldError struct {
 	Code  string `json:"code"`
 	Field string `json:"field"`
@@ -409,6 +484,26 @@ type ManagedReference struct {
 	InUse bool   `json:"in_use"`
 	Name  string `json:"name"`
 }
+
+// PeriodReport defines model for PeriodReport.
+type PeriodReport struct {
+	Averages ReportAverages       `json:"averages"`
+	Currency PeriodReportCurrency `json:"currency"`
+	EndDate  *string              `json:"end_date"`
+	Months   []DashboardMonth     `json:"months"`
+
+	// Period Supported P0 reporting period preset.
+	Period    ReportPeriod `json:"period"`
+	StartDate *string      `json:"start_date"`
+
+	// State Whether active history overlaps the selected period, no active transactions exist, or no active history falls inside the selection.
+	State  ReportState  `json:"state"`
+	Today  string       `json:"today"`
+	Totals ReportTotals `json:"totals"`
+}
+
+// PeriodReportCurrency defines model for PeriodReport.Currency.
+type PeriodReportCurrency string
 
 // Problem RFC 9457 problem details. Status/code: 400 invalid_request, 401 unauthorized, 403 forbidden, 404 not_found, 409 category_exists, category_archived, category_in_use, counterparty_exists, counterparty_in_use, idempotency_conflict, transaction_trashed or transaction_not_trashed, 412 precondition_failed, 413 payload_too_large, 415 unsupported_media_type, 422 validation_failed or monetary_overflow, 428 precondition_required, 503 service_unavailable.
 type Problem struct {
@@ -441,6 +536,43 @@ type ReferenceDirectories struct {
 
 // ReferenceKind defines model for ReferenceKind.
 type ReferenceKind string
+
+// ReportAverages defines model for ReportAverages.
+type ReportAverages struct {
+	CompleteMonthCount  int    `json:"complete_month_count"`
+	GrossExpensesCents  *int64 `json:"gross_expenses_cents"`
+	IncomeCents         *int64 `json:"income_cents"`
+	NetCashFlowCents    *int64 `json:"net_cash_flow_cents"`
+	NetExpensesCents    *int64 `json:"net_expenses_cents"`
+	NetInvestmentsCents *int64 `json:"net_investments_cents"`
+	RefundsCents        *int64 `json:"refunds_cents"`
+	SavingsCents        *int64 `json:"savings_cents"`
+}
+
+// ReportPeriod Supported P0 reporting period preset.
+type ReportPeriod string
+
+// ReportState Whether active history overlaps the selected period, no active transactions exist, or no active history falls inside the selection.
+type ReportState string
+
+// ReportTotals defines model for ReportTotals.
+type ReportTotals struct {
+	GrossExpensesCents int64  `json:"gross_expenses_cents"`
+	IncomeCents        int64  `json:"income_cents"`
+	NetCashFlowCents   int64  `json:"net_cash_flow_cents"`
+	NetExpensesCents   int64  `json:"net_expenses_cents"`
+	NetExpensesRateBps *int64 `json:"net_expenses_rate_bps"`
+
+	// NetExpensesRateUnavailableReason Reason a percentage measure is unavailable.
+	NetExpensesRateUnavailableReason *RateUnavailableReason `json:"net_expenses_rate_unavailable_reason,omitempty"`
+	NetInvestmentsCents              int64                  `json:"net_investments_cents"`
+	RefundsCents                     int64                  `json:"refunds_cents"`
+	SavingsCents                     int64                  `json:"savings_cents"`
+	SavingsRateBps                   *int64                 `json:"savings_rate_bps"`
+
+	// SavingsRateUnavailableReason Reason a percentage measure is unavailable.
+	SavingsRateUnavailableReason *RateUnavailableReason `json:"savings_rate_unavailable_reason,omitempty"`
+}
 
 // Session defines model for Session.
 type Session struct {
@@ -541,6 +673,19 @@ type UpdateReferenceParams struct {
 	IfMatch string `json:"If-Match"`
 }
 
+// GetReportParams defines parameters for GetReport.
+type GetReportParams struct {
+	// Today Device-local calendar date in YYYY-MM-DD (1900-01-01 through 2100-12-31).
+	Today  string       `form:"today" json:"today"`
+	Period ReportPeriod `form:"period" json:"period"`
+
+	// StartDate Inclusive custom start date in YYYY-MM-DD (1900-01-01 through 2100-12-31). Required when period is custom; rejected for non-custom periods.
+	StartDate *string `form:"start_date,omitempty" json:"start_date,omitempty"`
+
+	// EndDate Inclusive custom end date in YYYY-MM-DD (1900-01-01 through 2100-12-31, on or after start_date). Required when period is custom; rejected for non-custom periods.
+	EndDate *string `form:"end_date,omitempty" json:"end_date,omitempty"`
+}
+
 // ListTransactionsParams defines parameters for ListTransactions.
 type ListTransactionsParams struct {
 	// DateFrom Optional inclusive lower transaction_date bound (YYYY-MM-DD, 1900-01-01 through 2100-12-31).
@@ -625,6 +770,7 @@ type ServerInterface interface {
 	ListReferences(w http.ResponseWriter, r *http.Request)
 	DeleteReference(w http.ResponseWriter, r *http.Request)
 	UpdateReference(w http.ResponseWriter, r *http.Request)
+	GetReport(w http.ResponseWriter, r *http.Request)
 	GetSession(w http.ResponseWriter, r *http.Request)
 	ListTokens(w http.ResponseWriter, r *http.Request)
 	CreateToken(w http.ResponseWriter, r *http.Request)
@@ -658,6 +804,7 @@ func Register(m *http.ServeMux, baseURL string, server ServerInterface) {
 	m.HandleFunc(http.MethodPost+" "+baseURL+"/transactions/{id}/trash", server.TrashTransaction)
 	m.HandleFunc(http.MethodPost+" "+baseURL+"/transactions/{id}/restore", server.RestoreTransaction)
 	m.HandleFunc(http.MethodGet+" "+baseURL+"/dashboard", server.GetDashboard)
+	m.HandleFunc(http.MethodGet+" "+baseURL+"/reports", server.GetReport)
 	m.HandleFunc(http.MethodGet+" "+baseURL+"/entry-suggestions", server.GetEntrySuggestions)
 	m.HandleFunc(http.MethodGet+" "+baseURL+"/references", server.ListReferences)
 	m.HandleFunc(http.MethodDelete+" "+baseURL+"/references/{kind}/{id}", server.DeleteReference)
