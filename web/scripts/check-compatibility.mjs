@@ -167,6 +167,11 @@ for (const [name, old] of Object.entries(previous)) {
           `${name} ${status} ${code}`,
         );
       }
+    } else if (key === "max_bytes") {
+      requireCompatible(
+        Number.isSafeInteger(updated) && updated >= value,
+        `${name} ${key}`,
+      );
     } else {
       requireCompatible(equal(value, updated), `${name} ${key}`);
     }
@@ -190,7 +195,12 @@ for (const [name, old] of Object.entries(previous)) {
     `${name} body`,
   );
   if (old.requestBody) content(old.requestBody, next.requestBody, true, name);
-  for (const [status, response] of Object.entries(old.responses)) {
-    content(response, next.responses[status], false, `${name} ${status}`);
+  for (const status of Object.keys({ ...old.responses, ...next.responses })) {
+    const response =
+      old.responses[status] ??
+      old.responses[`${status[0]}XX`] ??
+      old.responses.default;
+    if (response)
+      content(response, next.responses[status], false, `${name} ${status}`);
   }
 }
