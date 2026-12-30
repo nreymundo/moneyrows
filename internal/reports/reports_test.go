@@ -269,6 +269,36 @@ func TestDashboardSummarySQLite(t *testing.T) {
 	if r, e := repSvc.PeriodReport(t.Context(), reports.PeriodReportInput{Today: "2026-07-10", Period: reports.PeriodCustom, StartDate: "1900-01-01", EndDate: "2100-12-31"}); e != nil || len(r.Monthly.Months) != 2412 {
 		t.Fatalf("long range = %d, %v", len(r.Monthly.Months), e)
 	}
+	cancelled := mkCat("Cancelled", transactions.GroupExpense)
+	addTx(transactions.TypeExpense, 101, "2026-03-19", cancelled)
+	addTx(transactions.TypeRefund, 101, "2026-04-02", cancelled)
+	for _, name := range []string{"Books", "Travel"} {
+		addTx(transactions.TypeExpense, 30_000, "2026-04-01", mkCat(name, transactions.GroupExpense))
+	}
+	in := reports.PeriodReportInput{Today: "2026-06-12", Period: reports.PeriodCustom, StartDate: "2026-03-17", EndDate: "2026-05-31"}
+	r, err := repSvc.PeriodReport(t.Context(), in)
+	want := []reports.CategoryResult{
+		{Name: "Books", Group: "expense", Count: 1, TotalCents: 30_000, AverageCents: i64(15_000), ShareBps: i64(3333)},
+		{Name: "Cancelled", Group: "expense", Count: 2, AverageCents: i64(-51), ShareBps: i64(0)},
+		{Name: "Groceries", Group: "expense", Count: 1, TotalCents: -10_000, AverageCents: i64(0)},
+		{Name: "Retired", Group: "expense", Archived: true, Count: 1, TotalCents: 30_000, AverageCents: i64(0), ShareBps: i64(3333)},
+		{Name: "Travel", Group: "expense", Count: 1, TotalCents: 30_000, AverageCents: i64(15_000), ShareBps: i64(3333)},
+		{Name: "Salary", Group: "income", Count: 1, TotalCents: 100_000, AverageCents: i64(0), ShareBps: i64(10_000)},
+	}
+	if err != nil || !reflect.DeepEqual(r.Categories, want) {
+		t.Fatalf("category breakdown = %+v, %v", r.Categories, err)
+	}
+	in.StartDate, in.EndDate = "2026-03-19", "2026-03-19"
+	addTx(transactions.TypeRefund, 101, in.StartDate, cancelled)
+	r, err = repSvc.PeriodReport(t.Context(), in)
+	if err != nil || len(r.Categories) != 5 {
+		t.Fatalf("inactive categories = %+v, %v", r.Categories, err)
+	}
+	for _, c := range r.Categories {
+		if c.Archived || c.ShareBps != nil || c.AverageCents != nil {
+			t.Errorf("no positive categories or complete months: %+v", c)
+		}
+	}
 }
 
 func TestComputeMonthlySeries(t *testing.T) {

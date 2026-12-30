@@ -356,14 +356,19 @@ test("journey 5: bookmarked report login, periods, charts, history and correctio
   expect(leaks).toBe(0);
   await page.getByRole("link", { name: "Entry" }).click();
   const shop = `RepShop ${yr}`;
+  const unused = `Unused ${yr}`;
+  const credit = `Credit ${yr}`;
   for (const [name, grp, amt, dt, cpLbl, cp] of [
     [`RepInc ${yr}`, "income", "100.00", `17/03/${yr}`, "Source", `Pay ${yr}`],
-    [`RepExp ${yr}`, "expense", "20.00", `10/06/${yr}`, "Merchant", shop],
+    [`RepExp ${yr}`, "expense", "30.00", `10/06/${yr}`, "Merchant", shop],
+    [credit, "refund", "10.00", `11/06/${yr}`, "Refunded by", "Rebate"],
+    [unused, "expense"],
   ]) {
     await f("Category name").fill(name);
-    await f("Category group").selectOption(grp);
+    await f("Category group").selectOption(grp === "refund" ? "expense" : grp);
     await btn("Create category").click();
     await expect(page.getByText("Category created.")).toBeVisible();
+    if (!amt) continue;
     await f("Transaction type").selectOption(grp);
     await f("Amount (EUR)").fill(amt);
     await f("Transaction date").fill(dt);
@@ -424,7 +429,7 @@ test("journey 5: bookmarked report login, periods, charts, history and correctio
     await row.getByRole("button", { name: new RegExp(shop) }).click();
   await row.getByRole("button", { name: "Edit", exact: true }).click();
   const dlg = page.getByRole("dialog", { name: "Edit transaction" });
-  await h.field(dlg, "Amount (EUR)").fill("30.00");
+  await h.field(dlg, "Amount (EUR)").fill("40.00");
   await dlg.getByRole("button", { name: "Save changes" }).click();
   await expect(dlg).toHaveCount(0);
   await onRep(() => page.goBack());
@@ -439,6 +444,30 @@ test("journey 5: bookmarked report login, periods, charts, history and correctio
     await page.keyboard.press("Enter");
     await expect(c.getByRole("table")).toContainText("Incomplete");
   }
+  const expenses = page.getByRole("region", {
+    name: "Expense categories",
+    exact: true,
+  });
+  const bars = expenses.getByRole("listitem");
+  const rows = expenses.getByRole("rowheader");
+  await expect(bars.first()).toContainText("€40.00");
+  await expect(bars.last()).toContainText("-€10.00");
+  const total = expenses.getByRole("columnheader", { name: "Total" });
+  await total.getByRole("button").press("Enter");
+  await expect(total).toHaveAttribute("aria-sort", "ascending");
+  await expect(rows.first()).toHaveText(credit);
+  const toggle = f("Show categories without activity");
+  await expect(toggle).not.toBeChecked();
+  await expect(expenses.getByText(unused)).toHaveCount(0);
+  await toggle.press("Space");
+  for (const items of [bars, rows]) {
+    await expect(items.filter({ hasText: unused })).toHaveCount(1);
+  }
+  await expect(bars.first()).toContainText("€40.00");
+  await expect(rows.first()).toHaveText(credit);
+  await h.expectNoHorizontalOverflow(page);
+  await toggle.press("Space");
+  await expenses.evaluate((el) => el.scrollIntoView());
   await h.expectNoHorizontalOverflow(page);
   await h.shot(page, project, isPhone ? "reports-mobile" : "reports-wide");
 });

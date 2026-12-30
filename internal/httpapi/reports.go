@@ -75,6 +75,13 @@ func (h *Handler) GetReport(w http.ResponseWriter, r *http.Request) {
 		startPtr, endPtr = &rep.StartDate, &rep.EndDate
 	}
 	a, t := rep.Monthly.Averages, rep.Totals
+	categories := make([]generated.ReportCategory, len(rep.Categories))
+	for i, c := range rep.Categories {
+		categories[i] = generated.ReportCategory{
+			Name: c.Name, Group: generated.ReportCategoryGroup(c.Group), Archived: c.Archived,
+			TotalCents: c.TotalCents, AverageCents: c.AverageCents, ShareBps: c.ShareBps, Count: c.Count,
+		}
+	}
 	writeJSON(w, http.StatusOK, generated.PeriodReport{
 		Today: rep.Today, Currency: generated.PeriodReportCurrency(rep.Currency), Period: generated.ReportPeriod(rep.Period),
 		State: generated.ReportState(rep.State), StartDate: startPtr, EndDate: endPtr,
@@ -89,7 +96,8 @@ func (h *Handler) GetReport(w http.ResponseWriter, r *http.Request) {
 			RefundsCents: a.RefundsCents, NetExpensesCents: a.NetExpensesCents, SavingsCents: a.SavingsCents,
 			NetInvestmentsCents: a.NetInvestmentsCents, NetCashFlowCents: a.NetCashFlowCents,
 		},
-		Months: toGeneratedMonthly(rep.Monthly).Months,
+		Months:     toGeneratedMonthly(rep.Monthly).Months,
+		Categories: categories,
 	})
 }
 

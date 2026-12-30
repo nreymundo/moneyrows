@@ -533,10 +533,22 @@ components:
         savings_cents: {type: [integer, "null"], format: int64, minimum: -9007199254740991, maximum: 9007199254740991}
         net_investments_cents: {type: [integer, "null"], format: int64, minimum: -9007199254740991, maximum: 9007199254740991}
         net_cash_flow_cents: {type: [integer, "null"], format: int64, minimum: -9007199254740991, maximum: 9007199254740991}
+    ReportCategory:
+      type: object
+      additionalProperties: false
+      required: [name, group, archived, total_cents, average_cents, share_bps, count]
+      properties:
+        name: {type: string}
+        group: {type: string, enum: [income, expense]}
+        archived: {type: boolean}
+        total_cents: {type: integer, format: int64, minimum: -9007199254740991, maximum: 9007199254740991, description: Income or expenses less refunds.}
+        average_cents: {type: [integer, "null"], format: int64, minimum: -9007199254740991, maximum: 9007199254740991, description: Monthly average over the same complete months as the report.}
+        share_bps: {type: [integer, "null"], format: int64, minimum: 0, maximum: 10000, description: Independently rounded share of positive net totals within this group. Null for negative totals or no positive totals.}
+        count: {type: integer, format: int64, minimum: 0, description: All contributing active transactions including partial months.}
     PeriodReport:
       type: object
       additionalProperties: false
-      required: [today, currency, period, state, start_date, end_date, totals, averages, months]
+      required: [today, currency, period, state, start_date, end_date, totals, averages, months, categories]
       properties:
         today: {type: string, pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}
         currency: {type: string, enum: [EUR]}
@@ -546,6 +558,10 @@ components:
         end_date: {type: [string, "null"], pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}
         totals: {$ref: "#/components/schemas/ReportTotals"}
         averages: {$ref: "#/components/schemas/ReportAverages"}
+        categories:
+          type: array
+          description: Active-in-period categories plus unarchived categories without activity (count zero).
+          items: {$ref: "#/components/schemas/ReportCategory"}
         months: {type: array, items: {$ref: "#/components/schemas/DashboardMonth"}}
     FieldError:
       type: object

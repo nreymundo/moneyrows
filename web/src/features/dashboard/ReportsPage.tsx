@@ -108,6 +108,127 @@ function CustomRangeForm(p: {
     </form>
   );
 }
+type Category = S["ReportCategory"];
+const columns = [
+  ["name", "Category"],
+  ["total_cents", "Total"],
+  ["average_cents", "Monthly average"],
+  ["share_bps", "Share"],
+  ["count", "Count"],
+] as const;
+type Column = (typeof columns)[number][0];
+
+function CategoryBreakdown({
+  title,
+  rows,
+}: {
+  title: string;
+  rows: Category[];
+}) {
+  const [sort, setSort] = useState<{ key: Column; asc: boolean }>({
+    key: "total_cents",
+    asc: false,
+  });
+  if (!rows.length) return <p>{title}: No activity in this period.</p>;
+  const ranked = [...rows].sort((a, b) => b.total_cents - a.total_cents);
+  const min = Math.min(0, ranked[ranked.length - 1].total_cents);
+  const range = Math.max(0, ranked[0].total_cents) - min || 1;
+  const scale = (value: number) => `${(value * 100) / range}%`;
+  const sorted = [...ranked].sort((a, b) => {
+    const x = a[sort.key],
+      y = b[sort.key];
+    if (x === y) return 0;
+    if (x === null) return 1;
+    if (y === null) return -1;
+    const order =
+      typeof x === "string" ? x.localeCompare(b.name) : x - Number(y);
+    return sort.asc ? order : -order;
+  });
+  const label = (c: Category) => (c.archived ? `${c.name} (Archived)` : c.name);
+  return (
+    <section className="dash-card" aria-label={title}>
+      <h2>{title}</h2>
+      <ol className="category-ranking" aria-label={`${title} by total`}>
+        {ranked.map((c) => (
+          <li key={c.name}>
+            <M.Group justify="space-between" gap="xs">
+              <span>{label(c)}</span>
+              <span className="dash-val">
+                {f.formatEurCents(c.total_cents)}
+              </span>
+            </M.Group>
+            <div className="category-bar" aria-hidden="true">
+              <span
+                style={{
+                  left: scale(Math.min(0, c.total_cents) - min),
+                  width: scale(Math.abs(c.total_cents)),
+                }}
+              />
+              <i style={{ left: scale(-min) }} />
+            </div>
+          </li>
+        ))}
+      </ol>
+      <M.Box
+        className="dash-table-wrap"
+        role="region"
+        aria-label={`${title} table`}
+        tabIndex={0}
+      >
+        <table className="tx-table">
+          <caption>{title} · Select a column to sort</caption>
+          <thead>
+            <tr>
+              {columns.map(([key, text]) => (
+                <th
+                  scope="col"
+                  key={key}
+                  aria-sort={
+                    sort.key !== key
+                      ? undefined
+                      : sort.asc
+                        ? "ascending"
+                        : "descending"
+                  }
+                >
+                  <button
+                    type="button"
+                    className="sort-btn"
+                    onClick={() =>
+                      setSort({
+                        key,
+                        asc: key === sort.key ? !sort.asc : key === "name",
+                      })
+                    }
+                  >
+                    {text}{" "}
+                    <span aria-hidden="true">
+                      {sort.key !== key ? "↕" : sort.asc ? "↑" : "↓"}
+                    </span>
+                  </button>
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {sorted.map((c) => (
+              <tr key={c.name}>
+                <th scope="row">{label(c)}</th>
+                <td className="tx-nowrap">{f.formatEurCents(c.total_cents)}</td>
+                <td className="tx-nowrap">
+                  {f.formatOptionalEurCents(c.average_cents)}
+                </td>
+                <td className="tx-nowrap">{f.formatRateBps(c.share_bps)}</td>
+                <td>{c.count}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </M.Box>
+    </section>
+  );
+}
+
 export default function ReportsPage(p: {
   isPhone: boolean;
   onSessionExpired: () => void;
@@ -120,6 +241,7 @@ export default function ReportsPage(p: {
   const [sel, setSel] = useState({ key: appliedKey, period });
   if (sel.key !== appliedKey) setSel({ key: appliedKey, period });
   const [open, setOpen] = useState(false);
+  const [inactive, setInactive] = useState(false);
   const show = !p.isPhone || open || !ready;
   useEffect(() => {
     pendingReport("");
@@ -281,6 +403,42 @@ export default function ReportsPage(p: {
           />
         </>
       ) : null}
+      {ready && !pending && !rep.isError && d && d.categories.length > 0 && (
+        <>
+          <div className="dash-card">
+            <h2>Category breakdowns</h2>
+            <p>
+              Each share divides the category total by the sum of positive
+              totals in its group. Expenses are net of refunds. Shares round
+              independently and may not add up to 100%. A dash means a negative
+              total or no positive totals in the group.
+            </p>
+            <p className="dash-note">
+              Counts include every transaction, even in partial months. Monthly
+              averages use {D.completeCount(d.averages.complete_month_count)}.
+            </p>
+            <label className="category-toggle">
+              <input
+                type="checkbox"
+                checked={inactive}
+                onChange={(e) => setInactive(e.currentTarget.checked)}
+              />
+              Show categories without activity
+            </label>
+          </div>
+          {(["income", "expense"] as const).map((group) => (
+            <CategoryBreakdown
+              key={group}
+              title={
+                group === "income" ? "Income categories" : "Expense categories"
+              }
+              rows={d.categories.filter(
+                (c) => c.group === group && (inactive || c.count > 0),
+              )}
+            />
+          ))}
+        </>
+      )}
     </M.Stack>
   );
 }

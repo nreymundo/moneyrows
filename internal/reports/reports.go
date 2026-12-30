@@ -91,6 +91,13 @@ type (
 		State                               ReportState
 		Totals                              PeriodMetrics
 		Monthly                             MonthlySeries
+		Categories                          []CategoryResult
+	}
+	CategoryResult struct {
+		Name, Group            string
+		Archived               bool
+		Count, TotalCents      int64
+		AverageCents, ShareBps *int64
 	}
 	Service struct {
 		reader  *sql.DB
@@ -321,7 +328,7 @@ func validDateField(field, value string, errs *[]transactions.FieldError) bool {
 	return code == ""
 }
 
-func (s *Service) readSnapshot(ctx context.Context, op string, rangeFor func(sqlcdb.GetActiveDateBoundsRow) (string, string, bool)) (bounds sqlcdb.GetActiveDateBoundsRow, byMonth map[string]TypeSums, total TypeSums, ok bool, err error) {
+func (s *Service) readSnapshot(ctx context.Context, op string, categories *[]sqlcdb.CategoryActivityRow, rangeFor func(sqlcdb.GetActiveDateBoundsRow) (string, string, bool)) (bounds sqlcdb.GetActiveDateBoundsRow, byMonth map[string]TypeSums, total TypeSums, ok bool, err error) {
 	qCtx, cancel := context.WithTimeout(ctx, dbTimeout)
 	defer cancel()
 	start, sqlErr := time.Now(), error(nil)
@@ -338,6 +345,12 @@ func (s *Service) readSnapshot(ctx context.Context, op string, rangeFor func(sql
 		return
 	}
 	qStart, qEnd, active := rangeFor(bounds)
+	if categories != nil {
+		if *categories, err = q.CategoryActivity(qCtx, qStart, qEnd); err != nil {
+			sqlErr = err
+			return
+		}
+	}
 	if !active {
 		return
 	}
@@ -361,7 +374,7 @@ func (s *Service) DashboardSummary(ctx context.Context, today string) (Dashboard
 		return DashboardSummary{}, &transactions.ValidationError{Errors: errs}
 	}
 	monthStart, yearStart := today[:7]+"-01", today[:4]+"-01-01"
-	bounds, byMonth, ytdSums, active, err := s.readSnapshot(ctx, "get_dashboard_summary", func(b sqlcdb.GetActiveDateBoundsRow) (string, string, bool) {
+	bounds, byMonth, ytdSums, active, err := s.readSnapshot(ctx, "get_dashboard_summary", nil, func(b sqlcdb.GetActiveDateBoundsRow) (string, string, bool) {
 		if b.EarliestDate == "" || b.EarliestDate > today {
 			return "", "", false
 		}
@@ -422,12 +435,53 @@ func validateReportInput(in PeriodReportInput) error {
 	return nil
 }
 
+func categoryResults(rows []sqlcdb.CategoryActivityRow, monthly MonthlySeries) ([]CategoryResult, error) {
+	complete := make(map[string]bool, monthly.CompleteMonthCount)
+	for _, m := range monthly.Months {
+		complete[m.Month] = m.Complete
+	}
+	positive := make(map[string]int64)
+	var results []CategoryResult
+	for len(rows) > 0 {
+		first := rows[0]
+		c := CategoryResult{Name: first.Name, Group: first.CategoryGroup, Archived: first.ArchivedAt.Valid}
+		var subtotal int64
+		for len(rows) > 0 && rows[0].ID == first.ID {
+			row := rows[0]
+			rows = rows[1:]
+			amount := row.TotalCents
+			if row.Kind == string(transactions.TypeRefund) {
+				amount = -amount
+			}
+			c.Count += row.TransactionCount
+			c.TotalCents += amount
+			if complete[row.Month] {
+				subtotal += amount
+			}
+		}
+		avg, err := ComputeMonthlyAverage(subtotal, monthly.CompleteMonthCount)
+		if err != nil {
+			return nil, err
+		}
+		c.AverageCents = avg
+		positive[c.Group] += max(c.TotalCents, 0)
+		results = append(results, c)
+	}
+	for i, c := range results {
+		if c.TotalCents >= 0 {
+			results[i].ShareBps, _ = ComputeRateBps(c.TotalCents, positive[c.Group])
+		}
+	}
+	return results, nil
+}
+
 func (s *Service) PeriodReport(ctx context.Context, in PeriodReportInput) (PeriodReport, error) {
 	if err := validateReportInput(in); err != nil {
 		return PeriodReport{}, err
 	}
 	var effStart, effEnd string
-	bounds, byMonth, totalSums, active, err := s.readSnapshot(ctx, "get_period_report", func(b sqlcdb.GetActiveDateBoundsRow) (string, string, bool) {
+	var categories []sqlcdb.CategoryActivityRow
+	bounds, byMonth, totalSums, active, err := s.readSnapshot(ctx, "get_period_report", &categories, func(b sqlcdb.GetActiveDateBoundsRow) (string, string, bool) {
 		var ok bool
 		effStart, effEnd, ok = ResolvePeriodRange(in.Today, in.Period, in.StartDate, in.EndDate, b.EarliestDate, b.LatestDate)
 		return effStart, effEnd, ok
@@ -436,17 +490,16 @@ func (s *Service) PeriodReport(ctx context.Context, in PeriodReportInput) (Perio
 		return PeriodReport{}, err
 	}
 	out := PeriodReport{Today: in.Today, Currency: "EUR", Period: in.Period, State: ReportEmpty, Totals: PeriodMetrics{SavingsRateUnavailableReason: ReasonZeroDenominator, NetExpensesRateUnavailableReason: ReasonZeroDenominator}, Monthly: MonthlySeries{Months: []MonthlyPoint{}}}
-	if !active {
-		if bounds.EarliestDate != "" {
-			out.State = ReportNoOverlap
+	if active {
+		totals, tErr := ComputeSummary(totalSums)
+		monthly, mErr := ComputeMonthlySeries(effStart, effEnd, in.Today, byMonth)
+		if err := errors.Join(tErr, mErr); err != nil {
+			return PeriodReport{}, err
 		}
-		return out, nil
+		out.State, out.StartDate, out.EndDate, out.Totals, out.Monthly = ReportActive, effStart, effEnd, totals, monthly
+	} else if bounds.EarliestDate != "" {
+		out.State = ReportNoOverlap
 	}
-	totals, tErr := ComputeSummary(totalSums)
-	monthly, mErr := ComputeMonthlySeries(effStart, effEnd, in.Today, byMonth)
-	if err := errors.Join(tErr, mErr); err != nil {
-		return PeriodReport{}, err
-	}
-	out.State, out.StartDate, out.EndDate, out.Totals, out.Monthly = ReportActive, effStart, effEnd, totals, monthly
-	return out, nil
+	out.Categories, err = categoryResults(categories, out.Monthly)
+	return out, err
 }

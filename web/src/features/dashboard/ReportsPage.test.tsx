@@ -25,6 +25,7 @@ const rep = (o: Partial<Report> = {}) =>
     state: "active",
     start_date: "2026-03-17",
     end_date: "2026-04-30",
+    categories: [],
     totals: {
       ...m7(103_000, 33_001, 2_500, 30_501, 72_499, 11_500, 60_999),
       savings_rate_bps: 7_039,
