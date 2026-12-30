@@ -56,28 +56,40 @@ export function ConfirmModal(p: {
   cancelLabel?: string;
   confirmLabel: string;
   danger?: boolean;
+  busy?: boolean;
+  confirmDisabled?: boolean;
   onCancel: () => void;
   onConfirm: () => void;
 }) {
+  const busy = Boolean(p.busy);
   return (
     <Modal
       opened={p.opened}
-      onClose={p.onCancel}
+      onClose={() => !busy && p.onCancel()}
       title={p.title}
       trapFocus
       returnFocus
+      closeOnEscape={!busy}
+      closeOnClickOutside={!busy}
       transitionProps={{ duration: 0 }}
-      closeButtonProps={{ "aria-label": "Close dialog" }}
+      closeButtonProps={{ "aria-label": "Close dialog", disabled: busy }}
     >
       <Stack gap="sm">
-        <p>{p.body}</p>
+        <p style={{ overflowWrap: "anywhere" }}>{p.body}</p>
         <Group gap="sm" justify="flex-end">
-          <Button type="button" variant="default" onClick={p.onCancel}>
+          <Button
+            type="button"
+            variant="default"
+            disabled={busy}
+            onClick={p.onCancel}
+          >
             {p.cancelLabel ?? "Cancel"}
           </Button>
           <Button
             type="button"
             color={p.danger ? "red" : undefined}
+            disabled={Boolean(p.confirmDisabled) || busy}
+            loading={busy}
             onClick={p.onConfirm}
           >
             {p.confirmLabel}

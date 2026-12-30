@@ -133,6 +133,18 @@ paths:
         "422": {$ref: "#/components/responses/ProblemResponse"}
         "428": {$ref: "#/components/responses/ProblemResponse"}
         default: {$ref: "#/components/responses/ProblemResponse"}
+    delete:
+      operationId: deleteTransaction
+      summary: Permanently delete a trashed transaction
+      description: "Browser-only. Permanently removes one trashed transaction while preserving its submission record indefinitely and leaving categories and counterparties untouched. Requires If-Match with the reviewed strong revision ETag (428 precondition_required when missing, 412 precondition_failed when stale, 404 not_found when absent, 409 transaction_not_trashed when active)."
+      security: [{cookieAuth: [], csrfHeader: []}]
+      parameters:
+        - {name: transaction_id, in: path, required: true, description: "Canonical lowercase UUIDv4 transaction identifier.", schema: {$ref: "#/components/schemas/UUIDv4"}}
+        - {name: If-Match, in: header, required: true, description: "Reviewed strong revision ETag from the trashed transaction being permanently deleted.", schema: {type: string, minLength: 1}}
+      responses:
+        "204": {description: Transaction permanently deleted.}
+        "400": {$ref: "#/components/responses/ProblemResponse"}
+        default: {$ref: "#/components/responses/ProblemResponse"}
   /transactions/trash:
     get:
       operationId: listTrashedTransactions
@@ -147,6 +159,15 @@ paths:
         "400": {$ref: "#/components/responses/ProblemResponse"}
         "401": {$ref: "#/components/responses/ProblemResponse"}
         "422": {$ref: "#/components/responses/ProblemResponse"}
+        default: {$ref: "#/components/responses/ProblemResponse"}
+    delete:
+      operationId: emptyTrash
+      summary: Permanently delete all trashed transactions
+      description: "Browser-only. Atomically removes every trashed transaction in one database transaction while leaving active transactions, submission records, categories, and counterparties untouched."
+      security: [{cookieAuth: [], csrfHeader: []}]
+      responses:
+        "204": {description: Trash emptied.}
+        "401": {$ref: "#/components/responses/ProblemResponse"}
         default: {$ref: "#/components/responses/ProblemResponse"}
   /transactions/{id}/trash:
     post:

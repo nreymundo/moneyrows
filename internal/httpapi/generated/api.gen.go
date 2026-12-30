@@ -525,6 +525,12 @@ type TrashTransactionParams struct {
 	IfMatch string `json:"If-Match"`
 }
 
+// DeleteTransactionParams defines parameters for DeleteTransaction.
+type DeleteTransactionParams struct {
+	// IfMatch Reviewed strong revision ETag from the trashed transaction being permanently deleted.
+	IfMatch string `json:"If-Match"`
+}
+
 // UpdateTransactionParams defines parameters for UpdateTransaction.
 type UpdateTransactionParams struct {
 	// IfMatch Reviewed opaque strong ETag for optimistic concurrency control; wildcard * is rejected.
@@ -555,9 +561,11 @@ type ServerInterface interface {
 	GetSession(w http.ResponseWriter, r *http.Request)
 	ListTransactions(w http.ResponseWriter, r *http.Request)
 	CreateTransaction(w http.ResponseWriter, r *http.Request)
+	EmptyTrash(w http.ResponseWriter, r *http.Request)
 	ListTrashedTransactions(w http.ResponseWriter, r *http.Request)
 	RestoreTransaction(w http.ResponseWriter, r *http.Request)
 	TrashTransaction(w http.ResponseWriter, r *http.Request)
+	DeleteTransaction(w http.ResponseWriter, r *http.Request)
 	GetTransaction(w http.ResponseWriter, r *http.Request)
 	UpdateTransaction(w http.ResponseWriter, r *http.Request)
 }
@@ -569,8 +577,10 @@ func Register(m *http.ServeMux, baseURL string, server ServerInterface) {
 	m.HandleFunc(http.MethodPost+" "+baseURL+"/categories", server.CreateCategory)
 	m.HandleFunc(http.MethodGet+" "+baseURL+"/transactions", server.ListTransactions)
 	m.HandleFunc(http.MethodPost+" "+baseURL+"/transactions", server.CreateTransaction)
+	m.HandleFunc(http.MethodDelete+" "+baseURL+"/transactions/{transaction_id}", server.DeleteTransaction)
 	m.HandleFunc(http.MethodGet+" "+baseURL+"/transactions/{transaction_id}", server.GetTransaction)
 	m.HandleFunc(http.MethodPut+" "+baseURL+"/transactions/{transaction_id}", server.UpdateTransaction)
+	m.HandleFunc(http.MethodDelete+" "+baseURL+"/transactions/trash", server.EmptyTrash)
 	m.HandleFunc(http.MethodGet+" "+baseURL+"/transactions/trash", server.ListTrashedTransactions)
 	m.HandleFunc(http.MethodPost+" "+baseURL+"/transactions/{id}/trash", server.TrashTransaction)
 	m.HandleFunc(http.MethodPost+" "+baseURL+"/transactions/{id}/restore", server.RestoreTransaction)

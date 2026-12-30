@@ -544,24 +544,34 @@ func (s *Service) UpdateTransaction(ctx context.Context, input UpdateTransaction
 	return toTransaction(updated), nil
 }
 
+type txTransition uint8
+
+const (
+	txOpTrash txTransition = iota
+	txOpRestore
+	txOpDelete
+)
+
 func (s *Service) TrashTransaction(ctx context.Context, id, ifMatch string) (string, error) {
-	return s.transitionTransaction(ctx, id, ifMatch, true)
+	return s.transitionTransaction(ctx, id, ifMatch, txOpTrash)
 }
 
 func (s *Service) RestoreTransaction(ctx context.Context, id, ifMatch string) (string, error) {
-	return s.transitionTransaction(ctx, id, ifMatch, false)
+	return s.transitionTransaction(ctx, id, ifMatch, txOpRestore)
 }
 
-func (s *Service) transitionTransaction(ctx context.Context, id, ifMatch string, trash bool) (string, error) {
+func (s *Service) DeleteTransaction(ctx context.Context, id, ifMatch string) error {
+	_, err := s.transitionTransaction(ctx, id, ifMatch, txOpDelete)
+	return err
+}
+
+func (s *Service) transitionTransaction(ctx context.Context, id, ifMatch string, opKind txTransition) (string, error) {
 	if _, ok := parseUUIDv4(id, false); !ok {
 		return "", ErrInvalidRequest
 	}
 	txCtx, cancel := context.WithTimeout(ctx, dbTimeout)
 	defer cancel()
-	op := "restore_transaction"
-	if trash {
-		op = "trash_transaction"
-	}
+	op := [...]string{"trash_transaction", "restore_transaction", "delete_transaction"}[opKind]
 	start := time.Now()
 	var sqlErr error
 	defer func() { s.metrics.ObserveSQLOperation(op, start, sqlErr) }()
@@ -583,21 +593,51 @@ func (s *Service) transitionTransaction(ctx context.Context, id, ifMatch string,
 	if ifMatch != FormatRevisionETag(row.Revision) {
 		return "", ErrPreconditionFailed
 	}
-	if trash && row.DeletedAt.Valid {
+	if opKind == txOpTrash && row.DeletedAt.Valid {
 		return "", ErrTransactionTrashed
 	}
-	if !trash && !row.DeletedAt.Valid {
+	if opKind != txOpTrash && !row.DeletedAt.Valid {
 		return "", ErrTransactionNotTrashed
 	}
-	var deletedAt sql.NullInt64
-	if trash {
-		deletedAt = sql.NullInt64{Int64: s.now().UnixMilli(), Valid: true}
+	if opKind == txOpDelete {
+		err = q.DeleteTrashedTransaction(txCtx, id)
+	} else {
+		var deletedAt sql.NullInt64
+		if opKind == txOpTrash {
+			deletedAt = sql.NullInt64{Int64: s.now().UnixMilli(), Valid: true}
+		}
+		err = q.SetTransactionDeletedAt(txCtx, deletedAt, id)
 	}
-	if err = q.SetTransactionDeletedAt(txCtx, deletedAt, id); err != nil {
+	if err != nil {
 		return fail(err)
 	}
 	if err = tx.Commit(); err != nil {
 		return fail(err)
 	}
+	if opKind == txOpDelete {
+		return "", nil
+	}
 	return FormatRevisionETag(row.Revision + 1), nil
+}
+
+func (s *Service) EmptyTrash(ctx context.Context) error {
+	txCtx, cancel := context.WithTimeout(ctx, dbTimeout)
+	defer cancel()
+	start := time.Now()
+	var sqlErr error
+	defer func() { s.metrics.ObserveSQLOperation("empty_trash", start, sqlErr) }()
+	fail := func(e error) error { sqlErr = e; return e }
+
+	tx, err := s.writer.BeginTx(txCtx, nil)
+	if err != nil {
+		return fail(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err = sqlcdb.New(tx).EmptyTrash(txCtx); err != nil {
+		return fail(err)
+	}
+	if err = tx.Commit(); err != nil {
+		return fail(err)
+	}
+	return nil
 }
