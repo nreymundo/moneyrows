@@ -110,7 +110,11 @@ export interface paths {
          */
         put: operations["updateTransaction"];
         post?: never;
-        delete?: never;
+        /**
+         * Permanently delete a trashed transaction
+         * @description Browser-only. Permanently removes one trashed transaction while preserving its submission record indefinitely and leaving categories and counterparties untouched. Requires If-Match with the reviewed strong revision ETag (428 precondition_required when missing, 412 precondition_failed when stale, 404 not_found when absent, 409 transaction_not_trashed when active).
+         */
+        delete: operations["deleteTransaction"];
         options?: never;
         head?: never;
         patch?: never;
@@ -130,7 +134,11 @@ export interface paths {
         get: operations["listTrashedTransactions"];
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * Permanently delete all trashed transactions
+         * @description Browser-only. Atomically removes every trashed transaction in one database transaction while leaving active transactions, submission records, categories, and counterparties untouched.
+         */
+        delete: operations["emptyTrash"];
         options?: never;
         head?: never;
         patch?: never;
@@ -735,6 +743,32 @@ export interface operations {
             default: components["responses"]["ProblemResponse"];
         };
     };
+    deleteTransaction: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Reviewed strong revision ETag from the trashed transaction being permanently deleted. */
+                "If-Match": string;
+            };
+            path: {
+                /** @description Canonical lowercase UUIDv4 transaction identifier. */
+                transaction_id: components["schemas"]["UUIDv4"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Transaction permanently deleted. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["ProblemResponse"];
+            default: components["responses"]["ProblemResponse"];
+        };
+    };
     listTrashedTransactions: {
         parameters: {
             query?: {
@@ -761,6 +795,26 @@ export interface operations {
             400: components["responses"]["ProblemResponse"];
             401: components["responses"]["ProblemResponse"];
             422: components["responses"]["ProblemResponse"];
+            default: components["responses"]["ProblemResponse"];
+        };
+    };
+    emptyTrash: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Trash emptied. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["ProblemResponse"];
             default: components["responses"]["ProblemResponse"];
         };
     };

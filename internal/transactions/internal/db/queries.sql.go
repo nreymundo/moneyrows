@@ -123,6 +123,26 @@ func (q *Queries) DeleteCounterparty(ctx context.Context, id string) error {
 	return err
 }
 
+const deleteTrashedTransaction = `-- name: DeleteTrashedTransaction :exec
+DELETE FROM transactions
+WHERE id = ? AND deleted_at IS NOT NULL
+`
+
+func (q *Queries) DeleteTrashedTransaction(ctx context.Context, id string) error {
+	_, err := q.db.ExecContext(ctx, deleteTrashedTransaction, id)
+	return err
+}
+
+const emptyTrash = `-- name: EmptyTrash :exec
+DELETE FROM transactions
+WHERE deleted_at IS NOT NULL
+`
+
+func (q *Queries) EmptyTrash(ctx context.Context) error {
+	_, err := q.db.ExecContext(ctx, emptyTrash)
+	return err
+}
+
 const getActiveTransactionByID = `-- name: GetActiveTransactionByID :one
 SELECT t.id, t.transaction_type, t.amount_cents, t.currency, t.transaction_date, t.counterparty_id, cp.name AS counterparty_name, t.category_id, cat.name AS category_name, cat.category_group, cat.archived_at AS category_archived_at, t.notes, t.revision, t.created_at, t.updated_at, t.deleted_at
 FROM transactions t JOIN counterparties cp ON cp.id = t.counterparty_id JOIN categories cat ON cat.id = t.category_id
