@@ -32,7 +32,7 @@ _INNER_GO_SOURCES = $$(find cmd internal scripts -name '*.go' -not -path '*/gene
 
 ##@ Quality
 .PHONY: fmt _check-format lint test test-go test-web test-race
-.PHONY: test-vite-guard test-generation test-setup-go-modules generate check-generated _vet check
+.PHONY: test-vite-guard test-generation test-setup-go-modules generate check-generated check-compatibility _vet check
 fmt: web-build ## Apply formatting and safe fixes inside the development image.
 	@cd "$(INNER_ROOT)" && gofmt -w $(_INNER_GO_SOURCES)
 	@cd "$(INNER_ROOT)" && golangci-lint run --fix ./...
@@ -73,6 +73,10 @@ generate: dependencies ## Explicitly regenerate all OpenAPI and sqlc outputs aft
 
 check-generated: dependencies ## Validate contracts and detect generation drift without modifying tracked sources.
 	@bash "$(INNER_ROOT)/scripts/check-generated.sh"
+
+check-compatibility: dependencies ## Compare automation with the latest published OpenAPI contract.
+	@cd "$(INNER_ROOT)" && node --test web/scripts/check-compatibility.test.mjs
+	@cd "$(INNER_ROOT)" && node web/scripts/check-compatibility.mjs
 
 _vet: web-build ## Run Go vet without modifying module files.
 	@cd "$(INNER_ROOT)" && go vet ./...

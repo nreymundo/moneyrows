@@ -90,12 +90,13 @@ stop: ## Stop services while preserving dependencies and data.
 	@echo "Services stopped; isolated data and dependencies preserved."
 
 ##@ Quality
-.PHONY: fmt lint generate check-generated _check-format test test-go test-web test-race _vet
+.PHONY: fmt lint generate check-generated check-compatibility _check-format test test-go test-web test-race _vet
 .PHONY: test-destroy-guard test-lifecycle test-image-smoke test-e2e check check-ci
 fmt: ## Apply formatting and safe lint fixes inside the development image.
 lint: ## Run Go and frontend lint inside the development image.
 generate: ## Explicitly regenerate OpenAPI and sqlc outputs after contract changes.
 check-generated: ## Validate contracts and detect generation drift without modifying tracked sources.
+check-compatibility: ## Compare automation with the latest published OpenAPI contract.
 _check-format: ## Verify formatting without changing tracked sources.
 test: ## Run Go tests and frontend type checks inside the development image.
 test-go: ## Run Go tests after building the embedded frontend.
@@ -125,7 +126,7 @@ check: prepare ## Run inner quality checks and host-only safety regressions.
 	@echo "All applicable checks passed; tracked sources were not formatted by this target."
 
 check-ci: check ## Reproduce every CI check locally, including race tests and the production image smoke test.
-	@$(_RUN_DEV) test-race
+	@$(_RUN_DEV) check-compatibility test-race
 	@bash "$(WORKTREE_ROOT)/scripts/test-image-smoke.sh"
 	@bash "$(WORKTREE_ROOT)/scripts/test-e2e.sh"
 	@echo "All CI-equivalent checks passed."
@@ -134,7 +135,7 @@ check-ci: check ## Reproduce every CI check locally, including race tests and th
 .PHONY: build image
 build: ## Build the production executable with embedded frontend assets.
 
-web-build fmt lint generate check-generated _check-format test test-go test-web test-race _vet build: prepare
+web-build fmt lint generate check-generated check-compatibility _check-format test test-go test-web test-race _vet build: prepare
 	@$(_RUN_DEV) $@
 
 image: ## Build the production OCI image from the host.
