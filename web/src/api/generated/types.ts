@@ -92,6 +92,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/transactions/{transaction_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get an active transaction
+         * @description Browser-only. Returns one active (non-trashed) transaction with its opaque strong revision ETag header and body field.
+         */
+        get: operations["getTransaction"];
+        /**
+         * Update an active transaction
+         * @description Browser-only. Atomically replaces all entered fields of an active transaction at any age using the reviewed strong ETag in If-Match (missing returns 428, stale returns 412, removed or trashed returns 404). Preserves created_at and advances updated_at and revision only on actual field changes. Allows retaining the transaction's own compatible archived category while rejecting newly assigned archived or incompatible categories. Supply strictly one of counterparty_name or counterparty_id; request JSON bodies are limited to 65536 bytes.
+         */
+        put: operations["updateTransaction"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/transactions/trash": {
         parameters: {
             query?: never;
@@ -637,6 +661,77 @@ export interface operations {
             413: components["responses"]["ProblemResponse"];
             415: components["responses"]["ProblemResponse"];
             422: components["responses"]["ProblemResponse"];
+            default: components["responses"]["ProblemResponse"];
+        };
+    };
+    getTransaction: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Canonical lowercase UUIDv4 transaction identifier. */
+                transaction_id: components["schemas"]["UUIDv4"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Active transaction. */
+            200: {
+                headers: {
+                    /** @description Opaque strong HTTP ETag representing the transaction's integer revision. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Transaction"];
+                };
+            };
+            400: components["responses"]["ProblemResponse"];
+            401: components["responses"]["ProblemResponse"];
+            404: components["responses"]["ProblemResponse"];
+            default: components["responses"]["ProblemResponse"];
+        };
+    };
+    updateTransaction: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Reviewed opaque strong ETag for optimistic concurrency control; wildcard * is rejected. */
+                "If-Match": string;
+            };
+            path: {
+                /** @description Canonical lowercase UUIDv4 transaction identifier. */
+                transaction_id: components["schemas"]["UUIDv4"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateTransactionRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated or unchanged active transaction. */
+            200: {
+                headers: {
+                    /** @description Opaque strong HTTP ETag representing the transaction's current integer revision. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Transaction"];
+                };
+            };
+            400: components["responses"]["ProblemResponse"];
+            401: components["responses"]["ProblemResponse"];
+            403: components["responses"]["ProblemResponse"];
+            404: components["responses"]["ProblemResponse"];
+            412: components["responses"]["ProblemResponse"];
+            413: components["responses"]["ProblemResponse"];
+            415: components["responses"]["ProblemResponse"];
+            422: components["responses"]["ProblemResponse"];
+            428: components["responses"]["ProblemResponse"];
             default: components["responses"]["ProblemResponse"];
         };
     };
