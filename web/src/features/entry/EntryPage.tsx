@@ -8,28 +8,28 @@ import {
   formatCalendarDate,
   formatEurCents,
 } from "../../shared/formatting/format.ts";
-import { onAuth } from "../references/ReferencesView.tsx";
-import EditTransactionModal, {
-  diffRows,
-  TxDiffs,
-} from "../transactions/EditTransactionModal.tsx";
-import EntryCategories, {
-  TYPES,
-  type EntrySessionProps,
-} from "./EntryCategories.tsx";
 import {
   ACCESS_DENIED_MSG,
   ConfirmModal,
-  formatCategoryLabel,
-  invalidateTransactionViews,
+  onAuth,
   retryAfterMsg,
-  transitionTransaction,
   useRetryCooldown,
   withTimeout,
-  type ConfirmedEntry,
   type DraftState,
+  type EntrySessionProps,
+} from "../../shared/interactions.tsx";
+import {
+  diffRows,
+  formatCategoryLabel,
+  invalidateTransactionViews,
+  transitionTransaction,
+  TxDiffs,
+  TYPES,
   type SubmittedDraft,
-} from "./EntryForm.tsx";
+} from "../../shared/transactions.tsx";
+import EditTransactionModal from "../transactions/EditTransactionModal.tsx";
+import EntryCategories from "./EntryCategories.tsx";
+import type { ConfirmedEntry } from "./EntryForm.tsx";
 
 type S = components["schemas"];
 type Banner = ["ok" | "err", string];

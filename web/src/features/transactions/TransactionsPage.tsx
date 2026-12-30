@@ -14,22 +14,24 @@ import {
 import { NavLink } from "react-router";
 import { api } from "../../api/client.ts";
 import type { components } from "../../api/generated/types.ts";
-import { TYPES, type EntrySessionProps } from "../entry/EntryCategories.tsx";
-import {
-  ACCESS_DENIED_MSG,
-  ConfirmModal,
-  invalidateTransactionViews,
-  parseDate,
-  transitionTransaction,
-  validateDate,
-  withTimeout,
-} from "../entry/EntryForm.tsx";
-import EditTransactionModal from "./EditTransactionModal.tsx";
 import {
   formatCalendarDate,
   formatEurCents,
   localToday,
 } from "../../shared/formatting/format.ts";
+import {
+  ACCESS_DENIED_MSG,
+  ConfirmModal,
+  withTimeout,
+  type EntrySessionProps,
+} from "../../shared/interactions.tsx";
+import {
+  invalidateTransactionViews,
+  transitionTransaction,
+  TYPES,
+} from "../../shared/transactions.tsx";
+import { parseDate, validateDate } from "../../shared/validation.ts";
+import EditTransactionModal from "./EditTransactionModal.tsx";
 
 export type TxUncertainState = "none" | "needs_refresh" | "refreshed";
 

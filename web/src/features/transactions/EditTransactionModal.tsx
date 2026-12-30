@@ -2,102 +2,33 @@ import { Button, Group, Modal } from "@mantine/core";
 import { useLayoutEffect, useRef, useState, type ComponentProps } from "react";
 import { api } from "../../api/client.ts";
 import type { components } from "../../api/generated/types.ts";
-import EntryCategories, {
-  TYPES,
-  type EntrySessionProps,
-} from "../entry/EntryCategories.tsx";
+import {
+  formatAmountInput,
+  formatCalendarDate,
+} from "../../shared/formatting/format.ts";
 import {
   ACCESS_DENIED_MSG,
   ConfirmModal,
-  formatCategoryLabel,
   leaveDraftConfirm,
-  normName,
-  parseAmount,
   retryAfterMsg,
   useRetryCooldown,
   withTimeout,
   type DraftState,
-  type EditAdapter,
-  type EditDraft,
-  type SubmittedDraft,
-} from "../entry/EntryForm.tsx";
+  type EntrySessionProps,
+} from "../../shared/interactions.tsx";
 import {
-  formatAmountInput,
-  formatCalendarDate,
-  formatEurCents,
-} from "../../shared/formatting/format.ts";
+  diffRows,
+  sameCounterparty,
+  TxDiffs,
+  TYPES,
+} from "../../shared/transactions.tsx";
+import EntryCategories from "../entry/EntryCategories.tsx";
+import type { EditAdapter, EditDraft } from "../entry/EntryForm.tsx";
 
 type S = components["schemas"];
 type Body = S["CreateTransactionRequest"];
 type Phase = "edit" | "uncertain" | "conflict" | "reapply" | "removed";
 type Cfg = Omit<ComponentProps<typeof ConfirmModal>, "opened" | "onCancel">;
-const formatNotes = (v: string) => (v ? `"${v}"` : "Empty");
-const sameCounterparty = (
-  tx: S["Transaction"],
-  id?: string | null,
-  name = "",
-) =>
-  id
-    ? tx.counterparty_id === id
-    : normName(tx.counterparty_name) === normName(name);
-export const diffRows = (
-  saved: S["Transaction"],
-  draft: SubmittedDraft,
-  txType: S["TransactionType"],
-) => {
-  const parsedAmount = parseAmount(draft.amt);
-  const draftAmount =
-    typeof parsedAmount === "number" ? formatEurCents(parsedAmount) : draft.amt;
-  const catChanged =
-    saved.category_id !== draft.cat ||
-    saved.category_name !== draft.catName ||
-    saved.category_archived !== draft.catArchived;
-  const cpChanged =
-    !sameCounterparty(saved, draft.cpId, draft.cpName) ||
-    normName(saved.counterparty_name) !== normName(draft.cpName);
-  const draftCp =
-    cpChanged && normName(saved.counterparty_name) === normName(draft.cpName)
-      ? `${draft.cpName} (different counterparty)`
-      : draft.cpName;
-  const rows: Array<[string, string, string, boolean?]> = [
-    ["Amount", formatEurCents(saved.amount_cents), draftAmount],
-    ["Type", TYPES[saved.type][0], TYPES[txType][0]],
-    ["Date", formatCalendarDate(saved.transaction_date), draft.date.trim()],
-    ["Counterparty", saved.counterparty_name, draftCp, cpChanged],
-    [
-      "Category",
-      formatCategoryLabel(saved.category_name, saved.category_archived, true),
-      formatCategoryLabel(draft.catName, draft.catArchived, true),
-      catChanged,
-    ],
-    [
-      "Notes",
-      formatNotes(saved.notes),
-      formatNotes(draft.notes),
-      saved.notes !== draft.notes,
-    ],
-  ];
-  return rows.filter(([, sv, dv, changed]) => changed ?? sv !== dv);
-};
-export const TxDiffs = (p: {
-  diffs: Array<[string, string, string, boolean?]>;
-  left: string;
-  right: string;
-}) =>
-  p.diffs.length > 0 ? (
-    <dl className="tx-meta">
-      {p.diffs.map(([k, sv, dv]) => (
-        <div key={k}>
-          <dt>
-            {k} <span className="archived-tag">Changed</span>
-          </dt>
-          <dd>
-            {p.left}: {sv} · {p.right}: {dv}
-          </dd>
-        </div>
-      ))}
-    </dl>
-  ) : null;
 const sameBody = (tx: S["Transaction"], b: Body) =>
   tx.type === b.type &&
   tx.amount_cents === b.amount_cents &&

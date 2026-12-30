@@ -12,12 +12,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import App from "./App.tsx";
-import {
-  parseAmount,
-  parseDate,
-  parseRetryAfter,
-  validateNotes,
-} from "../features/entry/EntryForm.tsx";
+import { validateNotes } from "../features/entry/EntryForm.tsx";
 import {
   formatEurCents,
   formatRateBps,
@@ -25,6 +20,8 @@ import {
   localTodayISO,
   msUntilNextLocalMidnight,
 } from "../shared/formatting/format.ts";
+import { parseRetryAfter } from "../shared/interactions.tsx";
+import { parseAmount, parseDate } from "../shared/validation.ts";
 
 afterEach(() => {
   vi.useRealTimers();

@@ -5,18 +5,18 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { NavLink, useBlocker, useLocation, useNavigate } from "react-router";
 import { api } from "../api/client.ts";
 import DashboardPage from "../features/dashboard/DashboardPage.tsx";
-import { type EntrySessionProps } from "../features/entry/EntryCategories.tsx";
 import EntryPage from "../features/entry/EntryPage.tsx";
 import ReferencesView from "../features/references/ReferencesView.tsx";
+import TransactionsPage, {
+  type TxUncertainState,
+} from "../features/transactions/TransactionsPage.tsx";
 import {
   ConfirmModal,
   leaveDraftConfirm,
   useRetryCooldown,
   type DraftState,
-} from "../features/entry/EntryForm.tsx";
-import TransactionsPage, {
-  type TxUncertainState,
-} from "../features/transactions/TransactionsPage.tsx";
+  type EntrySessionProps,
+} from "../shared/interactions.tsx";
 
 const RESET_FIELDSET = { border: 0, margin: 0, padding: 0, minWidth: 0 };
 const normalizePath = (p: string | null) => p?.replace(/\/+$/, "") || "/";
