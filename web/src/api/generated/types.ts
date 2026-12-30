@@ -635,7 +635,42 @@ export interface components {
             /** Format: int64 */
             net_cash_flow_cents: number | null;
         };
+        ReportCategory: {
+            id: components["schemas"]["UUIDv4"];
+            name: string;
+            /** @enum {string} */
+            group: "income" | "expense";
+            archived: boolean;
+        };
+        CategoryActivity: {
+            /**
+             * Format: int64
+             * @description Income or signed net expenses, with refunds on their receipt dates.
+             */
+            amount_cents: number;
+            /** Format: int64 */
+            gross_expenses_cents: number;
+            /** Format: int64 */
+            refunds_cents: number;
+            /** Format: int64 */
+            expense_count: number;
+            /** Format: int64 */
+            refund_count: number;
+        };
+        CategoryTrend: {
+            total: components["schemas"]["CategoryActivity"];
+            /**
+             * Format: int64
+             * @description Average across the report's complete months including zeros, or null when none qualify.
+             */
+            average_cents: number | null;
+            /** @description One entry per PeriodReport month in matching order, including months without activity. */
+            months: components["schemas"]["CategoryActivity"][];
+        };
         PeriodReport: {
+            categories: components["schemas"]["ReportCategory"][];
+            /** @description Present for an active report with an eligible selected category. */
+            category?: components["schemas"]["CategoryTrend"];
             today: string;
             /** @enum {string} */
             currency: "EUR";
@@ -1186,6 +1221,8 @@ export interface operations {
                 /** @description Device-local calendar date in YYYY-MM-DD (1900-01-01 through 2100-12-31). */
                 today: string;
                 period: components["schemas"]["ReportPeriod"];
+                /** @description Inspect one Income or Expense category, including archived categories. The overall period figures remain unfiltered. A missing or ineligible ID omits category activity. */
+                category_id?: components["schemas"]["UUIDv4"];
                 /** @description Inclusive custom start date in YYYY-MM-DD (1900-01-01 through 2100-12-31). Required when period is custom; rejected for non-custom periods. */
                 start_date?: string;
                 /** @description Inclusive custom end date in YYYY-MM-DD (1900-01-01 through 2100-12-31, on or after start_date). Required when period is custom; rejected for non-custom periods. */
