@@ -4,6 +4,7 @@ import (
 	"errors"
 	"math/big"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -65,15 +66,7 @@ func TestComputeSummary(t *testing.T) {
 			if err != nil {
 				t.Fatalf("unexpected err: %v", err)
 			}
-			if (got.SavingsRateBps == nil) != (tc.want.SavingsRateBps == nil) || (got.SavingsRateBps != nil && *got.SavingsRateBps != *tc.want.SavingsRateBps) {
-				t.Fatalf("SavingsRateBps = %v, want %v", got.SavingsRateBps, tc.want.SavingsRateBps)
-			}
-			if (got.NetExpensesRateBps == nil) != (tc.want.NetExpensesRateBps == nil) || (got.NetExpensesRateBps != nil && *got.NetExpensesRateBps != *tc.want.NetExpensesRateBps) {
-				t.Fatalf("NetExpensesRateBps = %v, want %v", got.NetExpensesRateBps, tc.want.NetExpensesRateBps)
-			}
-			got.SavingsRateBps, tc.want.SavingsRateBps = nil, nil
-			got.NetExpensesRateBps, tc.want.NetExpensesRateBps = nil, nil
-			if got != tc.want {
+			if !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("got %+v, want %+v", got, tc.want)
 			}
 		})
@@ -175,15 +168,9 @@ func TestDashboardSummarySQLite(t *testing.T) {
 	if empty, err := repSvc.DashboardSummary(t.Context(), "2026-06-12"); err != nil || empty.HistoryState != reports.HistoryEmpty || empty.MonthToDate.StartDate != "2026-06-01" || empty.YearToDate.StartDate != "2026-01-01" || empty.MonthToDate.SavingsRateUnavailableReason != reports.ReasonZeroDenominator {
 		t.Fatalf("empty = %+v, %v", empty, err)
 	}
-	if _, e := repSvc.PeriodReport(t.Context(), reports.PeriodReportInput{Today: "2026-07-10", Period: reports.PeriodThisMonth, StartDate: "2026-07-01"}); !errors.Is(e, transactions.ErrInvalidRequest) {
-		t.Fatalf("non-custom start_date err = %v", e)
-	}
 	var pve *transactions.ValidationError
 	if _, e := repSvc.PeriodReport(t.Context(), reports.PeriodReportInput{Today: "bad", Period: reports.PeriodCustom, StartDate: "2026-06-30", EndDate: "2026-01-01"}); !errors.As(e, &pve) || len(pve.Errors) != 2 || pve.Errors[1].Code != "invalid_range" {
 		t.Fatalf("grouped validation = %v", e)
-	}
-	if _, e := repSvc.PeriodReport(t.Context(), reports.PeriodReportInput{Today: "2026-07-10", Period: "bogus"}); !errors.As(e, &pve) || pve.Errors[0].Code != "invalid_period" {
-		t.Fatalf("period validation = %v", e)
 	}
 	if r, e := repSvc.PeriodReport(t.Context(), reports.PeriodReportInput{Today: "2026-06-12", Period: reports.PeriodAllTime}); e != nil || r.State != reports.ReportEmpty || r.StartDate != "" || r.Totals.NetExpensesRateUnavailableReason != reports.ReasonZeroDenominator || r.Monthly.Averages.IncomeCents != nil {
 		t.Fatalf("empty report = %+v, %v", r, e)
@@ -262,9 +249,6 @@ func TestDashboardSummarySQLite(t *testing.T) {
 		*jj.Monthly.Averages.NetExpensesCents != 68_333 || *jj.Monthly.Averages.SavingsCents != 98_333 || *jj.Monthly.Averages.NetInvestmentsCents != 66_667 || *jj.Monthly.Averages.NetCashFlowCents != 31_667 {
 		t.Fatalf("jan-jun report = %+v, %v", jj, e)
 	}
-	if r, e := repSvc.PeriodReport(t.Context(), reports.PeriodReportInput{Today: "2026-07-10", Period: reports.PeriodLast3Months}); e != nil || r.StartDate != "2026-04-01" || r.Monthly.Months[2].CumulativeSavingsCents != 295_000 {
-		t.Fatalf("last3 = %+v, %v", r, e)
-	}
 	addTx(transactions.TypeRefund, 5_000, "2026-02-01", expCat)
 	retro, err := repSvc.DashboardSummary(t.Context(), "2026-06-12")
 	if err != nil || retro.YearToDate.StartDate != "2026-02-01" || retro.YearToDate.NetExpensesCents != 215_000 ||
@@ -277,8 +261,8 @@ func TestDashboardSummarySQLite(t *testing.T) {
 	if _, err := db.Writer().ExecContext(t.Context(), "UPDATE transactions SET deleted_at = NULL WHERE id = ?", trashedID); err != nil {
 		t.Fatal(err)
 	}
-	if r, e := repSvc.PeriodReport(t.Context(), reports.PeriodReportInput{Today: "2026-07-10", Period: reports.PeriodLast3Months}); e != nil || r.Totals.GrossExpensesCents != 304_900 {
-		t.Fatalf("restored = %+v, %v", r, e)
+	if r, e := repSvc.PeriodReport(t.Context(), reports.PeriodReportInput{Today: "2026-07-10", Period: reports.PeriodLast3Months}); e != nil || r.StartDate != "2026-04-01" || r.Totals.GrossExpensesCents != 304_900 || r.Monthly.Months[2].CumulativeSavingsCents != 195_100 {
+		t.Fatalf("restored last3 = %+v, %v", r, e)
 	}
 	addTx(transactions.TypeIncome, 100, "1900-01-01", incCat)
 	addTx(transactions.TypeExpense, 50, "2100-12-31", expCat)
@@ -353,7 +337,6 @@ func TestResolvePeriodRange(t *testing.T) {
 		{"2026-06-12", "2024-01-01", "2026-06-12", "", "", "2025-01-01", "2025-12-31", reports.PeriodLastYear, true},
 		{"2026-06-12", "2026-03-17", "2026-04-01", "", "", "2026-03-17", "2026-06-12", reports.PeriodAllTime, true},
 		{"2026-06-12", "2026-03-17", "2026-06-12", "2026-01-01", "2026-02-28", "", "", reports.PeriodCustom, false},
-		{"2026-06-12", "2026-03-17", "2026-06-12", "", "", "", "", reports.PeriodLastYear, false},
 		{"1900-01-15", "1900-01-01", "1900-01-15", "", "", "", "", reports.PeriodLastMonth, false},
 	}
 	for _, tc := range cases {

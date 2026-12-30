@@ -56,6 +56,15 @@ export const emptySuggestions = {
   recent_category_ids: { income: [], expense: [], investment: [] },
 };
 
+export const mkMonth = (month: string, complete: boolean, ...n: number[]) => ({
+  month,
+  complete,
+  income_cents: n[0] ?? 0,
+  net_expenses_cents: n[1] ?? 0,
+  savings_cents: n[2] ?? 0,
+  cumulative_savings_cents: n[3] ?? 0,
+});
+
 export const emptyDash = (
   today = "2026-06-12",
   history_state = "empty",

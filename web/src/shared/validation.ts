@@ -37,3 +37,15 @@ export const parseDate = (raw: string): string | null => {
 
 export const validateDate = (raw: string): string | null =>
   parseDate(raw) ? null : "Enter DD/MM/YYYY (1900–2100).";
+
+export const validateDateRangeEnd = (
+  start: string,
+  end: string,
+  required = false,
+): string | null => {
+  const err = required || end.trim() ? validateDate(end) : null;
+  if (err) return err;
+  const s = parseDate(start),
+    e = parseDate(end);
+  return s && e && s > e ? "End date must be on or after start date." : null;
+};

@@ -15,6 +15,7 @@ import {
   fillEntry,
   focusWindow,
   jsonRes,
+  mkMonth as mk,
   renderApp,
   roleBtn,
   stubEntryApi,
@@ -188,14 +189,6 @@ it("dashboard: exact formatting, states, overflow, return and local midnight ref
   expect(screen.queryByText("€999.00")).toBeNull();
   expect(screen.getAllByText("€1,000.00")).toHaveLength(2);
   expect(screen.getAllByText("60.00%")).toHaveLength(2);
-  const mk = (month: string, complete: boolean, ...n: number[]) => ({
-    month,
-    complete,
-    income_cents: n[0] ?? 0,
-    net_expenses_cents: n[1] ?? 0,
-    savings_cents: n[2] ?? 0,
-    cumulative_savings_cents: n[3] ?? 0,
-  });
   const lim = 9_007_199_254_740_991;
   dashResponse = () =>
     jsonRes(

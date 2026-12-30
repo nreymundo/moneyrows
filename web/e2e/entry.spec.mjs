@@ -326,10 +326,9 @@ test("journey 5: bookmarked report login, periods, charts, history and correctio
   page,
   context,
 }, { project }) => {
-  const yr =
-    { "firefox-desktop": "2018", "webkit-iphone": "2019" }[project.name] ??
-    "2020";
   const isPhone = project.name === "webkit-iphone";
+  const yr =
+    project.name === "firefox-desktop" ? "2018" : isPhone ? "2019" : "2020";
   const f = (l) => h.field(page, l);
   const btn = (n) => page.getByRole("button", { name: n });
   const sec = (t) => page.locator("section", { hasText: t });
@@ -374,10 +373,13 @@ test("journey 5: bookmarked report login, periods, charts, history and correctio
   }
   expect(repOnEntry).toBe(0);
   await onRep(() => page.getByRole("link", { name: "Reports" }).click());
+  const flt = page.locator("#report-filters");
   if (isPhone) {
-    await expect(page.locator("#report-filters")).toHaveCount(0);
-    await h.expectFits(btn("Filters"));
-    await btn("Filters").click();
+    const fb = btn("Filters");
+    await expect(flt).toBeHidden();
+    await expect(fb).toHaveAttribute("aria-controls", "report-filters");
+    await h.expectFits(fb);
+    await fb.click();
     await expect(btn("Hide filters")).toHaveAttribute("aria-expanded", "true");
   }
   await onRep(() => f("Reporting period").selectOption("last_3_months"));
@@ -385,14 +387,28 @@ test("journey 5: bookmarked report login, periods, charts, history and correctio
   await f("Reporting period").selectOption("custom");
   await f("Start date").fill(`15/03/${yr}`);
   await f("End date").fill(`30/06/${yr}`);
+  const vp = page.viewportSize();
+  if (isPhone) {
+    await btn("Hide filters").click();
+    await expect(flt).toBeHidden();
+  }
+  if (vp) {
+    const w = isPhone ? 900 : 390;
+    await page.setViewportSize({ width: w, height: vp.height });
+    if (!isPhone) await expect(flt).toBeHidden();
+    await page.setViewportSize(vp);
+  }
+  if (isPhone) await btn("Filters").click();
+  await expect(f("Start date")).toHaveValue(`15/03/${yr}`);
+  await expect(f("End date")).toHaveValue(`30/06/${yr}`);
   await onRep(() => btn("Apply").click());
   await expect(page).toHaveURL(custRe);
   for (const s of ["Gross expenses", "Refunds", "€100.00", "€20.00", "-€6.67"])
     await expect(tbl()).toContainText(s);
   for (const s of ["80.00%", "20.00%", "Net expenses (% of income)"])
     await expect(page.getByText(s)).toBeVisible();
-  const dashLine = '.recharts-reference-line line[stroke-dasharray="6 3"]';
-  await expect(sec("Monthly savings").locator(dashLine)).toHaveCount(1);
+  const dash = '.recharts-reference-line line[stroke-dasharray="6 3"]';
+  await expect(sec("Monthly savings").locator(dash)).toHaveCount(1);
   await page.goBack();
   await expect(page).toHaveURL(/\/reports\?period=last_3_months$/);
   await page.goForward();
@@ -414,11 +430,7 @@ test("journey 5: bookmarked report login, periods, charts, history and correctio
   await onRep(() => page.goBack());
   await expect(page).toHaveURL(custRe);
   for (const s of ["€30.00", "€70.00"]) await expect(tbl()).toContainText(s);
-  for (const t of [
-    "Monthly income vs net expenses",
-    "Monthly savings",
-    "Cumulative savings",
-  ]) {
+  for (const t of ["income vs net expenses", "Monthly savings", "Cumulative"]) {
     const c = sec(t),
       tog = c.getByRole("button", { name: "Show data table" });
     await expect(c.locator("svg.recharts-surface")).toBeVisible();

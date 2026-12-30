@@ -145,7 +145,6 @@ export function DashboardCharts(p: {
   endDate: string;
   isPhone: boolean;
   avgSavings?: number | null;
-  showSavings?: boolean;
   scopeLabel?: string;
 }) {
   const [open, setOpen] = useState({ ie: false, sav: false, cum: false });
@@ -173,14 +172,16 @@ export function DashboardCharts(p: {
       <MonthlyTooltip {...tp} kind={kind} startDate={startDate} />
     ),
   });
-  const avgLines: ChartReferenceLineProps[] = (
-    [
-      [ms.average_income_cents, "teal.8", "6 3"],
-      [ms.average_net_expenses_cents, "orange.8", "2 2"],
-    ] as const
-  ).flatMap(([y, color, strokeDasharray]) =>
-    y === null ? [] : [{ y, color, strokeDasharray, strokeWidth: 2 }],
-  );
+  const refLines = (
+    items: ReadonlyArray<readonly [number | null | undefined, string, string]>,
+  ): ChartReferenceLineProps[] =>
+    items.flatMap(([y, color, strokeDasharray]) =>
+      y == null ? [] : [{ y, color, strokeDasharray, strokeWidth: 2 }],
+    );
+  const avgLines = refLines([
+    [ms.average_income_cents, "teal.8", "6 3"],
+    [ms.average_net_expenses_cents, "orange.8", "2 2"],
+  ]);
   const rows = ms.months.map((m) => ({
     label: `${formatYearMonth(m.month)}${m.complete ? "" : "*"}`,
     inc: m.income_cents,
@@ -207,17 +208,9 @@ export function DashboardCharts(p: {
       {open[k] ? "Hide data table" : "Show data table"}
     </Button>
   );
-  const savAvg: ChartReferenceLineProps[] =
-    p.avgSavings == null
-      ? []
-      : [
-          {
-            y: p.avgSavings,
-            color: "indigo.8",
-            strokeDasharray: "6 3",
-            strokeWidth: 2,
-          },
-        ];
+  const savAvg = refLines([[p.avgSavings, "indigo.8", "6 3"]]);
+  const savFmt = formatOptionalEurCents(p.avgSavings ?? null);
+  const savY = ms.months.map((m) => m.savings_cents).concat(p.avgSavings ?? 0);
   return (
     <Stack gap="md">
       <section className="dash-card" aria-labelledby="dash-monthly-ie">
@@ -262,13 +255,13 @@ export function DashboardCharts(p: {
           />
         )}
       </section>
-      {p.showSavings && (
+      {p.avgSavings !== undefined && (
         <section className="dash-card" aria-labelledby="dash-monthly-sav">
           <Group justify="space-between" align="flex-start" gap="sm" mb="sm">
             <div>
               <h2 id="dash-monthly-sav">Monthly savings</h2>
               <p className="dash-range">
-                {`${fmtStart} – ${formatCalendarDate(endDate)} · Complete-month average (${count}): ${formatOptionalEurCents(p.avgSavings ?? null)}`}
+                {`${fmtStart} – ${formatCalendarDate(endDate)} · Complete-month average (${count}): ${savFmt}`}
               </p>
               <p className="dash-note">
                 {`Bars above zero: positive savings · Bars below zero: negative savings. ${savAvg.length ? "Dashed line: monthly savings average." : "No complete elapsed months qualify; average line omitted."}${incomplete ? " * Incomplete month." : ""}`}
@@ -283,10 +276,7 @@ export function DashboardCharts(p: {
               series={[
                 { name: "sav", label: "Monthly savings", color: "blue.8" },
               ]}
-              yAxisProps={yAxis([
-                ...ms.months.map((m) => m.savings_cents),
-                p.avgSavings ?? 0,
-              ])}
+              yAxisProps={yAxis(savY)}
               barProps={{ isAnimationActive: false }}
               tooltipProps={tip("sav")}
               referenceLines={[zeroLine, ...savAvg]}
@@ -299,10 +289,7 @@ export function DashboardCharts(p: {
               cols={["Monthly savings"]}
               months={ms.months}
               vals={(m) => [m.savings_cents]}
-              foot={[
-                `Complete-month average (${count})`,
-                formatOptionalEurCents(p.avgSavings ?? null),
-              ]}
+              foot={[`Complete-month average (${count})`, savFmt]}
             />
           )}
         </section>

@@ -458,9 +458,9 @@ func TestIntegration(t *testing.T) {
 	for _, bad := range []string{"?today=2026-01-16&period=this_month&extra=1", "?today=2026-01-16&period=this_month&period=all_time", "?today=2026-01-16&period=", "?today=2026-01-16&period=this_month&start_date=2026-01-01"} {
 		request(http.MethodGet, "/api/v1/reports"+bad, sessionB, nil, http.StatusBadRequest)
 	}
-	for _, inv := range []string{"?today=2026-01-16", "?today=2026-01-16&period=secret-p", "?today=2026-01-16&period=custom&start_date=2026-02-01&end_date=2026-01-01"} {
-		invRec := request(http.MethodGet, "/api/v1/reports"+inv, sessionB, nil, http.StatusUnprocessableEntity)
-		require(!strings.Contains(invRec.Body.String(), "secret-p") && strings.Contains(invRec.Body.String(), `"code":"validation_failed"`), "report validation = %s", invRec.Body.String())
+	for _, inv := range [][2]string{{"?today=2026-01-16", `"required"`}, {"?today=2026-01-16&period=secret-p", `"invalid_period"`}, {"?today=2026-01-16&period=custom&start_date=2026-02-01&end_date=2026-01-01", `"invalid_range"`}} {
+		invRec := request(http.MethodGet, "/api/v1/reports"+inv[0], sessionB, nil, http.StatusUnprocessableEntity)
+		require(!strings.Contains(invRec.Body.String(), "secret-p") && strings.Contains(invRec.Body.String(), `"code":"validation_failed"`) && strings.Contains(invRec.Body.String(), inv[1]), "report validation = %s", invRec.Body.String())
 	}
 	repRec := request(http.MethodGet, "/api/v1/reports?today=2026-01-16&period=this_month", sessionB, nil, http.StatusOK)
 	repRaw := repRec.Body.String()

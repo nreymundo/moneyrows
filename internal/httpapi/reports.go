@@ -9,16 +9,12 @@ import (
 )
 
 func toGeneratedPeriod(p reports.PeriodSummary) generated.DashboardPeriodSummary {
-	out := generated.DashboardPeriodSummary{
+	return generated.DashboardPeriodSummary{
 		StartDate: p.StartDate, EndDate: p.EndDate, IncomeCents: p.IncomeCents,
 		NetExpensesCents: p.NetExpensesCents, SavingsCents: p.SavingsCents, SavingsRateBps: p.SavingsRateBps,
-		NetInvestmentsCents: p.NetInvestmentsCents, NetCashFlowCents: p.NetCashFlowCents,
+		SavingsRateUnavailableReason: optReason(p.SavingsRateUnavailableReason),
+		NetInvestmentsCents:          p.NetInvestmentsCents, NetCashFlowCents: p.NetCashFlowCents,
 	}
-	if p.SavingsRateUnavailableReason != "" {
-		r := generated.RateUnavailableReason(p.SavingsRateUnavailableReason)
-		out.SavingsRateUnavailableReason = &r
-	}
-	return out
 }
 
 func toGeneratedMonthly(m reports.MonthlySeries) generated.DashboardMonthlySeries {
