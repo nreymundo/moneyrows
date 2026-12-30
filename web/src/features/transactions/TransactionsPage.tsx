@@ -18,7 +18,9 @@ import { TYPES, type EntrySessionProps } from "../entry/EntryCategories.tsx";
 import {
   ACCESS_DENIED_MSG,
   ConfirmModal,
+  invalidateTransactionViews,
   parseDate,
+  transitionTransaction,
   validateDate,
   withTimeout,
 } from "../entry/EntryForm.tsx";
@@ -190,17 +192,7 @@ export default function TransactionsPage(p: TransactionsPageProps) {
     },
   });
 
-  const invalidateAffected = () => {
-    for (const queryKey of [
-      ["transactions"],
-      ["entry-suggestions"],
-      ["dashboard"],
-      ["references"],
-    ])
-      void qc
-        .cancelQueries({ queryKey })
-        .then(() => qc.invalidateQueries({ queryKey }));
-  };
+  const invalidateAffected = () => invalidateTransactionViews(qc);
 
   const mut = useMutation({
     networkMode: "always",
@@ -220,17 +212,7 @@ export default function TransactionsPage(p: TransactionsPageProps) {
               headers,
               signal,
             });
-          const opts = {
-            params: {
-              path: { id: act.tx.id },
-              header: { "If-Match": act.tx.etag },
-            },
-            headers,
-            signal,
-          };
-          return act.kind === "restore"
-            ? api.POST("/transactions/{id}/restore", opts)
-            : api.POST("/transactions/{id}/trash", opts);
+          return transitionTransaction(act.kind, act.tx, p.csrf, signal);
         });
         const code = r.response.status;
         if (code === 204 || [404, 409, 412, 428].includes(code)) {

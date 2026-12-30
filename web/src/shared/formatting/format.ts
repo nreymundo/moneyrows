@@ -12,6 +12,9 @@ export const formatEurCents = (cents: number): string => {
   return `${sign}€${text}`;
 };
 
+export const formatAmountInput = (cents: number): string =>
+  formatEurCents(cents).replace(/[€,]/g, "");
+
 export const formatRateBps = (bps: number | null): string => {
   if (bps === null) return "—";
   const [sign, text] = formatScaled2(bps);

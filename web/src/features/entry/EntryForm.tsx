@@ -12,10 +12,15 @@ import {
   useCombobox,
 } from "@mantine/core";
 import { useForm } from "@mantine/form";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  useMutation,
+  useQueryClient,
+  type QueryClient,
+} from "@tanstack/react-query";
 import {
   useCallback,
   useEffect,
+  useId,
   useRef,
   useState,
   type FormEvent,
@@ -23,7 +28,12 @@ import {
 } from "react";
 import { api } from "../../api/client.ts";
 import type { components } from "../../api/generated/types.ts";
-import { formatEurCents, localToday } from "../../shared/formatting/format.ts";
+import {
+  formatAmountInput,
+  formatCalendarDate,
+  formatEurCents,
+  localToday,
+} from "../../shared/formatting/format.ts";
 
 export type DraftState = "clean" | "dirty" | "uncertain";
 
@@ -52,12 +62,15 @@ export const ACCESS_DENIED_MSG =
 export function ConfirmModal(p: {
   opened: boolean;
   title: string;
-  body: string;
+  body?: string;
+  children?: ReactNode;
   cancelLabel?: string;
   confirmLabel: string;
   danger?: boolean;
   busy?: boolean;
   confirmDisabled?: boolean;
+  fullScreen?: boolean;
+  returnFocus?: boolean;
   onCancel: () => void;
   onConfirm: () => void;
 }) {
@@ -67,15 +80,18 @@ export function ConfirmModal(p: {
       opened={p.opened}
       onClose={() => !busy && p.onCancel()}
       title={p.title}
+      fullScreen={Boolean(p.fullScreen)}
+      centered={p.fullScreen === false}
       trapFocus
-      returnFocus
+      returnFocus={p.returnFocus ?? true}
       closeOnEscape={!busy}
       closeOnClickOutside={!busy}
       transitionProps={{ duration: 0 }}
       closeButtonProps={{ "aria-label": "Close dialog", disabled: busy }}
     >
-      <Stack gap="sm">
-        <p style={{ overflowWrap: "anywhere" }}>{p.body}</p>
+      <Stack gap="sm" style={{ overflowWrap: "anywhere" }}>
+        {p.body && <p>{p.body}</p>}
+        {p.children}
         <Group gap="sm" justify="flex-end">
           <Button
             type="button"
@@ -102,11 +118,47 @@ export function ConfirmModal(p: {
 
 type S = components["schemas"];
 type F = "amt" | "date" | "cp" | "cat" | "notes";
-type Notice = ["" | "ok" | "err", string];
 type Submission = {
   key: string;
   body: S["CreateTransactionRequest"];
   summary: string;
+  draft: SubmittedDraft;
+};
+export type SubmittedDraft = Omit<EditDraft, "dirty" | "cp">;
+export type ConfirmedEntry = {
+  id: string;
+  summary: string;
+  type: S["TransactionType"];
+  draft: SubmittedDraft;
+};
+export const formatCategoryLabel = (
+  name: string,
+  archived: boolean,
+  explicit = false,
+) =>
+  `${name}${explicit ? (archived ? " [Archived]" : " [Active]") : archived ? " (Archived)" : ""}`;
+export const transitionTransaction = (
+  kind: "trash" | "restore",
+  tx: Pick<S["Transaction"], "id" | "etag">,
+  csrf: string | null,
+  signal: AbortSignal,
+) =>
+  api.POST(`/transactions/{id}/${kind}`, {
+    params: { path: { id: tx.id }, header: { "If-Match": tx.etag } },
+    headers: { "X-CSRF-Token": csrf ?? "" },
+    signal,
+  });
+const TX_VIEWS = [
+  "transactions",
+  "entry-suggestions",
+  "dashboard",
+  "references",
+];
+export const invalidateTransactionViews = (qc: QueryClient) => {
+  for (const k of TX_VIEWS)
+    void qc
+      .cancelQueries({ queryKey: [k] })
+      .then(() => qc.invalidateQueries({ queryKey: [k] }));
 };
 
 const SAVE_TIMEOUT_MS = 15_000;
@@ -115,12 +167,12 @@ const UNCERTAIN_MSG =
 
 export async function withTimeout<T>(
   fn: (signal: AbortSignal) => Promise<T>,
-  ms = SAVE_TIMEOUT_MS,
+  outer?: AbortSignal,
 ): Promise<T> {
   const c = new AbortController();
-  const t = window.setTimeout(() => c.abort(), ms);
+  const t = window.setTimeout(() => c.abort(), SAVE_TIMEOUT_MS);
   try {
-    return await fn(c.signal);
+    return await fn(outer ? AbortSignal.any([c.signal, outer]) : c.signal);
   } finally {
     window.clearTimeout(t);
   }
@@ -157,6 +209,7 @@ export type EditDraft = Record<F, string> & {
   cpId: string | null;
   cpName: string;
   catName: string;
+  catArchived: boolean;
 };
 export type EditAdapter = {
   initial: Record<F, string>;
@@ -260,9 +313,12 @@ export default function EntryForm(p: {
   onDraftStateChange: (state: DraftState) => void;
   onSessionRefresh: () => void;
   onSessionExpired: () => void;
+  onConfirmed?: ((c: ConfirmedEntry) => void) | undefined;
+  onNextDraft?: (() => void) | undefined;
   edit?: EditAdapter | undefined;
 }) {
   const qc = useQueryClient();
+  const catFieldId = useId();
   const [notesOpen, setNotesOpen] = useState(Boolean(p.edit));
   const [sheetOpen, setSheetOpen] = useState(false);
   const [catSearch, setCatSearch] = useState("");
@@ -273,12 +329,11 @@ export default function EntryForm(p: {
   const [conflict, setConflict] = useState(false);
   const cooldown = useRetryCooldown();
   const [abandonOpen, setAbandonOpen] = useState(false);
-  const [notice, setNotice] = useState<Notice>(["", ""]);
+  const [errMsg, setErrMsg] = useState("");
   const [focusField, setFocusField] = useState<F | null>(null);
   const keyRef = useRef<string | null>(null);
   const sheetOpenRef = useRef(false);
   const formRef = useRef<HTMLFormElement>(null);
-  const statusRef = useRef<HTMLParagraphElement>(null);
   const setSheet = (open: boolean) => {
     sheetOpenRef.current = open;
     setSheetOpen(open);
@@ -337,7 +392,7 @@ export default function EntryForm(p: {
   const failUncertain = (v: Submission) => {
     setUncertainSub(v);
     setConflict(false);
-    setNotice(["", ""]);
+    setErrMsg("");
   };
 
   const save = useMutation({
@@ -356,35 +411,37 @@ export default function EntryForm(p: {
       const code = r.response.status;
       if ((code === 201 || code === 200) && r.data?.id) {
         resetDraft();
-        void qc.invalidateQueries({ queryKey: ["entry-suggestions"] });
-        void qc.invalidateQueries({ queryKey: ["transactions"] });
-        void qc.invalidateQueries({ queryKey: ["dashboard"] });
-        return setNotice(["ok", v.summary]);
+        invalidateTransactionViews(qc);
+        setErrMsg("");
+        return p.onConfirmed?.({
+          id: r.data.id,
+          summary: v.summary,
+          type: v.body.type,
+          draft: v.draft,
+        });
       }
       if (code >= 500 || code === 201 || code === 200) return failUncertain(v);
       if (code === 401) return p.onSessionExpired();
       if (code === 403) {
         p.onSessionRefresh();
-        return setNotice(["err", ACCESS_DENIED_MSG]);
+        return setErrMsg(ACCESS_DENIED_MSG);
       }
       if (code === 429)
-        return setNotice([
-          "err",
+        return setErrMsg(
           retryAfterMsg(cooldown.start(r.response.headers.get("Retry-After"))),
-        ]);
+        );
       if (code === 409) {
         setUncertainSub(null);
         setConflict(true);
-        return setNotice([
-          "err",
+        return setErrMsg(
           "This submission key was already saved with different details. Check history before re-entering, or abandon this draft to start a new entry.",
-        ]);
+        );
       }
       setUncertainSub(null);
       setConflict(false);
-      setNotice(["", ""]);
+      setErrMsg("");
       if (applyProblemErrors(r.error)) return;
-      setNotice(["err", "Could not save transaction."]);
+      setErrMsg("Could not save transaction.");
     },
     onError: (_err, v) => failUncertain(v),
   });
@@ -427,13 +484,7 @@ export default function EntryForm(p: {
     ? !locked && p.edit.canSubmit && canSubmit && p.categoriesReady
     : !uncertain && canSubmit && p.categoriesReady;
   const canRetry = uncertain && canSubmit;
-  const errMsg = notice[0] === "err" ? notice[1] : "";
   const alertText = uncertain ? `${errMsg} ${UNCERTAIN_MSG}`.trim() : errMsg;
-
-  useEffect(() => {
-    if (notice[0] === "ok" && notice[1])
-      statusRef.current?.scrollIntoView?.({ block: "nearest" });
-  }, [notice]);
 
   useEffect(() => {
     if (!focusField || locked) return;
@@ -444,12 +495,16 @@ export default function EntryForm(p: {
     }
   }, [focusField, locked, notesOpen]);
 
+  const clearNotice = () => {
+    setErrMsg("");
+    p.onNextDraft?.();
+  };
   const fp = (f: F) => ({
     ...form.getInputProps(f),
     name: f,
     disabled: locked,
     onChange: (e: { currentTarget: { value: string } }) => {
-      setNotice(["", ""]);
+      clearNotice();
       form.setFieldValue(f, e.currentTarget.value);
     },
   });
@@ -458,11 +513,11 @@ export default function EntryForm(p: {
     e.preventDefault();
     if (uncertainSub) {
       if (!canRetry) return;
-      setNotice(["", ""]);
+      setErrMsg("");
       return save.mutate(uncertainSub);
     }
     if (!canSave) return;
-    setNotice(["", ""]);
+    clearNotice();
     const res = form.validate();
     if (res.hasErrors)
       return focusOn(ORDER.find((k) => Boolean(res.errors[k])));
@@ -483,10 +538,21 @@ export default function EntryForm(p: {
     if (p.edit) return p.edit.onSubmitValues(body, applyProblemErrors);
     keyRef.current ??= crypto.randomUUID();
     const cat = p.categories.find((c) => c.id === catId)?.name ?? "";
+    const cpName = selectedCp?.name ?? normName(v.cp);
     save.mutate({
       key: keyRef.current,
       body,
-      summary: `Saved ${formatEurCents(cents)} ${p.typeMeta.prep} ${selectedCp?.name ?? normName(v.cp)} in ${cat}.`,
+      summary: `Saved ${formatEurCents(cents)} ${p.typeMeta.prep} ${cpName} in ${cat}.`,
+      draft: {
+        amt: formatAmountInput(cents),
+        date: formatCalendarDate(body.transaction_date),
+        cpId: selectedCp?.id ?? null,
+        cpName,
+        cat: catId,
+        catName: cat,
+        catArchived: false,
+        notes: v.notes,
+      },
     });
   };
 
@@ -502,7 +568,7 @@ export default function EntryForm(p: {
   const cpMatches = selectedCp ? [] : matchCp(foldSearch(form.values.cp));
 
   const selectCp = (cp: S["Counterparty"]) => {
-    setNotice(["", ""]);
+    clearNotice();
     setSelectedCp(cp);
     form.setFieldValue("cp", cp.name);
     form.clearFieldError("cp");
@@ -524,22 +590,28 @@ export default function EntryForm(p: {
     ) : (
       name
     );
-  const editCatLabel = selectedCat
-    ? `${selectedCat.name}${selectedArchived ? " (Archived)" : ""}`
-    : "None";
+  const editCatName = selectedCat ? selectedCat.name : "None";
   useEffect(() => {
     editOnDraft?.({
       ...form.values,
       dirty: editDirty,
       cpId: selectedCp?.id ?? null,
       cpName: selectedCp?.name ?? normName(form.values.cp),
-      catName: editCatLabel,
+      catName: editCatName,
+      catArchived: selectedArchived,
     });
-  }, [editOnDraft, editDirty, form.values, selectedCp, editCatLabel]);
+  }, [
+    editOnDraft,
+    editDirty,
+    form.values,
+    selectedCp,
+    editCatName,
+    selectedArchived,
+  ]);
   const catDescribedBy =
     [
-      form.errors["cat"] ? "entry-category-error" : "",
-      p.emptyDesc ? "entry-category-description" : "",
+      form.errors["cat"] ? `${catFieldId}-error` : "",
+      p.emptyDesc ? `${catFieldId}-description` : "",
     ]
       .filter(Boolean)
       .join(" ") || undefined;
@@ -566,7 +638,7 @@ export default function EntryForm(p: {
             variant={active ? "filled" : "default"}
             aria-pressed={active}
             onClick={() => {
-              setNotice(["", ""]);
+              clearNotice();
               form.setFieldValue("cat", c.id);
               form.clearFieldError("cat");
               setSheet(false);
@@ -583,13 +655,7 @@ export default function EntryForm(p: {
   return (
     <form ref={formRef} noValidate onSubmit={onSubmit}>
       <Stack gap="sm">
-        {notice[0] === "ok" && notice[1] ? (
-          <p ref={statusRef} role="status">
-            {notice[1]}
-          </p>
-        ) : (
-          alertText && <p role="alert">{alertText}</p>
-        )}
+        {alertText && <p role="alert">{alertText}</p>}
         <TextInput label="Amount (EUR)" inputMode="decimal" {...fp("amt")} />
         <NativeSelect
           label="Transaction type"
@@ -597,7 +663,7 @@ export default function EntryForm(p: {
           disabled={locked}
           data={p.typeOptions}
           onChange={(e) => {
-            setNotice(["", ""]);
+            clearNotice();
             form.clearFieldError("cp");
             p.onTypeChange(e.currentTarget.value as S["TransactionType"], () =>
               form.setFieldValue("cat", ""),
@@ -627,7 +693,7 @@ export default function EntryForm(p: {
               autoComplete="off"
               onChange={(e) => {
                 const next = e.currentTarget.value;
-                setNotice(["", ""]);
+                clearNotice();
                 setSelectedCp(null);
                 form.setFieldValue("cp", next);
                 if (matchCp(foldSearch(next)).length > 0)
@@ -681,14 +747,14 @@ export default function EntryForm(p: {
           </Group>
         )}
         <Input.Wrapper
-          id="entry-category"
+          id={catFieldId}
           label="Category"
           labelElement="label"
           description={p.emptyDesc}
           error={form.errors["cat"]}
         >
           <Button
-            id="entry-category"
+            id={catFieldId}
             name="cat"
             className="entry-choice"
             type="button"
@@ -701,6 +767,7 @@ export default function EntryForm(p: {
             aria-describedby={catDescribedBy}
             disabled={locked}
             onClick={() => {
+              clearNotice();
               setCatSearch("");
               setSheet(true);
             }}
@@ -783,7 +850,10 @@ export default function EntryForm(p: {
             variant="subtle"
             aria-expanded={notesOpen}
             disabled={locked}
-            onClick={() => setNotesOpen((o) => !o)}
+            onClick={() => {
+              clearNotice();
+              setNotesOpen((o) => !o);
+            }}
           >
             {notesOpen ? "Hide notes" : "Add notes"}
           </Button>
@@ -827,7 +897,7 @@ export default function EntryForm(p: {
         onCancel={() => setAbandonOpen(false)}
         onConfirm={() => {
           resetDraft();
-          setNotice(["", ""]);
+          setErrMsg("");
         }}
       />
     </form>
