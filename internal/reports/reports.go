@@ -20,6 +20,8 @@ const (
 type (
 	RateUnavailableReason string
 	HistoryState          string
+	ReportPeriod          string
+	ReportState           string
 )
 
 const (
@@ -28,6 +30,18 @@ const (
 	HistoryActive         HistoryState          = "active"
 	HistoryEmpty          HistoryState          = "empty"
 	HistoryFutureOnly     HistoryState          = "future_only"
+	PeriodThisMonth       ReportPeriod          = "this_month"
+	PeriodLastMonth       ReportPeriod          = "last_month"
+	PeriodLast3Months     ReportPeriod          = "last_3_months"
+	PeriodLast6Months     ReportPeriod          = "last_6_months"
+	PeriodLast12Months    ReportPeriod          = "last_12_months"
+	PeriodYearToDate      ReportPeriod          = "year_to_date"
+	PeriodLastYear        ReportPeriod          = "last_year"
+	PeriodAllTime         ReportPeriod          = "all_time"
+	PeriodCustom          ReportPeriod          = "custom"
+	ReportActive          ReportState           = "active"
+	ReportEmpty           ReportState           = "empty"
+	ReportNoOverlap       ReportState           = "no_overlap"
 )
 
 var (
@@ -40,9 +54,12 @@ type (
 		Income, Expense, Refund, InvestmentContribution, InvestmentWithdrawal int64
 	}
 	PeriodMetrics struct {
-		IncomeCents, NetExpensesCents, SavingsCents, NetInvestmentsCents, NetCashFlowCents int64
-		SavingsRateBps                                                                     *int64
-		SavingsRateUnavailableReason                                                       RateUnavailableReason
+		IncomeCents, GrossExpensesCents, RefundsCents, NetExpensesCents, SavingsCents, NetInvestmentsCents, NetCashFlowCents int64
+		SavingsRateBps, NetExpensesRateBps                                                                                   *int64
+		SavingsRateUnavailableReason, NetExpensesRateUnavailableReason                                                       RateUnavailableReason
+	}
+	PeriodAverages struct {
+		IncomeCents, GrossExpensesCents, RefundsCents, NetExpensesCents, SavingsCents, NetInvestmentsCents, NetCashFlowCents *int64
 	}
 	PeriodSummary struct {
 		StartDate, EndDate string
@@ -54,15 +71,26 @@ type (
 		IncomeCents, NetExpensesCents, SavingsCents, CumulativeSavingsCents int64
 	}
 	MonthlySeries struct {
-		CompleteMonthCount                          int
-		AverageIncomeCents, AverageNetExpensesCents *int64
-		Months                                      []MonthlyPoint
+		CompleteMonthCount int
+		Averages           PeriodAverages
+		Months             []MonthlyPoint
 	}
 	DashboardSummary struct {
 		Today, Currency         string
 		HistoryState            HistoryState
 		MonthToDate, YearToDate PeriodSummary
 		Monthly                 MonthlySeries
+	}
+	PeriodReportInput struct {
+		Today, StartDate, EndDate string
+		Period                    ReportPeriod
+	}
+	PeriodReport struct {
+		Today, Currency, StartDate, EndDate string
+		Period                              ReportPeriod
+		State                               ReportState
+		Totals                              PeriodMetrics
+		Monthly                             MonthlySeries
 	}
 	Service struct {
 		reader  *sql.DB
@@ -109,6 +137,45 @@ func MonthComplete(year int, month time.Month, effectiveStart, effectiveEnd, tod
 	return first.Format("2006-01-02") >= effectiveStart && lastDay <= effectiveEnd && lastDay < today
 }
 
+var precedingMonths = map[ReportPeriod]int{
+	PeriodLastMonth: 1, PeriodLast3Months: 3, PeriodLast6Months: 6, PeriodLast12Months: 12,
+}
+
+func ResolvePeriodRange(today string, period ReportPeriod, customStart, customEnd, earliest, latest string) (string, string, bool) {
+	if earliest == "" || latest == "" {
+		return "", "", false
+	}
+	horizon := max(today, latest)
+	if period == PeriodAllTime {
+		return earliest, horizon, true
+	}
+	t, err := time.Parse("2006-01-02", today)
+	if err != nil {
+		return "", "", false
+	}
+	first := time.Date(t.Year(), t.Month(), 1, 0, 0, 0, 0, time.UTC)
+	reqStart, reqEnd := "", ""
+	if n, ok := precedingMonths[period]; ok {
+		reqStart, reqEnd = first.AddDate(0, -n, 0).Format("2006-01-02"), first.AddDate(0, 0, -1).Format("2006-01-02")
+	} else if period == PeriodThisMonth {
+		reqStart, reqEnd = first.Format("2006-01-02"), first.AddDate(0, 1, -1).Format("2006-01-02")
+	} else if period == PeriodYearToDate {
+		reqStart, reqEnd = today[:4]+"-01-01", today
+	} else if period == PeriodLastYear {
+		y := t.Year() - 1
+		reqStart, reqEnd = time.Date(y, 1, 1, 0, 0, 0, 0, time.UTC).Format("2006-01-02"), time.Date(y, 12, 31, 0, 0, 0, 0, time.UTC).Format("2006-01-02")
+	} else if period == PeriodCustom {
+		reqStart, reqEnd = customStart, customEnd
+	}
+	if reqStart == "" || reqEnd == "" {
+		return "", "", false
+	}
+	if start, end := max(reqStart, earliest), min(reqEnd, horizon); start <= end {
+		return start, end, true
+	}
+	return "", "", false
+}
+
 func ComputeMonthlySeries(effectiveStart, effectiveEnd, today string, byMonth map[string]TypeSums) (MonthlySeries, error) {
 	if effectiveStart == "" || effectiveEnd == "" || effectiveStart > effectiveEnd {
 		return MonthlySeries{Months: []MonthlyPoint{}}, nil
@@ -119,29 +186,47 @@ func ComputeMonthlySeries(effectiveStart, effectiveEnd, today string, byMonth ma
 		return MonthlySeries{}, err
 	}
 	var months []MonthlyPoint
-	var cum, compInc, compExp int64
+	var cum int64
+	var comp TypeSums
 	completeCount := 0
 	for cur := time.Date(startT.Year(), startT.Month(), 1, 0, 0, 0, 0, time.UTC); !cur.After(endT); cur = cur.AddDate(0, 1, 0) {
 		ym := cur.Format("2006-01")
-		m, err := ComputeSummary(byMonth[ym])
+		raw := byMonth[ym]
+		m, err := ComputeSummary(raw)
 		if err = errors.Join(err, addSafe(&cum, m.SavingsCents)); err != nil {
 			return MonthlySeries{}, err
 		}
 		complete := MonthComplete(cur.Year(), cur.Month(), effectiveStart, effectiveEnd, today)
 		if complete {
 			completeCount++
-			if err := errors.Join(addSafe(&compInc, m.IncomeCents), addSafe(&compExp, m.NetExpensesCents)); err != nil {
+			if err := errors.Join(
+				addSafe(&comp.Income, raw.Income), addSafe(&comp.Expense, raw.Expense),
+				addSafe(&comp.Refund, raw.Refund), addSafe(&comp.InvestmentContribution, raw.InvestmentContribution),
+				addSafe(&comp.InvestmentWithdrawal, raw.InvestmentWithdrawal),
+			); err != nil {
 				return MonthlySeries{}, err
 			}
 		}
 		months = append(months, MonthlyPoint{ym, complete, m.IncomeCents, m.NetExpensesCents, m.SavingsCents, cum})
 	}
-	avgInc, iErr := ComputeMonthlyAverage(compInc, completeCount)
-	avgExp, xErr := ComputeMonthlyAverage(compExp, completeCount)
-	if err := errors.Join(iErr, xErr); err != nil {
+	if completeCount == 0 {
+		return MonthlySeries{Months: months}, nil
+	}
+	cm, err := ComputeSummary(comp)
+	if err != nil {
 		return MonthlySeries{}, err
 	}
-	return MonthlySeries{completeCount, avgInc, avgExp, months}, nil
+	var avg PeriodAverages
+	avgVals := [7]int64{cm.IncomeCents, cm.GrossExpensesCents, cm.RefundsCents, cm.NetExpensesCents, cm.SavingsCents, cm.NetInvestmentsCents, cm.NetCashFlowCents}
+	avgDsts := [7]**int64{&avg.IncomeCents, &avg.GrossExpensesCents, &avg.RefundsCents, &avg.NetExpensesCents, &avg.SavingsCents, &avg.NetInvestmentsCents, &avg.NetCashFlowCents}
+	for i, val := range avgVals {
+		v, e := ComputeMonthlyAverage(val, completeCount)
+		if e != nil {
+			return MonthlySeries{}, e
+		}
+		*avgDsts[i] = v
+	}
+	return MonthlySeries{completeCount, avg, months}, nil
 }
 
 func ComputeRateBps(numerator, denominator int64) (*int64, RateUnavailableReason) {
@@ -184,9 +269,12 @@ func ComputeSummary(sums TypeSums) (PeriodMetrics, error) {
 		return PeriodMetrics{}, ErrMonetaryOverflow
 	}
 	rate, reason := ComputeRateBps(sav, sums.Income)
+	expRate, expReason := ComputeRateBps(netExp, sums.Income)
 	return PeriodMetrics{
-		IncomeCents: sums.Income, NetExpensesCents: netExp, SavingsCents: sav,
+		IncomeCents: sums.Income, GrossExpensesCents: sums.Expense, RefundsCents: sums.Refund,
+		NetExpensesCents: netExp, SavingsCents: sav,
 		SavingsRateBps: rate, SavingsRateUnavailableReason: reason,
+		NetExpensesRateBps: expRate, NetExpensesRateUnavailableReason: expReason,
 		NetInvestmentsCents: netInv, NetCashFlowCents: cash,
 	}, nil
 }
@@ -208,34 +296,82 @@ func addTypeSum(dst *TypeSums, txType transactions.TransactionType, cents int64)
 	}
 }
 
-func (s *Service) DashboardSummary(ctx context.Context, today string) (DashboardSummary, error) {
+func aggregateMonthRows(rows []sqlcdb.SumByMonthAndTypeRow) (map[string]TypeSums, TypeSums, error) {
+	byMonth := make(map[string]TypeSums, len(rows))
+	var total TypeSums
+	for _, r := range rows {
+		ms := byMonth[r.Month]
+		txType := transactions.TransactionType(r.TransactionType)
+		if err := errors.Join(addTypeSum(&ms, txType, r.TotalCents), addTypeSum(&total, txType, r.TotalCents)); err != nil {
+			return nil, TypeSums{}, err
+		}
+		byMonth[r.Month] = ms
+	}
+	return byMonth, total, nil
+}
+
+func validDateField(field, value string, errs *[]transactions.FieldError) bool {
 	code := "required"
-	if today != "" {
-		code = transactions.ValidateCalendarDate(today)
+	if value != "" {
+		code = transactions.ValidateCalendarDate(value)
 	}
 	if code != "" {
-		return DashboardSummary{}, &transactions.ValidationError{Errors: []transactions.FieldError{{Field: "today", Code: code}}}
+		*errs = append(*errs, transactions.FieldError{Field: field, Code: code})
 	}
+	return code == ""
+}
+
+func (s *Service) readSnapshot(ctx context.Context, op string, rangeFor func(sqlcdb.GetActiveDateBoundsRow) (string, string, bool)) (bounds sqlcdb.GetActiveDateBoundsRow, byMonth map[string]TypeSums, total TypeSums, ok bool, err error) {
 	qCtx, cancel := context.WithTimeout(ctx, dbTimeout)
 	defer cancel()
-	start := time.Now()
-	var sqlErr error
-	defer func() { s.metrics.ObserveSQLOperation("get_dashboard_summary", start, sqlErr) }()
-	fail := func(e error) (DashboardSummary, error) { sqlErr = e; return DashboardSummary{}, e }
-
+	start, sqlErr := time.Now(), error(nil)
+	defer func() { s.metrics.ObserveSQLOperation(op, start, sqlErr) }()
 	tx, err := s.reader.BeginTx(qCtx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return fail(err)
+		sqlErr = err
+		return
 	}
 	defer func() { _ = tx.Rollback() }()
 	q := sqlcdb.New(tx)
-
-	earliest, err := q.GetEarliestActiveDate(qCtx)
+	if bounds, err = q.GetActiveDateBounds(qCtx); err != nil {
+		sqlErr = err
+		return
+	}
+	qStart, qEnd, active := rangeFor(bounds)
+	if !active {
+		return
+	}
+	rows, err := q.SumByMonthAndType(qCtx, qStart, qEnd)
 	if err != nil {
-		return fail(err)
+		sqlErr = err
+		return
+	}
+	if byMonth, total, err = aggregateMonthRows(rows); err != nil {
+		if !errors.Is(err, ErrMonetaryOverflow) {
+			sqlErr = err
+		}
+		return
+	}
+	return bounds, byMonth, total, true, nil
+}
+
+func (s *Service) DashboardSummary(ctx context.Context, today string) (DashboardSummary, error) {
+	var errs []transactions.FieldError
+	if !validDateField("today", today, &errs) {
+		return DashboardSummary{}, &transactions.ValidationError{Errors: errs}
 	}
 	monthStart, yearStart := today[:7]+"-01", today[:4]+"-01-01"
-	if earliest == "" || earliest > today {
+	bounds, byMonth, ytdSums, active, err := s.readSnapshot(ctx, "get_dashboard_summary", func(b sqlcdb.GetActiveDateBoundsRow) (string, string, bool) {
+		if b.EarliestDate == "" || b.EarliestDate > today {
+			return "", "", false
+		}
+		return yearStart, today, true
+	})
+	if err != nil {
+		return DashboardSummary{}, err
+	}
+	earliest := bounds.EarliestDate
+	if !active {
 		state := HistoryEmpty
 		if earliest > today {
 			state = HistoryFutureOnly
@@ -247,24 +383,6 @@ func (s *Service) DashboardSummary(ctx context.Context, today string) (Dashboard
 			YearToDate:  PeriodSummary{StartDate: yearStart, EndDate: today, PeriodMetrics: zero},
 			Monthly:     MonthlySeries{Months: []MonthlyPoint{}},
 		}, nil
-	}
-
-	rows, err := q.SumYearToDateByMonthAndType(qCtx, yearStart, today)
-	if err != nil {
-		return fail(err)
-	}
-	byMonth := map[string]TypeSums{}
-	var ytdSums TypeSums
-	for _, r := range rows {
-		ms := byMonth[r.Month]
-		txType := transactions.TransactionType(r.TransactionType)
-		if err := errors.Join(addTypeSum(&ms, txType, r.TotalCents), addTypeSum(&ytdSums, txType, r.TotalCents)); err != nil {
-			if errors.Is(err, ErrMonetaryOverflow) {
-				return DashboardSummary{}, ErrMonetaryOverflow
-			}
-			return fail(err)
-		}
-		byMonth[r.Month] = ms
 	}
 	ytdStart := max(yearStart, earliest)
 	mtd, mErr := ComputeSummary(byMonth[today[:7]])
@@ -279,4 +397,56 @@ func (s *Service) DashboardSummary(ctx context.Context, today string) (Dashboard
 		YearToDate:  PeriodSummary{StartDate: ytdStart, EndDate: today, PeriodMetrics: ytd},
 		Monthly:     monthly,
 	}, nil
+}
+
+func validateReportInput(in PeriodReportInput) error {
+	if in.Period != PeriodCustom && (in.StartDate != "" || in.EndDate != "") {
+		return transactions.ErrInvalidRequest
+	}
+	var errs []transactions.FieldError
+	validDateField("today", in.Today, &errs)
+	if in.Period == "" {
+		errs = append(errs, transactions.FieldError{Field: "period", Code: "required"})
+	} else if _, ok := precedingMonths[in.Period]; !ok && in.Period != PeriodThisMonth && in.Period != PeriodYearToDate && in.Period != PeriodLastYear && in.Period != PeriodAllTime && in.Period != PeriodCustom {
+		errs = append(errs, transactions.FieldError{Field: "period", Code: "invalid_period"})
+	}
+	if in.Period == PeriodCustom {
+		sOK, eOK := validDateField("start_date", in.StartDate, &errs), validDateField("end_date", in.EndDate, &errs)
+		if sOK && eOK && in.StartDate > in.EndDate {
+			errs = append(errs, transactions.FieldError{Field: "end_date", Code: "invalid_range"})
+		}
+	}
+	if len(errs) > 0 {
+		return &transactions.ValidationError{Errors: errs}
+	}
+	return nil
+}
+
+func (s *Service) PeriodReport(ctx context.Context, in PeriodReportInput) (PeriodReport, error) {
+	if err := validateReportInput(in); err != nil {
+		return PeriodReport{}, err
+	}
+	var effStart, effEnd string
+	bounds, byMonth, totalSums, active, err := s.readSnapshot(ctx, "get_period_report", func(b sqlcdb.GetActiveDateBoundsRow) (string, string, bool) {
+		var ok bool
+		effStart, effEnd, ok = ResolvePeriodRange(in.Today, in.Period, in.StartDate, in.EndDate, b.EarliestDate, b.LatestDate)
+		return effStart, effEnd, ok
+	})
+	if err != nil {
+		return PeriodReport{}, err
+	}
+	out := PeriodReport{Today: in.Today, Currency: "EUR", Period: in.Period, State: ReportEmpty, Totals: PeriodMetrics{SavingsRateUnavailableReason: ReasonZeroDenominator, NetExpensesRateUnavailableReason: ReasonZeroDenominator}, Monthly: MonthlySeries{Months: []MonthlyPoint{}}}
+	if !active {
+		if bounds.EarliestDate != "" {
+			out.State = ReportNoOverlap
+		}
+		return out, nil
+	}
+	totals, tErr := ComputeSummary(totalSums)
+	monthly, mErr := ComputeMonthlySeries(effStart, effEnd, in.Today, byMonth)
+	if err := errors.Join(tErr, mErr); err != nil {
+		return PeriodReport{}, err
+	}
+	out.State, out.StartDate, out.EndDate, out.Totals, out.Monthly = ReportActive, effStart, effEnd, totals, monthly
+	return out, nil
 }

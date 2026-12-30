@@ -25,7 +25,7 @@ type Period = S["DashboardPeriodSummary"];
 type MonthPoint = S["DashboardMonth"];
 type TooltipRow = { payload?: { raw?: MonthPoint; start?: boolean } };
 
-const completeCount = (n: number) =>
+export const completeCount = (n: number) =>
   `${n} complete ${n === 1 ? "month" : "months"}`;
 const avgSummary = (ms: S["DashboardMonthlySeries"]) =>
   `Complete-month averages (${completeCount(ms.complete_month_count)}): Income ${formatOptionalEurCents(ms.average_income_cents)} · Net expenses ${formatOptionalEurCents(ms.average_net_expenses_cents)}`;
@@ -38,7 +38,7 @@ const yDomain = (vals: number[]): [number, number] => {
 export function MonthlyTooltip(p: {
   active?: boolean | undefined;
   payload?: readonly unknown[] | undefined;
-  kind: "ie" | "cum";
+  kind: "ie" | "sav" | "cum";
   startDate: string;
 }) {
   const row = p.active
@@ -53,10 +53,12 @@ export function MonthlyTooltip(p: {
           ["Income", m.income_cents],
           ["Net expenses", m.net_expenses_cents],
         ]
-      : [
-          ["Monthly savings", m.savings_cents],
-          ["Cumulative savings", m.cumulative_savings_cents],
-        ];
+      : p.kind === "sav"
+        ? [["Monthly savings", m.savings_cents]]
+        : [
+            ["Monthly savings", m.savings_cents],
+            ["Cumulative savings", m.cumulative_savings_cents],
+          ];
   return (
     <div className="dash-tooltip">
       <p className="dash-val">
@@ -74,10 +76,10 @@ export function MonthlyTooltip(p: {
 function MonthTable(p: {
   id: string;
   caption: string;
-  cols: [string, string];
+  cols: string[];
   months: MonthPoint[];
-  vals: (m: MonthPoint) => [number, number];
-  foot?: [string, string, string];
+  vals: (m: MonthPoint) => number[];
+  foot?: [string, ...string[]];
 }) {
   return (
     <Box
@@ -100,7 +102,7 @@ function MonthTable(p: {
         </thead>
         <tbody>
           {p.months.map((m) => {
-            const [a, b] = p.vals(m);
+            const vals = p.vals(m);
             return (
               <tr key={m.month}>
                 <th scope="row">{formatYearMonth(m.month)}</th>
@@ -109,8 +111,11 @@ function MonthTable(p: {
                     {m.complete ? "Complete" : "Incomplete"}
                   </span>
                 </td>
-                <td className="tx-nowrap dash-val">{formatEurCents(a)}</td>
-                <td className="tx-nowrap dash-val">{formatEurCents(b)}</td>
+                {vals.map((v, i) => (
+                  <td key={p.cols[i]} className="tx-nowrap dash-val">
+                    {formatEurCents(v)}
+                  </td>
+                ))}
               </tr>
             );
           })}
@@ -121,8 +126,11 @@ function MonthTable(p: {
               <th scope="row" colSpan={2}>
                 {p.foot[0]}
               </th>
-              <td className="tx-nowrap dash-val">{p.foot[1]}</td>
-              <td className="tx-nowrap dash-val">{p.foot[2]}</td>
+              {p.foot.slice(1).map((v, i) => (
+                <td key={p.cols[i]} className="tx-nowrap dash-val">
+                  {v}
+                </td>
+              ))}
             </tr>
           </tfoot>
         )}
@@ -131,14 +139,17 @@ function MonthTable(p: {
   );
 }
 
-function DashboardCharts(p: {
+export function DashboardCharts(p: {
   monthly: S["DashboardMonthlySeries"];
   startDate: string;
   endDate: string;
   isPhone: boolean;
+  avgSavings?: number | null;
+  scopeLabel?: string;
 }) {
-  const [open, setOpen] = useState({ ie: false, cum: false });
+  const [open, setOpen] = useState({ ie: false, sav: false, cum: false });
   const { monthly: ms, startDate, endDate, isPhone } = p;
+  const scope = p.scopeLabel ?? "Year-to-date";
   if (!ms.months.length) return null;
   const incomplete = ms.months.some((m) => !m.complete);
   const count = completeCount(ms.complete_month_count);
@@ -156,23 +167,26 @@ function DashboardCharts(p: {
     width: yWidth,
     tickFormatter: formatAxisTick,
   });
-  const tip = (kind: "ie" | "cum") => ({
+  const tip = (kind: "ie" | "sav" | "cum") => ({
     content: (tp: { active?: boolean; payload?: readonly unknown[] }) => (
       <MonthlyTooltip {...tp} kind={kind} startDate={startDate} />
     ),
   });
-  const avgLines: ChartReferenceLineProps[] = (
-    [
-      [ms.average_income_cents, "teal.8", "6 3"],
-      [ms.average_net_expenses_cents, "orange.8", "2 2"],
-    ] as const
-  ).flatMap(([y, color, strokeDasharray]) =>
-    y === null ? [] : [{ y, color, strokeDasharray, strokeWidth: 2 }],
-  );
+  const refLines = (
+    items: ReadonlyArray<readonly [number | null | undefined, string, string]>,
+  ): ChartReferenceLineProps[] =>
+    items.flatMap(([y, color, strokeDasharray]) =>
+      y == null ? [] : [{ y, color, strokeDasharray, strokeWidth: 2 }],
+    );
+  const avgLines = refLines([
+    [ms.average_income_cents, "teal.8", "6 3"],
+    [ms.average_net_expenses_cents, "orange.8", "2 2"],
+  ]);
   const rows = ms.months.map((m) => ({
     label: `${formatYearMonth(m.month)}${m.complete ? "" : "*"}`,
     inc: m.income_cents,
     exp: m.net_expenses_cents,
+    sav: m.savings_cents,
     cum: m.cumulative_savings_cents,
     raw: m,
   }));
@@ -183,7 +197,7 @@ function DashboardCharts(p: {
   ];
   const fmtStart = formatCalendarDate(startDate);
   const zeroLine = { y: 0, color: "gray.5" };
-  const toggleBtn = (k: "ie" | "cum") => (
+  const toggleBtn = (k: "ie" | "sav" | "cum") => (
     <Button
       type="button"
       variant="default"
@@ -194,6 +208,9 @@ function DashboardCharts(p: {
       {open[k] ? "Hide data table" : "Show data table"}
     </Button>
   );
+  const savAvg = refLines([[p.avgSavings, "indigo.8", "6 3"]]);
+  const savFmt = formatOptionalEurCents(p.avgSavings ?? null);
+  const savY = ms.months.map((m) => m.savings_cents).concat(p.avgSavings ?? 0);
   return (
     <Stack gap="md">
       <section className="dash-card" aria-labelledby="dash-monthly-ie">
@@ -226,7 +243,7 @@ function DashboardCharts(p: {
         {open.ie && (
           <MonthTable
             id="dash-ie-table"
-            caption="Year-to-date monthly income and net expenses"
+            caption={`${scope} monthly income and net expenses`}
             cols={["Income", "Net expenses"]}
             months={ms.months}
             vals={(m) => [m.income_cents, m.net_expenses_cents]}
@@ -238,12 +255,51 @@ function DashboardCharts(p: {
           />
         )}
       </section>
+      {p.avgSavings !== undefined && (
+        <section className="dash-card" aria-labelledby="dash-monthly-sav">
+          <Group justify="space-between" align="flex-start" gap="sm" mb="sm">
+            <div>
+              <h2 id="dash-monthly-sav">Monthly savings</h2>
+              <p className="dash-range">
+                {`${fmtStart} – ${formatCalendarDate(endDate)} · Complete-month average (${count}): ${savFmt}`}
+              </p>
+              <p className="dash-note">
+                {`Bars above zero: positive savings · Bars below zero: negative savings. ${savAvg.length ? "Dashed line: monthly savings average." : "No complete elapsed months qualify; average line omitted."}${incomplete ? " * Incomplete month." : ""}`}
+              </p>
+            </div>
+            {toggleBtn("sav")}
+          </Group>
+          <div className="dash-chart-box">
+            <BarChart
+              {...shared}
+              data={rows}
+              series={[
+                { name: "sav", label: "Monthly savings", color: "blue.8" },
+              ]}
+              yAxisProps={yAxis(savY)}
+              barProps={{ isAnimationActive: false }}
+              tooltipProps={tip("sav")}
+              referenceLines={[zeroLine, ...savAvg]}
+            />
+          </div>
+          {open.sav && (
+            <MonthTable
+              id="dash-sav-table"
+              caption={`${scope} monthly savings`}
+              cols={["Monthly savings"]}
+              months={ms.months}
+              vals={(m) => [m.savings_cents]}
+              foot={[`Complete-month average (${count})`, savFmt]}
+            />
+          )}
+        </section>
+      )}
       <section className="dash-card" aria-labelledby="dash-monthly-cum">
         <Group justify="space-between" align="flex-start" gap="sm" mb="sm">
           <div>
             <h2 id="dash-monthly-cum">Cumulative savings</h2>
             <p className="dash-range">
-              {`Starts at ${formatEurCents(0)} on ${fmtStart} · Running year-to-date total without an average line.`}
+              {`Starts at ${formatEurCents(0)} on ${fmtStart} · Running ${scope.toLowerCase()} total without an average line.`}
             </p>
             {incomplete && <p className="dash-note">* Incomplete month.</p>}
           </div>
@@ -269,7 +325,7 @@ function DashboardCharts(p: {
         {open.cum && (
           <MonthTable
             id="dash-cum-table"
-            caption={`Year-to-date cumulative savings starting at ${formatEurCents(0)} on ${fmtStart}`}
+            caption={`${scope} cumulative savings starting at ${formatEurCents(0)} on ${fmtStart}`}
             cols={["Monthly savings", "Cumulative savings"]}
             months={ms.months}
             vals={(m) => [m.savings_cents, m.cumulative_savings_cents]}
@@ -280,7 +336,9 @@ function DashboardCharts(p: {
   );
 }
 
-const RATE_REASON: Record<S["RateUnavailableReason"], string> = {
+export const OVERFLOW_MSG =
+  "Financial totals exceed the supported precision limit (±€90,071,992,547,409.91) and cannot be displayed accurately.";
+export const RATE_REASON: Record<S["RateUnavailableReason"], string> = {
   zero_denominator: "Unavailable: no income in this period.",
   overflow: "Unavailable: percentage exceeds supported limit.",
 };
@@ -333,25 +391,31 @@ function PeriodCard({
   );
 }
 
-export default function DashboardPage(p: {
-  isPhone: boolean;
-  onSessionExpired: () => void;
-}) {
+export function useReportQuery<T>(
+  queryKey: readonly unknown[],
+  today: string,
+  setToday: (next: string) => void,
+  onSessionExpired: () => void,
+  fetchFn: (signal: AbortSignal) => Promise<{
+    response: Response;
+    data?: T | undefined;
+    error?: unknown;
+  }>,
+  enabled = true,
+) {
   const qc = useQueryClient();
-  const [today, setToday] = useState(() => localTodayISO());
-  const dash = useQuery({
-    queryKey: ["dashboard", today],
+  const keyJson = JSON.stringify(queryKey);
+  const q = useQuery({
+    queryKey,
+    enabled,
     retry: false,
     staleTime: 0,
     refetchOnWindowFocus: false,
     queryFn: async ({ signal }) => {
-      const r = await api.GET("/dashboard", {
-        params: { query: { today } },
-        signal,
-      });
+      const r = await fetchFn(signal);
       if (r.response.status === 200 && r.data) return r.data;
       if (r.response.status === 401) {
-        p.onSessionExpired();
+        onSessionExpired();
         throw new Error("unauthorized");
       }
       if (
@@ -362,8 +426,7 @@ export default function DashboardPage(p: {
       throw new Error("unavailable");
     },
   });
-
-  const { refetch } = dash;
+  const { refetch } = q;
   useEffect(() => {
     let mounted = true;
     let timer = 0;
@@ -380,11 +443,11 @@ export default function DashboardPage(p: {
       if (next !== today) setToday(next);
       else {
         arm();
-        void qc
-          .cancelQueries({ queryKey: ["dashboard", today], exact: true })
-          .then(() => {
-            if (mounted) void refetch({ cancelRefetch: true });
-          });
+        if (!enabled) return;
+        const k = JSON.parse(keyJson) as unknown[];
+        void qc.cancelQueries({ queryKey: k, exact: true }).then(() => {
+          if (mounted) void refetch({ cancelRefetch: true });
+        });
       }
     };
     const onVisible = () => {
@@ -399,7 +462,22 @@ export default function DashboardPage(p: {
       window.removeEventListener("focus", refresh);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [today, refetch, qc]);
+  }, [today, setToday, refetch, qc, keyJson, enabled]);
+  return q;
+}
+
+export default function DashboardPage(p: {
+  isPhone: boolean;
+  onSessionExpired: () => void;
+}) {
+  const [today, setToday] = useState(() => localTodayISO());
+  const dash = useReportQuery(
+    ["dashboard", today],
+    today,
+    setToday,
+    p.onSessionExpired,
+    (signal) => api.GET("/dashboard", { params: { query: { today } }, signal }),
+  );
 
   const data = dash.data;
   const overflow =
@@ -415,11 +493,7 @@ export default function DashboardPage(p: {
       {dash.isLoading && <p role="status">Loading dashboard…</p>}
       {dash.isError && (
         <div role="alert">
-          <p>
-            {overflow
-              ? "Financial totals exceed the supported precision limit (±€90,071,992,547,409.91) and cannot be displayed accurately."
-              : "Could not load dashboard summary."}
-          </p>
+          <p>{overflow ? OVERFLOW_MSG : "Could not load dashboard summary."}</p>
           {!overflow && (
             <Button onClick={() => void dash.refetch()}>Retry</Button>
           )}

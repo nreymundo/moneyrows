@@ -9,16 +9,12 @@ import (
 )
 
 func toGeneratedPeriod(p reports.PeriodSummary) generated.DashboardPeriodSummary {
-	out := generated.DashboardPeriodSummary{
+	return generated.DashboardPeriodSummary{
 		StartDate: p.StartDate, EndDate: p.EndDate, IncomeCents: p.IncomeCents,
 		NetExpensesCents: p.NetExpensesCents, SavingsCents: p.SavingsCents, SavingsRateBps: p.SavingsRateBps,
-		NetInvestmentsCents: p.NetInvestmentsCents, NetCashFlowCents: p.NetCashFlowCents,
+		SavingsRateUnavailableReason: optReason(p.SavingsRateUnavailableReason),
+		NetInvestmentsCents:          p.NetInvestmentsCents, NetCashFlowCents: p.NetCashFlowCents,
 	}
-	if p.SavingsRateUnavailableReason != "" {
-		r := generated.RateUnavailableReason(p.SavingsRateUnavailableReason)
-		out.SavingsRateUnavailableReason = &r
-	}
-	return out
 }
 
 func toGeneratedMonthly(m reports.MonthlySeries) generated.DashboardMonthlySeries {
@@ -31,28 +27,77 @@ func toGeneratedMonthly(m reports.MonthlySeries) generated.DashboardMonthlySerie
 		}
 	}
 	return generated.DashboardMonthlySeries{
-		CompleteMonthCount: m.CompleteMonthCount, AverageIncomeCents: m.AverageIncomeCents,
-		AverageNetExpensesCents: m.AverageNetExpensesCents, Months: months,
+		CompleteMonthCount: m.CompleteMonthCount, AverageIncomeCents: m.Averages.IncomeCents,
+		AverageNetExpensesCents: m.Averages.NetExpensesCents, Months: months,
 	}
 }
 
-func (h *Handler) GetDashboard(w http.ResponseWriter, r *http.Request) {
+func optReason(r reports.RateUnavailableReason) *generated.RateUnavailableReason {
+	if r == "" {
+		return nil
+	}
+	v := generated.RateUnavailableReason(r)
+	return &v
+}
+
+func (h *Handler) parseReportQuery(r *http.Request, fields map[string]*string) error {
 	if _, err := h.auth.Session(r); err != nil {
-		writeProblem(w, err)
-		return
+		return err
 	}
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil {
-		writeProblem(w, errInvalidRequest)
+		return errInvalidRequest
+	}
+	for key, vals := range query {
+		dst := fields[key]
+		if dst == nil || len(vals) != 1 || vals[0] == "" {
+			return errInvalidRequest
+		}
+		*dst = vals[0]
+	}
+	return nil
+}
+
+func (h *Handler) GetReport(w http.ResponseWriter, r *http.Request) {
+	in, period := reports.PeriodReportInput{}, ""
+	if err := h.parseReportQuery(r, map[string]*string{"today": &in.Today, "period": &period, "start_date": &in.StartDate, "end_date": &in.EndDate}); err != nil {
+		writeProblem(w, err)
 		return
 	}
+	in.Period = reports.ReportPeriod(period)
+	rep, err := h.reports.PeriodReport(r.Context(), in)
+	if err != nil {
+		writeProblem(w, err)
+		return
+	}
+	var startPtr, endPtr *string
+	if rep.StartDate != "" {
+		startPtr, endPtr = &rep.StartDate, &rep.EndDate
+	}
+	a, t := rep.Monthly.Averages, rep.Totals
+	writeJSON(w, http.StatusOK, generated.PeriodReport{
+		Today: rep.Today, Currency: generated.PeriodReportCurrency(rep.Currency), Period: generated.ReportPeriod(rep.Period),
+		State: generated.ReportState(rep.State), StartDate: startPtr, EndDate: endPtr,
+		Totals: generated.ReportTotals{
+			IncomeCents: t.IncomeCents, GrossExpensesCents: t.GrossExpensesCents, RefundsCents: t.RefundsCents, NetExpensesCents: t.NetExpensesCents,
+			SavingsCents: t.SavingsCents, NetInvestmentsCents: t.NetInvestmentsCents, NetCashFlowCents: t.NetCashFlowCents,
+			SavingsRateBps: t.SavingsRateBps, SavingsRateUnavailableReason: optReason(t.SavingsRateUnavailableReason),
+			NetExpensesRateBps: t.NetExpensesRateBps, NetExpensesRateUnavailableReason: optReason(t.NetExpensesRateUnavailableReason),
+		},
+		Averages: generated.ReportAverages{
+			CompleteMonthCount: rep.Monthly.CompleteMonthCount, IncomeCents: a.IncomeCents, GrossExpensesCents: a.GrossExpensesCents,
+			RefundsCents: a.RefundsCents, NetExpensesCents: a.NetExpensesCents, SavingsCents: a.SavingsCents,
+			NetInvestmentsCents: a.NetInvestmentsCents, NetCashFlowCents: a.NetCashFlowCents,
+		},
+		Months: toGeneratedMonthly(rep.Monthly).Months,
+	})
+}
+
+func (h *Handler) GetDashboard(w http.ResponseWriter, r *http.Request) {
 	var today string
-	for key, vals := range query {
-		if key != "today" || len(vals) != 1 || vals[0] == "" {
-			writeProblem(w, errInvalidRequest)
-			return
-		}
-		today = vals[0]
+	if err := h.parseReportQuery(r, map[string]*string{"today": &today}); err != nil {
+		writeProblem(w, err)
+		return
 	}
 	summary, err := h.reports.DashboardSummary(r.Context(), today)
 	if err != nil {

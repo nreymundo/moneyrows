@@ -268,6 +268,23 @@ paths:
         "401": {$ref: "#/components/responses/ProblemResponse"}
         "422": {$ref: "#/components/responses/ProblemResponse"}
         default: {$ref: "#/components/responses/ProblemResponse"}
+  /reports:
+    get:
+      operationId: getReport
+      summary: Return period financial totals, complete-month averages and monthly series
+      description: "Browser-only. Returns period totals (including gross expenses, refunds and both ratios), complete-month averages for all seven monetary measures and monthly actuals intersected with active history through max(today, latest active date) from one consistent active-data read snapshot. Returns 422 monetary_overflow when any monetary aggregate exceeds ±9007199254740991 cents."
+      security: [{cookieAuth: []}]
+      parameters:
+        - {name: today, in: query, required: true, description: "Device-local calendar date in YYYY-MM-DD (1900-01-01 through 2100-12-31).", schema: {type: string, pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}}
+        - {name: period, in: query, required: true, schema: {$ref: "#/components/schemas/ReportPeriod"}}
+        - {name: start_date, in: query, required: false, description: "Inclusive custom start date in YYYY-MM-DD (1900-01-01 through 2100-12-31). Required when period is custom; rejected for non-custom periods.", schema: {type: string, pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}}
+        - {name: end_date, in: query, required: false, description: "Inclusive custom end date in YYYY-MM-DD (1900-01-01 through 2100-12-31, on or after start_date). Required when period is custom; rejected for non-custom periods.", schema: {type: string, pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}}
+      responses:
+        "200": {description: Period financial report., content: {application/json: {schema: {$ref: "#/components/schemas/PeriodReport"}}}}
+        "400": {$ref: "#/components/responses/ProblemResponse"}
+        "401": {$ref: "#/components/responses/ProblemResponse"}
+        "422": {$ref: "#/components/responses/ProblemResponse"}
+        default: {$ref: "#/components/responses/ProblemResponse"}
   /entry-suggestions:
     get:
       operationId: getEntrySuggestions
@@ -460,7 +477,7 @@ components:
       required: [month, complete, income_cents, net_expenses_cents, savings_cents, cumulative_savings_cents]
       properties:
         month: {type: string, pattern: "^[0-9]{4}-[0-9]{2}$", description: "Calendar month in YYYY-MM."}
-        complete: {type: boolean, description: "True when the entire calendar month falls within active history and the year-to-date selection and ends before today."}
+        complete: {type: boolean, description: "True when the entire calendar month falls within active history and the effective reporting period and ends before today."}
         income_cents: {type: integer, format: int64, minimum: -9007199254740991, maximum: 9007199254740991}
         net_expenses_cents: {type: integer, format: int64, minimum: -9007199254740991, maximum: 9007199254740991}
         savings_cents: {type: integer, format: int64, minimum: -9007199254740991, maximum: 9007199254740991}
@@ -485,9 +502,54 @@ components:
         month_to_date: {$ref: "#/components/schemas/DashboardPeriodSummary"}
         year_to_date: {$ref: "#/components/schemas/DashboardPeriodSummary"}
         monthly: {$ref: "#/components/schemas/DashboardMonthlySeries"}
+    ReportPeriod: {type: string, enum: [this_month, last_month, last_3_months, last_6_months, last_12_months, year_to_date, last_year, all_time, custom], description: Supported P0 reporting period preset.}
+    ReportState: {type: string, enum: [active, empty, no_overlap], description: "Whether active history overlaps the selected period, no active transactions exist, or no active history falls inside the selection."}
+    ReportTotals:
+      type: object
+      additionalProperties: false
+      required: [income_cents, gross_expenses_cents, refunds_cents, net_expenses_cents, savings_cents, net_investments_cents, net_cash_flow_cents, savings_rate_bps, net_expenses_rate_bps]
+      properties:
+        income_cents: {type: integer, format: int64, minimum: -9007199254740991, maximum: 9007199254740991}
+        gross_expenses_cents: {type: integer, format: int64, minimum: -9007199254740991, maximum: 9007199254740991}
+        refunds_cents: {type: integer, format: int64, minimum: -9007199254740991, maximum: 9007199254740991}
+        net_expenses_cents: {type: integer, format: int64, minimum: -9007199254740991, maximum: 9007199254740991}
+        savings_cents: {type: integer, format: int64, minimum: -9007199254740991, maximum: 9007199254740991}
+        net_investments_cents: {type: integer, format: int64, minimum: -9007199254740991, maximum: 9007199254740991}
+        net_cash_flow_cents: {type: integer, format: int64, minimum: -9007199254740991, maximum: 9007199254740991}
+        savings_rate_bps: {type: [integer, "null"], format: int64, minimum: -9007199254740991, maximum: 9007199254740991}
+        savings_rate_unavailable_reason: {$ref: "#/components/schemas/RateUnavailableReason"}
+        net_expenses_rate_bps: {type: [integer, "null"], format: int64, minimum: -9007199254740991, maximum: 9007199254740991}
+        net_expenses_rate_unavailable_reason: {$ref: "#/components/schemas/RateUnavailableReason"}
+    ReportAverages:
+      type: object
+      additionalProperties: false
+      required: [complete_month_count, income_cents, gross_expenses_cents, refunds_cents, net_expenses_cents, savings_cents, net_investments_cents, net_cash_flow_cents]
+      properties:
+        complete_month_count: {type: integer, minimum: 0}
+        income_cents: {type: [integer, "null"], format: int64, minimum: -9007199254740991, maximum: 9007199254740991}
+        gross_expenses_cents: {type: [integer, "null"], format: int64, minimum: -9007199254740991, maximum: 9007199254740991}
+        refunds_cents: {type: [integer, "null"], format: int64, minimum: -9007199254740991, maximum: 9007199254740991}
+        net_expenses_cents: {type: [integer, "null"], format: int64, minimum: -9007199254740991, maximum: 9007199254740991}
+        savings_cents: {type: [integer, "null"], format: int64, minimum: -9007199254740991, maximum: 9007199254740991}
+        net_investments_cents: {type: [integer, "null"], format: int64, minimum: -9007199254740991, maximum: 9007199254740991}
+        net_cash_flow_cents: {type: [integer, "null"], format: int64, minimum: -9007199254740991, maximum: 9007199254740991}
+    PeriodReport:
+      type: object
+      additionalProperties: false
+      required: [today, currency, period, state, start_date, end_date, totals, averages, months]
+      properties:
+        today: {type: string, pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}
+        currency: {type: string, enum: [EUR]}
+        period: {$ref: "#/components/schemas/ReportPeriod"}
+        state: {$ref: "#/components/schemas/ReportState"}
+        start_date: {type: [string, "null"], pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}
+        end_date: {type: [string, "null"], pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}
+        totals: {$ref: "#/components/schemas/ReportTotals"}
+        averages: {$ref: "#/components/schemas/ReportAverages"}
+        months: {type: array, items: {$ref: "#/components/schemas/DashboardMonth"}}
     FieldError:
       type: object
-      description: "Field error codes: name (required, too_long, invalid_name, category_exists, category_archived, counterparty_exists), group (required, invalid_group), type (required, invalid_type), amount_cents (required, out_of_range), currency (required, invalid_currency), transaction_date (required, invalid_date, out_of_range), category_id (required, invalid_category), counterparty_id (required, invalid_counterparty), counterparty_name (required, too_long, invalid_name), notes (too_long, invalid_notes), date_from (invalid_date, out_of_range), date_to (invalid_date, out_of_range, invalid_range), sort_by (invalid_sort_by), sort_dir (invalid_sort_dir), page (out_of_range), page_size (out_of_range), today (required, invalid_date, out_of_range)."
+      description: "Field error codes: name (required, too_long, invalid_name, category_exists, category_archived, counterparty_exists), group (required, invalid_group), type (required, invalid_type), amount_cents (required, out_of_range), currency (required, invalid_currency), transaction_date (required, invalid_date, out_of_range), category_id (required, invalid_category), counterparty_id (required, invalid_counterparty), counterparty_name (required, too_long, invalid_name), notes (too_long, invalid_notes), date_from (invalid_date, out_of_range), date_to (invalid_date, out_of_range, invalid_range), sort_by (invalid_sort_by), sort_dir (invalid_sort_dir), page (out_of_range), page_size (out_of_range), today (required, invalid_date, out_of_range), period (required, invalid_period), start_date (required, invalid_date, out_of_range), end_date (required, invalid_date, out_of_range, invalid_range)."
       additionalProperties: false
       required: [field, code]
       properties:

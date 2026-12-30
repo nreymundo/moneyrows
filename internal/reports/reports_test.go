@@ -4,6 +4,7 @@ import (
 	"errors"
 	"math/big"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -28,23 +29,24 @@ func TestComputeSummary(t *testing.T) {
 		want    M
 		wantErr error
 	}{
-		{"worked example", S{Income: 500_000, Expense: 200_000, InvestmentContribution: 200_000}, M{IncomeCents: 500_000, NetExpensesCents: 200_000, SavingsCents: 300_000, SavingsRateBps: i64(6_000), NetInvestmentsCents: 200_000, NetCashFlowCents: 100_000}, nil},
-		{"refunds and withdrawals", S{Income: 300_000, Expense: 120_000, Refund: 30_000, InvestmentContribution: 50_000, InvestmentWithdrawal: 80_000}, M{IncomeCents: 300_000, NetExpensesCents: 90_000, SavingsCents: 210_000, SavingsRateBps: i64(7_000), NetInvestmentsCents: -30_000, NetCashFlowCents: 240_000}, nil},
-		{"all zeros", S{}, M{SavingsRateUnavailableReason: reports.ReasonZeroDenominator}, nil},
-		{"zero income", S{Expense: 10_000}, M{NetExpensesCents: 10_000, SavingsCents: -10_000, SavingsRateUnavailableReason: reports.ReasonZeroDenominator, NetCashFlowCents: -10_000}, nil},
-		{"zero savings numeric zero rate", S{Income: 10_000, Expense: 10_000}, M{IncomeCents: 10_000, NetExpensesCents: 10_000, SavingsRateBps: i64(0)}, nil},
-		{"negative rate", S{Income: 10_000, Expense: 25_000}, M{IncomeCents: 10_000, NetExpensesCents: 25_000, SavingsCents: -15_000, SavingsRateBps: i64(-15_000), NetCashFlowCents: -15_000}, nil},
-		{"above 100 percent rate", S{Income: 10_000, Refund: 5_000}, M{IncomeCents: 10_000, NetExpensesCents: -5_000, SavingsCents: 15_000, SavingsRateBps: i64(15_000), NetCashFlowCents: 15_000}, nil},
-		{"one third rounds down", S{Income: 3, Expense: 2}, M{IncomeCents: 3, NetExpensesCents: 2, SavingsCents: 1, SavingsRateBps: i64(3_333), NetCashFlowCents: 1}, nil},
-		{"two thirds rounds up", S{Income: 3, Expense: 1}, M{IncomeCents: 3, NetExpensesCents: 1, SavingsCents: 2, SavingsRateBps: i64(6_667), NetCashFlowCents: 2}, nil},
-		{"tie +0.5 away from zero", S{Income: 20_000, Expense: 19_999}, M{IncomeCents: 20_000, NetExpensesCents: 19_999, SavingsCents: 1, SavingsRateBps: i64(1), NetCashFlowCents: 1}, nil},
-		{"tie -0.5 away from zero", S{Income: 20_000, Expense: 20_001}, M{IncomeCents: 20_000, NetExpensesCents: 20_001, SavingsCents: -1, SavingsRateBps: i64(-1), NetCashFlowCents: -1}, nil},
-		{"positive limit intermediate exceeds int64", S{Income: lim}, M{IncomeCents: lim, SavingsCents: lim, SavingsRateBps: i64(10_000), NetCashFlowCents: lim}, nil},
-		{"negative limit exact intermediate", S{Expense: lim, InvestmentWithdrawal: lim}, M{NetExpensesCents: lim, SavingsCents: -lim, SavingsRateUnavailableReason: reports.ReasonZeroDenominator, NetInvestmentsCents: -lim}, nil},
-		{"exact percentage limit", S{Income: 10_000, Refund: lim - 10_000}, M{IncomeCents: 10_000, NetExpensesCents: -(lim - 10_000), SavingsCents: lim, SavingsRateBps: i64(lim), NetCashFlowCents: lim}, nil},
-		{"positive percentage overflow", S{Income: 9_999, Refund: lim - 9_999}, M{IncomeCents: 9_999, NetExpensesCents: -(lim - 9_999), SavingsCents: lim, SavingsRateUnavailableReason: reports.ReasonOverflow, NetCashFlowCents: lim}, nil},
-		{"negative percentage overflow", S{Income: 9_999, Expense: lim}, M{IncomeCents: 9_999, NetExpensesCents: lim, SavingsCents: -(lim - 9_999), SavingsRateUnavailableReason: reports.ReasonOverflow, NetCashFlowCents: -(lim - 9_999)}, nil},
-		{"rounding pushes percentage over limit", S{Income: 9_993, Refund: 9_000_894_215_252_680}, M{IncomeCents: 9_993, NetExpensesCents: -9_000_894_215_252_680, SavingsCents: 9_000_894_215_262_673, SavingsRateUnavailableReason: reports.ReasonOverflow, NetCashFlowCents: 9_000_894_215_262_673}, nil},
+		{"worked example", S{Income: 500_000, Expense: 200_000, InvestmentContribution: 200_000}, M{IncomeCents: 500_000, GrossExpensesCents: 200_000, NetExpensesCents: 200_000, SavingsCents: 300_000, SavingsRateBps: i64(6_000), NetExpensesRateBps: i64(4_000), NetInvestmentsCents: 200_000, NetCashFlowCents: 100_000}, nil},
+		{"refunds and withdrawals", S{Income: 300_000, Expense: 120_000, Refund: 30_000, InvestmentContribution: 50_000, InvestmentWithdrawal: 80_000}, M{IncomeCents: 300_000, GrossExpensesCents: 120_000, RefundsCents: 30_000, NetExpensesCents: 90_000, SavingsCents: 210_000, SavingsRateBps: i64(7_000), NetExpensesRateBps: i64(3_000), NetInvestmentsCents: -30_000, NetCashFlowCents: 240_000}, nil},
+		{"all zeros", S{}, M{SavingsRateUnavailableReason: reports.ReasonZeroDenominator, NetExpensesRateUnavailableReason: reports.ReasonZeroDenominator}, nil},
+		{"zero income", S{Expense: 10_000}, M{GrossExpensesCents: 10_000, NetExpensesCents: 10_000, SavingsCents: -10_000, SavingsRateUnavailableReason: reports.ReasonZeroDenominator, NetExpensesRateUnavailableReason: reports.ReasonZeroDenominator, NetCashFlowCents: -10_000}, nil},
+		{"zero savings numeric zero rate", S{Income: 10_000, Expense: 10_000}, M{IncomeCents: 10_000, GrossExpensesCents: 10_000, NetExpensesCents: 10_000, SavingsRateBps: i64(0), NetExpensesRateBps: i64(10_000)}, nil},
+		{"negative rate", S{Income: 10_000, Expense: 25_000}, M{IncomeCents: 10_000, GrossExpensesCents: 25_000, NetExpensesCents: 25_000, SavingsCents: -15_000, SavingsRateBps: i64(-15_000), NetExpensesRateBps: i64(25_000), NetCashFlowCents: -15_000}, nil},
+		{"above 100 percent rate", S{Income: 10_000, Refund: 5_000}, M{IncomeCents: 10_000, RefundsCents: 5_000, NetExpensesCents: -5_000, SavingsCents: 15_000, SavingsRateBps: i64(15_000), NetExpensesRateBps: i64(-5_000), NetCashFlowCents: 15_000}, nil},
+		{"one third rounds down", S{Income: 3, Expense: 2}, M{IncomeCents: 3, GrossExpensesCents: 2, NetExpensesCents: 2, SavingsCents: 1, SavingsRateBps: i64(3_333), NetExpensesRateBps: i64(6_667), NetCashFlowCents: 1}, nil},
+		{"two thirds rounds up", S{Income: 3, Expense: 1}, M{IncomeCents: 3, GrossExpensesCents: 1, NetExpensesCents: 1, SavingsCents: 2, SavingsRateBps: i64(6_667), NetExpensesRateBps: i64(3_333), NetCashFlowCents: 2}, nil},
+		{"tie +0.5 away from zero", S{Income: 20_000, Expense: 19_999}, M{IncomeCents: 20_000, GrossExpensesCents: 19_999, NetExpensesCents: 19_999, SavingsCents: 1, SavingsRateBps: i64(1), NetExpensesRateBps: i64(10_000), NetCashFlowCents: 1}, nil},
+		{"tie -0.5 away from zero", S{Income: 20_000, Expense: 20_001}, M{IncomeCents: 20_000, GrossExpensesCents: 20_001, NetExpensesCents: 20_001, SavingsCents: -1, SavingsRateBps: i64(-1), NetExpensesRateBps: i64(10_001), NetCashFlowCents: -1}, nil},
+		{"positive limit intermediate exceeds int64", S{Income: lim}, M{IncomeCents: lim, SavingsCents: lim, SavingsRateBps: i64(10_000), NetExpensesRateBps: i64(0), NetCashFlowCents: lim}, nil},
+		{"negative limit exact intermediate", S{Expense: lim, InvestmentWithdrawal: lim}, M{GrossExpensesCents: lim, NetExpensesCents: lim, SavingsCents: -lim, SavingsRateUnavailableReason: reports.ReasonZeroDenominator, NetExpensesRateUnavailableReason: reports.ReasonZeroDenominator, NetInvestmentsCents: -lim}, nil},
+		{"exact percentage limit", S{Income: 10_000, Refund: lim - 10_000}, M{IncomeCents: 10_000, RefundsCents: lim - 10_000, NetExpensesCents: -(lim - 10_000), SavingsCents: lim, SavingsRateBps: i64(lim), NetExpensesRateBps: i64(-(lim - 10_000)), NetCashFlowCents: lim}, nil},
+		{"only savings rate overflows", S{Income: 9_999, Refund: 9_006_298_534_815_517}, M{IncomeCents: 9_999, RefundsCents: 9_006_298_534_815_517, NetExpensesCents: -9_006_298_534_815_517, SavingsCents: 9_006_298_534_825_516, SavingsRateUnavailableReason: reports.ReasonOverflow, NetExpensesRateBps: i64(-lim), NetCashFlowCents: 9_006_298_534_825_516}, nil},
+		{"positive percentage overflow", S{Income: 9_999, Refund: lim - 9_999}, M{IncomeCents: 9_999, RefundsCents: lim - 9_999, NetExpensesCents: -(lim - 9_999), SavingsCents: lim, SavingsRateUnavailableReason: reports.ReasonOverflow, NetExpensesRateUnavailableReason: reports.ReasonOverflow, NetCashFlowCents: lim}, nil},
+		{"negative percentage overflow", S{Income: 9_999, Expense: lim}, M{IncomeCents: 9_999, GrossExpensesCents: lim, NetExpensesCents: lim, SavingsCents: -(lim - 9_999), SavingsRateUnavailableReason: reports.ReasonOverflow, NetExpensesRateUnavailableReason: reports.ReasonOverflow, NetCashFlowCents: -(lim - 9_999)}, nil},
+		{"rounding pushes percentage over limit", S{Income: 9_993, Refund: 9_000_894_215_252_680}, M{IncomeCents: 9_993, RefundsCents: 9_000_894_215_252_680, NetExpensesCents: -9_000_894_215_252_680, SavingsCents: 9_000_894_215_262_673, SavingsRateUnavailableReason: reports.ReasonOverflow, NetExpensesRateBps: i64(-9_007_199_254_730_992), NetCashFlowCents: 9_000_894_215_262_673}, nil},
 		{"monetary overflow input", S{Income: lim + 1}, M{}, reports.ErrMonetaryOverflow},
 		{"monetary overflow savings", S{Income: lim, Refund: 1}, M{}, reports.ErrMonetaryOverflow},
 		{"monetary overflow cash flow positive", S{Income: lim, InvestmentWithdrawal: 1}, M{}, reports.ErrMonetaryOverflow},
@@ -64,11 +66,7 @@ func TestComputeSummary(t *testing.T) {
 			if err != nil {
 				t.Fatalf("unexpected err: %v", err)
 			}
-			if (got.SavingsRateBps == nil) != (tc.want.SavingsRateBps == nil) || (got.SavingsRateBps != nil && *got.SavingsRateBps != *tc.want.SavingsRateBps) {
-				t.Fatalf("SavingsRateBps = %v, want %v", got.SavingsRateBps, tc.want.SavingsRateBps)
-			}
-			got.SavingsRateBps, tc.want.SavingsRateBps = nil, nil
-			if got != tc.want {
+			if !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("got %+v, want %+v", got, tc.want)
 			}
 		})
@@ -170,6 +168,13 @@ func TestDashboardSummarySQLite(t *testing.T) {
 	if empty, err := repSvc.DashboardSummary(t.Context(), "2026-06-12"); err != nil || empty.HistoryState != reports.HistoryEmpty || empty.MonthToDate.StartDate != "2026-06-01" || empty.YearToDate.StartDate != "2026-01-01" || empty.MonthToDate.SavingsRateUnavailableReason != reports.ReasonZeroDenominator {
 		t.Fatalf("empty = %+v, %v", empty, err)
 	}
+	var pve *transactions.ValidationError
+	if _, e := repSvc.PeriodReport(t.Context(), reports.PeriodReportInput{Today: "bad", Period: reports.PeriodCustom, StartDate: "2026-06-30", EndDate: "2026-01-01"}); !errors.As(e, &pve) || len(pve.Errors) != 2 || pve.Errors[1].Code != "invalid_range" {
+		t.Fatalf("grouped validation = %v", e)
+	}
+	if r, e := repSvc.PeriodReport(t.Context(), reports.PeriodReportInput{Today: "2026-06-12", Period: reports.PeriodAllTime}); e != nil || r.State != reports.ReportEmpty || r.StartDate != "" || r.Totals.NetExpensesRateUnavailableReason != reports.ReasonZeroDenominator || r.Monthly.Averages.IncomeCents != nil {
+		t.Fatalf("empty report = %+v, %v", r, e)
+	}
 	for _, bound := range []string{"1900-01-01", "2100-12-31"} {
 		if b, e := repSvc.DashboardSummary(t.Context(), bound); e != nil || b.Today != bound {
 			t.Fatalf("bound %s = %+v, %v", bound, b, e)
@@ -181,12 +186,21 @@ func TestDashboardSummarySQLite(t *testing.T) {
 
 	addTx(transactions.TypeExpense, 5_000, "2026-06-13", expCat)
 	addTx(transactions.TypeIncome, 80_000, "2026-07-05", incCat)
-	if fut, err := repSvc.DashboardSummary(t.Context(), "2026-06-12"); err != nil || fut.HistoryState != reports.HistoryFutureOnly || fut.MonthToDate.IncomeCents != 0 || fut.YearToDate.IncomeCents != 0 || len(fut.Monthly.Months) != 0 || fut.Monthly.AverageIncomeCents != nil {
+	if fut, err := repSvc.DashboardSummary(t.Context(), "2026-06-12"); err != nil || fut.HistoryState != reports.HistoryFutureOnly || fut.MonthToDate.IncomeCents != 0 || fut.YearToDate.IncomeCents != 0 || len(fut.Monthly.Months) != 0 || fut.Monthly.Averages.IncomeCents != nil {
 		t.Fatalf("future-only = %+v, %v", fut, err)
+	}
+	if r, e := repSvc.PeriodReport(t.Context(), reports.PeriodReportInput{Today: "2026-06-12", Period: reports.PeriodThisMonth}); e != nil || r.StartDate != "2026-06-13" || r.EndDate != "2026-06-30" || r.Totals.GrossExpensesCents != 5_000 || r.Monthly.CompleteMonthCount != 0 {
+		t.Fatalf("this_month future = %+v, %v", r, e)
+	}
+	if r, e := repSvc.PeriodReport(t.Context(), reports.PeriodReportInput{Today: "2026-06-12", Period: reports.PeriodAllTime}); e != nil || r.StartDate != "2026-06-13" || r.EndDate != "2026-07-05" || r.Totals.IncomeCents != 80_000 || len(r.Monthly.Months) != 2 {
+		t.Fatalf("all_time future = %+v, %v", r, e)
+	}
+	if r, e := repSvc.PeriodReport(t.Context(), reports.PeriodReportInput{Today: "2026-06-12", Period: reports.PeriodYearToDate}); e != nil || r.State != reports.ReportNoOverlap || len(r.Monthly.Months) != 0 {
+		t.Fatalf("ytd no_overlap = %+v, %v", r, e)
 	}
 
 	priorID := addTx(transactions.TypeExpense, 4_000, "2025-11-10", expCat)
-	if zero, err := repSvc.DashboardSummary(t.Context(), "2026-06-12"); err != nil || zero.HistoryState != reports.HistoryActive || zero.MonthToDate.IncomeCents != 0 || zero.YearToDate.NetExpensesCents != 0 || zero.MonthToDate.SavingsRateUnavailableReason != reports.ReasonZeroDenominator || len(zero.Monthly.Months) != 6 || zero.Monthly.CompleteMonthCount != 5 || zero.Monthly.AverageIncomeCents == nil || *zero.Monthly.AverageIncomeCents != 0 || zero.Monthly.AverageNetExpensesCents == nil || *zero.Monthly.AverageNetExpensesCents != 0 {
+	if zero, err := repSvc.DashboardSummary(t.Context(), "2026-06-12"); err != nil || zero.HistoryState != reports.HistoryActive || zero.MonthToDate.IncomeCents != 0 || zero.YearToDate.NetExpensesCents != 0 || zero.MonthToDate.SavingsRateUnavailableReason != reports.ReasonZeroDenominator || len(zero.Monthly.Months) != 6 || zero.Monthly.CompleteMonthCount != 5 || zero.Monthly.Averages.IncomeCents == nil || *zero.Monthly.Averages.IncomeCents != 0 || zero.Monthly.Averages.NetExpensesCents == nil || *zero.Monthly.Averages.NetExpensesCents != 0 {
 		t.Fatalf("prior zero = %+v, %v", zero, err)
 	}
 
@@ -223,18 +237,37 @@ func TestDashboardSummarySQLite(t *testing.T) {
 	if err != nil || clipped.YearToDate.StartDate != "2026-03-17" || clipped.MonthToDate.StartDate != "2026-06-01" ||
 		len(clipped.Monthly.Months) != 4 || clipped.Monthly.Months[0].Complete || !clipped.Monthly.Months[1].Complete ||
 		clipped.Monthly.Months[1].IncomeCents != 0 || !clipped.Monthly.Months[2].Complete || clipped.Monthly.Months[3].Complete ||
-		clipped.Monthly.CompleteMonthCount != 2 || *clipped.Monthly.AverageIncomeCents != 0 || *clipped.Monthly.AverageNetExpensesCents != 0 ||
+		clipped.Monthly.CompleteMonthCount != 2 || *clipped.Monthly.Averages.IncomeCents != 0 || *clipped.Monthly.Averages.NetExpensesCents != 0 ||
 		clipped.Monthly.Months[3].CumulativeSavingsCents != clipped.YearToDate.SavingsCents {
 		t.Fatalf("clipped = %+v, %v", clipped, err)
+	}
+	if jj, e := repSvc.PeriodReport(t.Context(), reports.PeriodReportInput{Today: "2026-07-10", Period: reports.PeriodCustom, StartDate: "2026-01-01", EndDate: "2026-06-30"}); e != nil ||
+		jj.StartDate != "2026-03-17" || jj.EndDate != "2026-06-30" || jj.Totals.IncomeCents != 600_000 || jj.Totals.GrossExpensesCents != 235_000 || jj.Totals.RefundsCents != 10_000 || jj.Totals.NetExpensesCents != 225_000 ||
+		jj.Totals.SavingsCents != 375_000 || jj.Totals.NetInvestmentsCents != 195_000 || jj.Totals.NetCashFlowCents != 180_000 || *jj.Totals.SavingsRateBps != 6_250 || *jj.Totals.NetExpensesRateBps != 3_750 ||
+		len(jj.Monthly.Months) != 4 || jj.Monthly.Months[0].Complete || !jj.Monthly.Months[1].Complete || !jj.Monthly.Months[3].Complete || jj.Monthly.CompleteMonthCount != 3 ||
+		*jj.Monthly.Averages.IncomeCents != 166_667 || *jj.Monthly.Averages.GrossExpensesCents != 68_333 || *jj.Monthly.Averages.RefundsCents != 0 ||
+		*jj.Monthly.Averages.NetExpensesCents != 68_333 || *jj.Monthly.Averages.SavingsCents != 98_333 || *jj.Monthly.Averages.NetInvestmentsCents != 66_667 || *jj.Monthly.Averages.NetCashFlowCents != 31_667 {
+		t.Fatalf("jan-jun report = %+v, %v", jj, e)
 	}
 	addTx(transactions.TypeRefund, 5_000, "2026-02-01", expCat)
 	retro, err := repSvc.DashboardSummary(t.Context(), "2026-06-12")
 	if err != nil || retro.YearToDate.StartDate != "2026-02-01" || retro.YearToDate.NetExpensesCents != 215_000 ||
 		retro.YearToDate.SavingsCents != 385_000 || retro.YearToDate.NetCashFlowCents != 190_000 ||
 		len(retro.Monthly.Months) != 5 || !retro.Monthly.Months[0].Complete || retro.Monthly.Months[0].NetExpensesCents != -5_000 ||
-		retro.Monthly.CompleteMonthCount != 4 || *retro.Monthly.AverageIncomeCents != 25_000 ||
-		*retro.Monthly.AverageNetExpensesCents != 3_750 || retro.Monthly.Months[4].CumulativeSavingsCents != 385_000 {
+		retro.Monthly.CompleteMonthCount != 4 || *retro.Monthly.Averages.IncomeCents != 25_000 ||
+		*retro.Monthly.Averages.NetExpensesCents != 3_750 || retro.Monthly.Months[4].CumulativeSavingsCents != 385_000 {
 		t.Fatalf("retro = %+v, %v", retro, err)
+	}
+	if _, err := db.Writer().ExecContext(t.Context(), "UPDATE transactions SET deleted_at = NULL WHERE id = ?", trashedID); err != nil {
+		t.Fatal(err)
+	}
+	if r, e := repSvc.PeriodReport(t.Context(), reports.PeriodReportInput{Today: "2026-07-10", Period: reports.PeriodLast3Months}); e != nil || r.StartDate != "2026-04-01" || r.Totals.GrossExpensesCents != 304_900 || r.Monthly.Months[2].CumulativeSavingsCents != 195_100 {
+		t.Fatalf("restored last3 = %+v, %v", r, e)
+	}
+	addTx(transactions.TypeIncome, 100, "1900-01-01", incCat)
+	addTx(transactions.TypeExpense, 50, "2100-12-31", expCat)
+	if r, e := repSvc.PeriodReport(t.Context(), reports.PeriodReportInput{Today: "2026-07-10", Period: reports.PeriodCustom, StartDate: "1900-01-01", EndDate: "2100-12-31"}); e != nil || len(r.Monthly.Months) != 2412 {
+		t.Fatalf("long range = %d, %v", len(r.Monthly.Months), e)
 	}
 }
 
@@ -266,16 +299,49 @@ func TestComputeMonthlySeries(t *testing.T) {
 		got.Months[0].Complete || !got.Months[1].Complete || !got.Months[2].Complete || !got.Months[3].Complete ||
 		got.Months[1].NetExpensesCents != -2_001 || got.Months[2].IncomeCents != 0 ||
 		got.Months[0].CumulativeSavingsCents != 80_000 || got.Months[3].CumulativeSavingsCents != 83_502 ||
-		*got.AverageIncomeCents != 667 || *got.AverageNetExpensesCents != -500 {
+		*got.Averages.IncomeCents != 667 || *got.Averages.NetExpensesCents != -500 {
 		t.Fatalf("series = %+v, %v", got, err)
 	}
 	if janEnd, err := reports.ComputeMonthlySeries("2026-01-01", "2026-01-31", "2026-01-31", map[string]reports.TypeSums{"2026-01": {Expense: 1_500}}); err != nil ||
-		len(janEnd.Months) != 1 || janEnd.Months[0].Complete || janEnd.CompleteMonthCount != 0 || janEnd.AverageIncomeCents != nil || janEnd.AverageNetExpensesCents != nil {
+		len(janEnd.Months) != 1 || janEnd.Months[0].Complete || janEnd.CompleteMonthCount != 0 || janEnd.Averages.IncomeCents != nil || janEnd.Averages.NetExpensesCents != nil {
 		t.Fatalf("jan month-end = %+v, %v", janEnd, err)
 	}
 	if _, err := reports.ComputeMonthlySeries("2026-01-01", "2026-02-15", "2026-02-15", map[string]reports.TypeSums{
 		"2026-01": {Income: lim}, "2026-02": {Income: 1},
 	}); !errors.Is(err, reports.ErrMonetaryOverflow) {
 		t.Fatalf("cumulative overflow err = %v", err)
+	}
+	twoMo, err := reports.ComputeMonthlySeries("2026-01-15", "2026-04-20", "2026-05-01", map[string]reports.TypeSums{
+		"2026-01": {Income: 99_999}, "2026-02": {Income: 2_001, Expense: 1_001, Refund: 2_001, InvestmentContribution: 2_001, InvestmentWithdrawal: 4_002},
+		"2026-03": {}, "2026-04": {Expense: 50_000},
+	})
+	if err != nil || twoMo.CompleteMonthCount != 2 || *twoMo.Averages.IncomeCents != 1_001 || *twoMo.Averages.GrossExpensesCents != 501 ||
+		*twoMo.Averages.RefundsCents != 1_001 || *twoMo.Averages.NetExpensesCents != -500 || *twoMo.Averages.SavingsCents != 1_501 ||
+		*twoMo.Averages.NetInvestmentsCents != -1_001 || *twoMo.Averages.NetCashFlowCents != 2_501 {
+		t.Fatalf("twoMo averages = %+v, %v", twoMo.Averages, err)
+	}
+}
+
+func TestResolvePeriodRange(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		today, earliest, latest, start, end, wantStart, wantEnd string
+		period                                                  reports.ReportPeriod
+		wantOK                                                  bool
+	}{
+		{"2024-02-15", "2024-01-01", "2024-02-29", "", "", "2024-02-01", "2024-02-29", reports.PeriodThisMonth, true},
+		{"2024-03-31", "2024-01-01", "2024-03-31", "", "", "2024-02-01", "2024-02-29", reports.PeriodLastMonth, true},
+		{"2026-03-10", "2025-01-01", "2026-03-10", "", "", "2025-09-01", "2026-02-28", reports.PeriodLast6Months, true},
+		{"2026-03-10", "2024-01-01", "2026-03-10", "", "", "2025-03-01", "2026-02-28", reports.PeriodLast12Months, true},
+		{"2026-06-12", "2025-01-01", "2026-07-05", "", "", "2026-01-01", "2026-06-12", reports.PeriodYearToDate, true},
+		{"2026-06-12", "2024-01-01", "2026-06-12", "", "", "2025-01-01", "2025-12-31", reports.PeriodLastYear, true},
+		{"2026-06-12", "2026-03-17", "2026-04-01", "", "", "2026-03-17", "2026-06-12", reports.PeriodAllTime, true},
+		{"2026-06-12", "2026-03-17", "2026-06-12", "2026-01-01", "2026-02-28", "", "", reports.PeriodCustom, false},
+		{"1900-01-15", "1900-01-01", "1900-01-15", "", "", "", "", reports.PeriodLastMonth, false},
+	}
+	for _, tc := range cases {
+		if s, e, ok := reports.ResolvePeriodRange(tc.today, tc.period, tc.start, tc.end, tc.earliest, tc.latest); ok != tc.wantOK || s != tc.wantStart || e != tc.wantEnd {
+			t.Errorf("%s/%s: got (%q,%q,%v), want (%q,%q,%v)", tc.today, tc.period, s, e, ok, tc.wantStart, tc.wantEnd, tc.wantOK)
+		}
 	}
 }

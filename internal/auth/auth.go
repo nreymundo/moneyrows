@@ -105,7 +105,7 @@ func setCookie(w http.ResponseWriter, name, value string, maxAge int) {
 }
 
 func allowedReturnTo(path string) string {
-	if path == "/entry" || path == "/transactions" || path == "/transactions/trash" || path == "/references" || path == "/tokens" {
+	if path == "/entry" || path == "/transactions" || path == "/transactions/trash" || path == "/references" || path == "/tokens" || path == "/reports" {
 		return path
 	}
 	return "/"

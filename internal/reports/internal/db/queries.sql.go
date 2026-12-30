@@ -9,20 +9,27 @@ import (
 	"context"
 )
 
-const getEarliestActiveDate = `-- name: GetEarliestActiveDate :one
-SELECT CAST(COALESCE(MIN(transaction_date), '') AS TEXT) AS earliest_date
+const getActiveDateBounds = `-- name: GetActiveDateBounds :one
+SELECT
+  CAST(COALESCE(MIN(transaction_date), '') AS TEXT) AS earliest_date,
+  CAST(COALESCE(MAX(transaction_date), '') AS TEXT) AS latest_date
 FROM transactions
 WHERE deleted_at IS NULL
 `
 
-func (q *Queries) GetEarliestActiveDate(ctx context.Context) (string, error) {
-	row := q.db.QueryRowContext(ctx, getEarliestActiveDate)
-	var earliest_date string
-	err := row.Scan(&earliest_date)
-	return earliest_date, err
+type GetActiveDateBoundsRow struct {
+	EarliestDate string
+	LatestDate   string
 }
 
-const sumYearToDateByMonthAndType = `-- name: SumYearToDateByMonthAndType :many
+func (q *Queries) GetActiveDateBounds(ctx context.Context) (GetActiveDateBoundsRow, error) {
+	row := q.db.QueryRowContext(ctx, getActiveDateBounds)
+	var i GetActiveDateBoundsRow
+	err := row.Scan(&i.EarliestDate, &i.LatestDate)
+	return i, err
+}
+
+const sumByMonthAndType = `-- name: SumByMonthAndType :many
 SELECT
   CAST(SUBSTR(transaction_date, 1, 7) AS TEXT) AS month,
   transaction_type,
@@ -35,21 +42,21 @@ GROUP BY SUBSTR(transaction_date, 1, 7), transaction_type
 ORDER BY month ASC, transaction_type ASC
 `
 
-type SumYearToDateByMonthAndTypeRow struct {
+type SumByMonthAndTypeRow struct {
 	Month           string
 	TransactionType string
 	TotalCents      int64
 }
 
-func (q *Queries) SumYearToDateByMonthAndType(ctx context.Context, yearStart string, today string) ([]SumYearToDateByMonthAndTypeRow, error) {
-	rows, err := q.db.QueryContext(ctx, sumYearToDateByMonthAndType, yearStart, today)
+func (q *Queries) SumByMonthAndType(ctx context.Context, startDate string, endDate string) ([]SumByMonthAndTypeRow, error) {
+	rows, err := q.db.QueryContext(ctx, sumByMonthAndType, startDate, endDate)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []SumYearToDateByMonthAndTypeRow
+	var items []SumByMonthAndTypeRow
 	for rows.Next() {
-		var i SumYearToDateByMonthAndTypeRow
+		var i SumByMonthAndTypeRow
 		if err := rows.Scan(&i.Month, &i.TransactionType, &i.TotalCents); err != nil {
 			return nil, err
 		}

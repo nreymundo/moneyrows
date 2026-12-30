@@ -15,6 +15,7 @@ import {
   fillEntry,
   focusWindow,
   jsonRes,
+  mkMonth as mk,
   renderApp,
   roleBtn,
   stubEntryApi,
@@ -188,14 +189,6 @@ it("dashboard: exact formatting, states, overflow, return and local midnight ref
   expect(screen.queryByText("€999.00")).toBeNull();
   expect(screen.getAllByText("€1,000.00")).toHaveLength(2);
   expect(screen.getAllByText("60.00%")).toHaveLength(2);
-  const mk = (month: string, complete: boolean, ...n: number[]) => ({
-    month,
-    complete,
-    income_cents: n[0] ?? 0,
-    net_expenses_cents: n[1] ?? 0,
-    savings_cents: n[2] ?? 0,
-    cumulative_savings_cents: n[3] ?? 0,
-  });
   const lim = 9_007_199_254_740_991;
   dashResponse = () =>
     jsonRes(
@@ -248,6 +241,12 @@ it("dashboard: exact formatting, states, overflow, return and local midnight ref
       />
       <MonthlyTooltip
         active
+        kind="sav"
+        startDate="2026-03-17"
+        payload={[{ payload: { raw: mk("2026-04", true, 0, 0, -2_001, 0) } }]}
+      />
+      <MonthlyTooltip
+        active
         kind="cum"
         startDate="2026-03-17"
         payload={[{ payload: { start: true } }]}
@@ -255,7 +254,7 @@ it("dashboard: exact formatting, states, overflow, return and local midnight ref
     </>,
   );
   expect(tip.container.textContent).toMatch(
-    /Apr 2026 · Incomplete.*€90,071,992,547,409\.91.*-€90,071,992,547,409\.91.*Start \(17\/03\/2026\).*€0\.00/s,
+    /Apr 2026 · Incomplete.*€90,071,992,547,409\.91.*-€90,071,992,547,409\.91.*Apr 2026 · Complete.*-€20\.01.*Start \(17\/03\/2026\).*€0\.00/s,
   );
 
   dashResponse = () =>

@@ -30,7 +30,11 @@ import {
   transitionTransaction,
   TYPES,
 } from "../../shared/transactions.tsx";
-import { parseDate, validateDate } from "../../shared/validation.ts";
+import {
+  parseDate,
+  validateDate,
+  validateDateRangeEnd,
+} from "../../shared/validation.ts";
 import EditTransactionModal from "./EditTransactionModal.tsx";
 
 export type TxUncertainState = "none" | "needs_refresh" | "refreshed";
@@ -123,15 +127,7 @@ export default function TransactionsPage(p: TransactionsPageProps) {
     validateInputOnBlur: true,
     validate: {
       from: optDate,
-      to: (v, vals) => {
-        const err = optDate(v);
-        if (err) return err;
-        const f = vals.from.trim() ? parseDate(vals.from) : null;
-        const t = v.trim() ? parseDate(v) : null;
-        return f && t && f > t
-          ? "End date must be on or after start date."
-          : null;
-      },
+      to: (v, vals) => validateDateRangeEnd(vals.from, v),
     },
   });
 

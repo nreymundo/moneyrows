@@ -442,7 +442,7 @@ func TestIntegration(t *testing.T) {
 	dashRaw := dashRec.Body.String()
 	var dash generated.DashboardSummary
 	must(json.Unmarshal([]byte(dashRaw), &dash))
-	require(dash.HistoryState == generated.Active && dash.Currency == generated.DashboardSummaryCurrencyEUR &&
+	require(dash.HistoryState == generated.DashboardHistoryStateActive && dash.Currency == generated.DashboardSummaryCurrencyEUR &&
 		dash.MonthToDate.StartDate == "2026-01-15" && dash.MonthToDate.EndDate == "2026-01-16" &&
 		dash.MonthToDate.NetExpensesCents == 1750 && dash.MonthToDate.SavingsCents == -1750 &&
 		dash.MonthToDate.SavingsRateBps == nil && dash.MonthToDate.SavingsRateUnavailableReason != nil &&
@@ -451,6 +451,29 @@ func TestIntegration(t *testing.T) {
 		len(dash.Monthly.Months) == 1 && dash.Monthly.Months[0].Month == "2026-01" && !dash.Monthly.Months[0].Complete &&
 		dash.Monthly.Months[0].NetExpensesCents == 1750 && dash.Monthly.Months[0].CumulativeSavingsCents == -1750 &&
 		strings.Contains(dashRaw, `"savings_rate_bps":null`) && strings.Contains(dashRaw, `"average_income_cents":null`), "active dash = %s", dashRaw)
+
+	request(http.MethodGet, "/api/v1/reports?today=2026-01-16&period=this_month", nil, nil, http.StatusUnauthorized)
+	request(http.MethodGet, "/api/v1/reports?today=2026-01-16&period=this_month", sessionB, http.Header{"Authorization": {"Bearer token"}}, http.StatusUnauthorized)
+	request(http.MethodGet, "/api/v1/reports?today=2026-01-16&period=this_month", sessionB, http.Header{"X-Moneyrows-Activity": {"2"}}, http.StatusBadRequest)
+	for _, bad := range []string{"?today=2026-01-16&period=this_month&extra=1", "?today=2026-01-16&period=this_month&period=all_time", "?today=2026-01-16&period=", "?today=2026-01-16&period=this_month&start_date=2026-01-01"} {
+		request(http.MethodGet, "/api/v1/reports"+bad, sessionB, nil, http.StatusBadRequest)
+	}
+	for _, inv := range [][2]string{{"?today=2026-01-16", `"required"`}, {"?today=2026-01-16&period=secret-p", `"invalid_period"`}, {"?today=2026-01-16&period=custom&start_date=2026-02-01&end_date=2026-01-01", `"invalid_range"`}} {
+		invRec := request(http.MethodGet, "/api/v1/reports"+inv[0], sessionB, nil, http.StatusUnprocessableEntity)
+		require(!strings.Contains(invRec.Body.String(), "secret-p") && strings.Contains(invRec.Body.String(), `"code":"validation_failed"`) && strings.Contains(invRec.Body.String(), inv[1]), "report validation = %s", invRec.Body.String())
+	}
+	repRec := request(http.MethodGet, "/api/v1/reports?today=2026-01-16&period=this_month", sessionB, nil, http.StatusOK)
+	repRaw := repRec.Body.String()
+	var report generated.PeriodReport
+	must(json.Unmarshal([]byte(repRaw), &report))
+	require(report.State == generated.ReportStateActive && report.Period == generated.ThisMonth &&
+		report.StartDate != nil && *report.StartDate == "2026-01-15" && report.EndDate != nil && *report.EndDate == "2026-01-16" &&
+		report.Totals.GrossExpensesCents == 1750 && report.Totals.RefundsCents == 0 && report.Totals.NetExpensesCents == 1750 &&
+		report.Totals.SavingsRateBps == nil && report.Totals.NetExpensesRateBps == nil &&
+		report.Averages.CompleteMonthCount == 0 && report.Averages.IncomeCents == nil && len(report.Months) == 1 &&
+		strings.Contains(repRaw, `"net_expenses_rate_bps":null`), "active report = %s", repRaw)
+	noOvRec := request(http.MethodGet, "/api/v1/reports?today=2026-01-16&period=last_year", sessionB, nil, http.StatusOK)
+	require(strings.Contains(noOvRec.Body.String(), `"state":"no_overlap"`) && strings.Contains(noOvRec.Body.String(), `"start_date":null`) && strings.Contains(noOvRec.Body.String(), `"months":[]`), "no_overlap report = %s", noOvRec.Body.String())
 
 	withMatch := func(etag string) http.Header { h := jsonHeaders.Clone(); h.Set("If-Match", etag); return h }
 	request(http.MethodGet, "/api/v1/transactions/trash", nil, nil, http.StatusUnauthorized)
@@ -610,6 +633,8 @@ func TestIntegration(t *testing.T) {
 	providerDown.Store(false)
 	now = base.Add(15*time.Minute + 7*24*time.Hour)
 	request(http.MethodGet, "/api/v1/session", sessionB, nil, http.StatusUnauthorized)
+	callback, binding = login("/reports", "")
+	sessionR := finish(callback, binding, "/reports")
 	callback, binding = login("/references", "")
 	sessionC := finish(callback, binding, "/references")
 	createdC := now
@@ -632,12 +657,13 @@ func TestIntegration(t *testing.T) {
 	require(strings.Contains(body, `operation="list_references"`) && strings.Contains(body, `operation="update_category"`) && strings.Contains(body, `operation="delete_counterparty"`), "reference metrics missing")
 	require(strings.Contains(body, `operation="list_trashed_transactions"`) && strings.Contains(body, `operation="trash_transaction"`) && strings.Contains(body, `operation="restore_transaction"`) && strings.Contains(body, `operation="delete_transaction"`) && strings.Contains(body, `operation="empty_trash"`), "trash metrics missing")
 	require(strings.Contains(body, `operation="get_dashboard_summary"`), "dashboard metrics missing")
+	require(strings.Contains(body, `operation="get_period_report"`), "period report metrics missing")
 	require(strings.Contains(body, `operation="create_automation_token"`) && strings.Contains(body, `operation="get_automation_token"`) && strings.Contains(body, `operation="list_automation_tokens"`) && strings.Contains(body, `operation="revoke_automation_token"`), "token metrics missing")
 	require(strings.Contains(body, `reason="unauthorized"`), "auth rejection metrics missing")
 	require(strings.Contains(body, "moneyrows_auth_sign_in_failures_total") && !strings.Contains(body, "moneyrows_auth_sign_in_failures_total 0"), "sign-in failure counter not incremented")
 	logs := logBuf.String()
 	require(strings.Contains(logs, `"msg":"automation token created"`) && strings.Contains(logs, `"msg":"automation token revoked"`), "token lifecycle logs missing: %s", logs)
-	for _, secret := range []string{sessionB.Value, sessionC.Value, csrfA, syntheticSubject, tokA.Secret, tokB.Secret, tokAHash, tokA.Id, tokB.Id, "Home Script", "Backup Sync", "Café", "Coffee", "Corner Grocer", "Updated Shop", archivedCat["id"], renCat.Etag, renCP.Etag, txKey, txSentinel, editSentinel, "Corner Market", cpID, createdTx["id"].(string), idTx.Id} {
+	for _, secret := range []string{sessionB.Value, sessionR.Value, sessionC.Value, csrfA, syntheticSubject, tokA.Secret, tokB.Secret, tokAHash, tokA.Id, tokB.Id, "Home Script", "Backup Sync", "Café", "Coffee", "Corner Grocer", "Updated Shop", archivedCat["id"], renCat.Etag, renCP.Etag, txKey, txSentinel, editSentinel, "Corner Market", cpID, createdTx["id"].(string), idTx.Id} {
 		require(!strings.Contains(body, secret), "sensitive value leaked into metrics")
 		require(!strings.Contains(logs, secret), "sensitive value leaked into logs")
 	}
