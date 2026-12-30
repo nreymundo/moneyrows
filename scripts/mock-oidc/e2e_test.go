@@ -347,7 +347,8 @@ func TestIntegration(t *testing.T) {
 	request(http.MethodGet, "/api/v1/transactions/trash?page=0", sessionB, nil, http.StatusUnprocessableEntity)
 	require(strings.Contains(request(http.MethodGet, "/api/v1/transactions/trash", sessionB, nil, http.StatusOK).Body.String(), `"transactions":[]`), "expected empty trash")
 
-	trashURL, restoreURL := "/api/v1/transactions/"+idTx.Id+"/trash", "/api/v1/transactions/"+idTx.Id+"/restore"
+	editPath := "/api/v1/transactions/" + idTx.Id
+	trashURL, restoreURL := editPath+"/trash", editPath+"/restore"
 	request(http.MethodPost, trashURL, nil, withMatch(`"1"`), http.StatusUnauthorized)
 	request(http.MethodPost, trashURL, sessionB, http.Header{"Origin": {"https://evil.example"}, "X-Csrf-Token": {csrfB}, "If-Match": {`"1"`}}, http.StatusForbidden)
 	for _, badID := range []string{"not-a-uuid", "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA"} {
@@ -366,6 +367,8 @@ func TestIntegration(t *testing.T) {
 	now = deletedAt
 	trashedRec := request(http.MethodPost, trashURL, sessionB, withMatch(`"1"`), http.StatusNoContent)
 	require(trashedRec.Header().Get("ETag") == `"2"` && trashedRec.Body.Len() == 0, "trashed headers/body = %v / %q", trashedRec.Header(), trashedRec.Body.String())
+	request(http.MethodGet, editPath, sessionB, nil, http.StatusNotFound)
+	requestBody(http.MethodPut, editPath, sessionB, withMatch(`"2"`), idBody, http.StatusNotFound)
 	request(http.MethodPost, trashURL, sessionB, withMatch(`"1"`), http.StatusPreconditionFailed)
 	dupTrash := request(http.MethodPost, trashURL, sessionB, withMatch(`"2"`), http.StatusConflict)
 	require(strings.Contains(dupTrash.Body.String(), `"code":"transaction_trashed"`), "dup trash = %s", dupTrash.Body.String())
@@ -429,6 +432,33 @@ func TestIntegration(t *testing.T) {
 	dupRestore := request(http.MethodPost, restoreURL, sessionB, withMatch(`"3"`), http.StatusConflict)
 	require(strings.Contains(dupRestore.Body.String(), `"code":"transaction_not_trashed"`), "dup restore = %s", dupRestore.Body.String())
 
+	request(http.MethodGet, editPath, nil, nil, http.StatusUnauthorized)
+	request(http.MethodGet, editPath, sessionB, http.Header{"Authorization": {"Bearer token"}}, http.StatusUnauthorized)
+	request(http.MethodGet, "/api/v1/transactions/not-a-uuid", sessionB, nil, http.StatusBadRequest)
+	require(strings.Contains(request(http.MethodGet, "/api/v1/transactions/99999999-9999-4999-8999-999999999999", sessionB, nil, http.StatusNotFound).Body.String(), `"code":"not_found"`), "404 code")
+	getRec := request(http.MethodGet, editPath, sessionB, nil, http.StatusOK)
+	var gotTx, updatedTx generated.Transaction
+	must(json.NewDecoder(getRec.Body).Decode(&gotTx))
+	require(getRec.Header().Get("ETag") == `"3"` && gotTx.Etag == `"3"` && gotTx.Id == idTx.Id, "get tx = %q %+v", getRec.Header().Get("ETag"), gotTx)
+	requestBody(http.MethodPut, editPath, sessionB, http.Header{"Origin": {"https://evil.example"}, "X-Csrf-Token": {csrfB}, "Content-Type": {"application/json"}, "If-Match": {`"3"`}}, idBody, http.StatusForbidden)
+	requestBody(http.MethodPut, editPath, sessionB, http.Header{"Authorization": {"Bearer token"}, "Origin": {canonical}, "X-Csrf-Token": {csrfB}, "Content-Type": {"application/json"}, "If-Match": {`"3"`}}, idBody, http.StatusUnauthorized)
+	requestBody(http.MethodPut, editPath, sessionB, jsonHeaders, idBody, http.StatusPreconditionRequired)
+	requestBody(http.MethodPut, editPath, sessionB, withMatch(`"1"`), idBody, http.StatusPreconditionFailed)
+	requestBody(http.MethodPut, editPath, sessionB, withMatch("*"), idBody, http.StatusPreconditionFailed)
+	requestBody(http.MethodPut, "/api/v1/transactions/not-a-uuid", sessionB, withMatch(`"3"`), idBody, http.StatusBadRequest)
+	requestBody(http.MethodPut, "/api/v1/transactions/99999999-9999-4999-8999-999999999999", sessionB, withMatch(`"3"`), idBody, http.StatusNotFound)
+	editSentinel := "sentinel-edit-secret-value"
+	editValRec := requestBody(http.MethodPut, editPath, sessionB, withMatch(`"3"`), `{"type":"expense","amount_cents":500,"currency":"EUR","transaction_date":"2026-01-16","category_id":"`+archivedCat["id"]+`","counterparty_name":"`+editSentinel+`"}`, http.StatusUnprocessableEntity)
+	require(!strings.Contains(editValRec.Body.String(), editSentinel) && strings.Contains(editValRec.Body.String(), `"code":"invalid_category"`), "edit 422 = %s", editValRec.Body.String())
+	now = now.Add(time.Minute)
+	updatedBody := `{"type":"refund","amount_cents":750,"currency":"EUR","transaction_date":"2025-12-31","category_id":"` + expCatID + `","counterparty_name":"Updated Shop","notes":"Fixed note"}`
+	updatedRec := requestBody(http.MethodPut, editPath, sessionB, withMatch(`"3"`), updatedBody, http.StatusOK)
+	must(json.NewDecoder(updatedRec.Body).Decode(&updatedTx))
+	require(updatedRec.Header().Get("ETag") == `"4"` && updatedTx.Etag == `"4"` && updatedTx.Type == generated.TransactionType("refund") && updatedTx.AmountCents == 750 &&
+		updatedTx.TransactionDate == "2025-12-31" && updatedTx.CategoryArchived && updatedTx.CounterpartyName == "Updated Shop" && updatedTx.Notes == "Fixed note" &&
+		updatedTx.CreatedAt.Equal(gotTx.CreatedAt) && updatedTx.UpdatedAt.After(gotTx.UpdatedAt), "updated tx = %+v", updatedTx)
+	require(strings.Contains(requestBody(http.MethodPut, editPath, sessionB, withMatch(`"3"`), updatedBody, http.StatusPreconditionFailed).Body.String(), `"code":"precondition_failed"`), "412 code")
+
 	_, err = db.Writer().ExecContext(t.Context(), "DELETE FROM transactions WHERE counterparty_id = ?", renCP.Id)
 	must(err)
 	requestBody(http.MethodDelete, cpURL+renCP.Id, sessionB, withMatch(renCP.Etag), "", http.StatusNoContent)
@@ -453,12 +483,13 @@ func TestIntegration(t *testing.T) {
 	require(strings.Contains(body, `operation="get_session"`), "sqlite operation metrics missing")
 	require(strings.Contains(body, `operation="list_entry_suggestions"`), "entry suggestions metrics missing")
 	require(strings.Contains(body, `operation="list_transactions"`), "list transactions metrics missing")
+	require(strings.Contains(body, `operation="get_transaction"`) && strings.Contains(body, `operation="update_transaction"`), "edit transaction metrics missing")
 	require(strings.Contains(body, `operation="list_references"`) && strings.Contains(body, `operation="update_category"`) && strings.Contains(body, `operation="delete_counterparty"`), "reference metrics missing")
 	require(strings.Contains(body, `operation="list_trashed_transactions"`) && strings.Contains(body, `operation="trash_transaction"`) && strings.Contains(body, `operation="restore_transaction"`), "trash metrics missing")
 	require(strings.Contains(body, `operation="get_dashboard_summary"`), "dashboard metrics missing")
 	require(strings.Contains(body, `reason="unauthorized"`), "auth rejection metrics missing")
 	require(strings.Contains(body, "moneyrows_auth_sign_in_failures_total") && !strings.Contains(body, "moneyrows_auth_sign_in_failures_total 0"), "sign-in failure counter not incremented")
-	for _, secret := range []string{sessionB.Value, sessionC.Value, csrfA, syntheticSubject, "Café", "Coffee", "Corner Grocer", archivedCat["id"], renCat.Etag, renCP.Etag, txKey, txSentinel, "Corner Market", cpID, createdTx["id"].(string), idTx.Id} {
+	for _, secret := range []string{sessionB.Value, sessionC.Value, csrfA, syntheticSubject, "Café", "Coffee", "Corner Grocer", "Updated Shop", archivedCat["id"], renCat.Etag, renCP.Etag, txKey, txSentinel, editSentinel, "Corner Market", cpID, createdTx["id"].(string), idTx.Id} {
 		require(!strings.Contains(body, secret), "sensitive value leaked into metrics")
 	}
 }

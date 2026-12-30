@@ -525,6 +525,12 @@ type TrashTransactionParams struct {
 	IfMatch string `json:"If-Match"`
 }
 
+// UpdateTransactionParams defines parameters for UpdateTransaction.
+type UpdateTransactionParams struct {
+	// IfMatch Reviewed opaque strong ETag for optimistic concurrency control; wildcard * is rejected.
+	IfMatch string `json:"If-Match"`
+}
+
 // CreateCategoryJSONRequestBody defines body for CreateCategory for application/json ContentType.
 type CreateCategoryJSONRequestBody = CreateCategoryRequest
 
@@ -533,6 +539,9 @@ type UpdateReferenceJSONRequestBody = UpdateReferenceRequest
 
 // CreateTransactionJSONRequestBody defines body for CreateTransaction for application/json ContentType.
 type CreateTransactionJSONRequestBody = CreateTransactionRequest
+
+// UpdateTransactionJSONRequestBody defines body for UpdateTransaction for application/json ContentType.
+type UpdateTransactionJSONRequestBody = CreateTransactionRequest
 
 type ServerInterface interface {
 	ListCategories(w http.ResponseWriter, r *http.Request)
@@ -549,6 +558,8 @@ type ServerInterface interface {
 	ListTrashedTransactions(w http.ResponseWriter, r *http.Request)
 	RestoreTransaction(w http.ResponseWriter, r *http.Request)
 	TrashTransaction(w http.ResponseWriter, r *http.Request)
+	GetTransaction(w http.ResponseWriter, r *http.Request)
+	UpdateTransaction(w http.ResponseWriter, r *http.Request)
 }
 
 func Register(m *http.ServeMux, baseURL string, server ServerInterface) {
@@ -558,6 +569,8 @@ func Register(m *http.ServeMux, baseURL string, server ServerInterface) {
 	m.HandleFunc(http.MethodPost+" "+baseURL+"/categories", server.CreateCategory)
 	m.HandleFunc(http.MethodGet+" "+baseURL+"/transactions", server.ListTransactions)
 	m.HandleFunc(http.MethodPost+" "+baseURL+"/transactions", server.CreateTransaction)
+	m.HandleFunc(http.MethodGet+" "+baseURL+"/transactions/{transaction_id}", server.GetTransaction)
+	m.HandleFunc(http.MethodPut+" "+baseURL+"/transactions/{transaction_id}", server.UpdateTransaction)
 	m.HandleFunc(http.MethodGet+" "+baseURL+"/transactions/trash", server.ListTrashedTransactions)
 	m.HandleFunc(http.MethodPost+" "+baseURL+"/transactions/{id}/trash", server.TrashTransaction)
 	m.HandleFunc(http.MethodPost+" "+baseURL+"/transactions/{id}/restore", server.RestoreTransaction)

@@ -576,3 +576,66 @@ func TestTrashRaceAndEntryRecency(t *testing.T) {
 		t.Fatalf("suggestions after restore with archived category = %+v", sugAfter)
 	}
 }
+
+func TestUpdateTransactionAtomicityAndLifecycle(t *testing.T) {
+	t.Parallel()
+	db, svc, _, now := openTestService(t)
+	ctx := t.Context()
+	must, mkCat := txTestHelpers(t, svc)
+	exec := func(q string, args ...any) { _, err := db.Writer().ExecContext(ctx, q, args...); must(err) }
+
+	expCat, archCat, incCat := mkCat("Groceries", transactions.GroupExpense), mkCat("Old Dining", transactions.GroupExpense), mkCat("Salary", transactions.GroupIncome)
+	*now = time.Date(2026, time.January, 10, 8, 0, 0, 0, time.UTC)
+	created1, err := svc.CreateTransaction(ctx, txIn{IdempotencyKey: uuid.NewString(), Type: transactions.TypeExpense, AmountCents: ip(4500), Currency: "EUR", TransactionDate: "1900-01-01", CategoryID: archCat.ID, CounterpartyName: sp("Café One"), Notes: sp("Original note")})
+	must(err)
+	created2, err := svc.CreateTransaction(ctx, txIn{IdempotencyKey: uuid.NewString(), Type: transactions.TypeExpense, AmountCents: ip(1200), Currency: "EUR", TransactionDate: "2026-01-10", CategoryID: expCat.ID, CounterpartyName: sp("Café One")})
+	must(err)
+	exec("UPDATE categories SET archived_at = 1700000000000 WHERE id = ?", archCat.ID)
+
+	got, err := svc.GetTransaction(ctx, created1.ID)
+	must(err)
+	origCreated := got.CreatedAt
+	base := func() transactions.UpdateTransactionInput {
+		return transactions.UpdateTransactionInput{ID: created1.ID, IfMatch: got.ETag, CreateTransactionInput: txIn{Type: got.Type, AmountCents: ip(got.AmountCents), Currency: "EUR", TransactionDate: got.TransactionDate, CategoryID: got.CategoryID, CounterpartyID: sp(got.CounterpartyID), Notes: sp(got.Notes)}}
+	}
+
+	*now = origCreated.Add(time.Hour)
+	in := base()
+	in.CounterpartyID, in.CounterpartyName = nil, sp(" CAFÉ   ONE ")
+	if same, err := svc.UpdateTransaction(ctx, in); err != nil || same.ETag != `"1"` || !same.UpdatedAt.Equal(origCreated) || same.CounterpartyID != got.CounterpartyID {
+		t.Fatalf("unchanged save = %+v, %v", same, err)
+	}
+
+	badType := base()
+	badType.Type, badType.CounterpartyID, badType.CounterpartyName = transactions.TypeIncome, nil, sp("Never Created")
+	_, err = svc.UpdateTransaction(ctx, badType)
+	requireFieldError(t, err, transactions.FieldError{Field: "category_id", Code: "invalid_category"})
+
+	exec("CREATE TRIGGER fail_tx_upd BEFORE UPDATE ON transactions BEGIN SELECT RAISE(ABORT, 'inject_fail'); END")
+	rb := base()
+	rb.CounterpartyID, rb.CounterpartyName = nil, sp("Rollback CP")
+	if _, err := svc.UpdateTransaction(ctx, rb); err == nil {
+		t.Fatal("expected injected update failure")
+	}
+	exec("DROP TRIGGER fail_tx_upd")
+	var cpCount int64
+	if must(db.Reader().QueryRowContext(ctx, "SELECT count(*) FROM counterparties").Scan(&cpCount)); cpCount != 1 {
+		t.Fatalf("failed validation or rollback persisted a counterparty: %d", cpCount)
+	}
+
+	ret := base()
+	ret.Type = transactions.TypeRefund
+	if got, err = svc.UpdateTransaction(ctx, ret); err != nil || got.Type != transactions.TypeRefund || got.CategoryID != archCat.ID || !got.CategoryArchived || got.ETag != `"2"` || !got.CreatedAt.Equal(origCreated) || !got.UpdatedAt.Equal(*now) {
+		t.Fatalf("retained archived refund = %+v, %v", got, err)
+	}
+
+	full := base()
+	full.Type, full.AmountCents, full.TransactionDate, full.CategoryID, full.CounterpartyID, full.CounterpartyName, full.Notes = transactions.TypeIncome, ip(999_999_999), "2100-12-31", incCat.ID, nil, sp("  Broker\tDirect  "), nil
+	prevUpd := got.UpdatedAt
+	if got, err = svc.UpdateTransaction(ctx, full); err != nil || got.Type != transactions.TypeIncome || got.AmountCents != 999_999_999 || got.TransactionDate != "2100-12-31" || got.CategoryArchived || got.CounterpartyName != "Broker Direct" || got.Notes != "" || got.ETag != `"3"` || !got.CreatedAt.Equal(origCreated) || !got.UpdatedAt.After(prevUpd) {
+		t.Fatalf("same-ms full edit = %+v, %v", got, err)
+	}
+	if other, err := svc.GetTransaction(ctx, created2.ID); err != nil || other.CounterpartyName != "Café One" || other.ETag != `"1"` {
+		t.Fatalf("sibling mutated: %+v, %v", other, err)
+	}
+}

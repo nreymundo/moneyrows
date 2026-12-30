@@ -123,6 +123,55 @@ func (q *Queries) DeleteCounterparty(ctx context.Context, id string) error {
 	return err
 }
 
+const getActiveTransactionByID = `-- name: GetActiveTransactionByID :one
+SELECT t.id, t.transaction_type, t.amount_cents, t.currency, t.transaction_date, t.counterparty_id, cp.name AS counterparty_name, t.category_id, cat.name AS category_name, cat.category_group, cat.archived_at AS category_archived_at, t.notes, t.revision, t.created_at, t.updated_at, t.deleted_at
+FROM transactions t JOIN counterparties cp ON cp.id = t.counterparty_id JOIN categories cat ON cat.id = t.category_id
+WHERE t.id = ? AND t.deleted_at IS NULL
+`
+
+type GetActiveTransactionByIDRow struct {
+	ID                 string
+	TransactionType    string
+	AmountCents        int64
+	Currency           string
+	TransactionDate    string
+	CounterpartyID     string
+	CounterpartyName   string
+	CategoryID         string
+	CategoryName       string
+	CategoryGroup      string
+	CategoryArchivedAt sql.NullInt64
+	Notes              string
+	Revision           int64
+	CreatedAt          int64
+	UpdatedAt          int64
+	DeletedAt          sql.NullInt64
+}
+
+func (q *Queries) GetActiveTransactionByID(ctx context.Context, id string) (GetActiveTransactionByIDRow, error) {
+	row := q.db.QueryRowContext(ctx, getActiveTransactionByID, id)
+	var i GetActiveTransactionByIDRow
+	err := row.Scan(
+		&i.ID,
+		&i.TransactionType,
+		&i.AmountCents,
+		&i.Currency,
+		&i.TransactionDate,
+		&i.CounterpartyID,
+		&i.CounterpartyName,
+		&i.CategoryID,
+		&i.CategoryName,
+		&i.CategoryGroup,
+		&i.CategoryArchivedAt,
+		&i.Notes,
+		&i.Revision,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.DeletedAt,
+	)
+	return i, err
+}
+
 const getCategoryByGroupAndNormalizedName = `-- name: GetCategoryByGroupAndNormalizedName :one
 SELECT id, archived_at FROM categories WHERE category_group = ? AND normalized_name = ?
 `
@@ -543,4 +592,42 @@ UPDATE counterparties SET name = ?, normalized_name = ?, revision = revision + 1
 func (q *Queries) UpdateCounterparty(ctx context.Context, name string, normalizedName string, iD string) error {
 	_, err := q.db.ExecContext(ctx, updateCounterparty, name, normalizedName, iD)
 	return err
+}
+
+const updateTransaction = `-- name: UpdateTransaction :execrows
+UPDATE transactions
+SET transaction_type = ?, amount_cents = ?, transaction_date = ?, counterparty_id = ?, category_id = ?, notes = ?, revision = ?, updated_at = ?
+WHERE id = ? AND deleted_at IS NULL AND revision = ?
+`
+
+type UpdateTransactionParams struct {
+	TransactionType  string
+	AmountCents      int64
+	TransactionDate  string
+	CounterpartyID   string
+	CategoryID       string
+	Notes            string
+	Revision         int64
+	UpdatedAt        int64
+	ID               string
+	ExpectedRevision int64
+}
+
+func (q *Queries) UpdateTransaction(ctx context.Context, arg UpdateTransactionParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, updateTransaction,
+		arg.TransactionType,
+		arg.AmountCents,
+		arg.TransactionDate,
+		arg.CounterpartyID,
+		arg.CategoryID,
+		arg.Notes,
+		arg.Revision,
+		arg.UpdatedAt,
+		arg.ID,
+		arg.ExpectedRevision,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }

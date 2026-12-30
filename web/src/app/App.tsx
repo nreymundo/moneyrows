@@ -5,11 +5,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { NavLink, useBlocker, useLocation, useNavigate } from "react-router";
 import { api } from "../api/client.ts";
 import DashboardPage from "../features/dashboard/DashboardPage.tsx";
-import EntryCategories from "../features/entry/EntryCategories.tsx";
+import EntryCategories, {
+  type EntrySessionProps,
+} from "../features/entry/EntryCategories.tsx";
 import ReferencesView from "../features/references/ReferencesView.tsx";
 import {
-  ABANDON_WARNING,
   ConfirmModal,
+  leaveDraftConfirm,
   useRetryCooldown,
   type DraftState,
 } from "../features/entry/EntryForm.tsx";
@@ -191,6 +193,18 @@ export default function App() {
     );
 
   const uncertain = draftState === "uncertain";
+  const sessionProps: EntrySessionProps = {
+    csrf,
+    sessionState,
+    loginHref: loginPath(path),
+    onDraftStateChange: handleDraftState,
+    onSamePageSignIn: () => {
+      skipUnloadRef.current = true;
+      window.location.assign(loginPath(path));
+    },
+    onSessionRefresh: refreshSession,
+    onSessionExpired: expireSession,
+  };
   return (
     <Flex mih="100dvh" direction={isPhone ? "column-reverse" : "row"}>
       <Flex
@@ -229,49 +243,30 @@ export default function App() {
                   ? "References"
                   : "Dashboard"}
         </h1>
-        {path === "/entry" && (csrf || hasDraft) && (
-          <fieldset disabled={loggingOut} style={RESET_FIELDSET}>
-            <EntryCategories
-              csrf={csrf}
-              sessionState={sessionState}
-              loginHref={loginPath(path)}
-              onDraftStateChange={handleDraftState}
-              onSamePageSignIn={() => {
-                skipUnloadRef.current = true;
-                window.location.assign(loginPath(path));
-              }}
-              onSessionRefresh={refreshSession}
-              onSessionExpired={expireSession}
-            />
-          </fieldset>
-        )}
-        {(path === "/transactions" || path === "/transactions/trash") &&
-          csrf && (
-            <TransactionsPage
-              key={path}
-              mode={path === "/transactions/trash" ? "trash" : "active"}
-              csrf={csrf}
-              isPhone={Boolean(isPhone)}
-              uncertain={txUncertain}
-              onUncertain={setTxUncertain}
-              cooldown={txCooldown.seconds}
-              onCooldown={txCooldown.start}
-              onSessionRefresh={refreshSession}
-              onSessionExpired={expireSession}
-            />
+        {(path === "/entry" ||
+          path === "/transactions" ||
+          path === "/transactions/trash" ||
+          path === "/references") &&
+          (csrf || hasDraft) && (
+            <fieldset disabled={loggingOut} style={RESET_FIELDSET}>
+              {path === "/entry" ? (
+                <EntryCategories {...sessionProps} />
+              ) : path === "/references" ? (
+                <ReferencesView {...sessionProps} />
+              ) : (
+                <TransactionsPage
+                  key={path}
+                  mode={path === "/transactions/trash" ? "trash" : "active"}
+                  isPhone={Boolean(isPhone)}
+                  uncertain={txUncertain}
+                  onUncertain={setTxUncertain}
+                  cooldown={txCooldown.seconds}
+                  onCooldown={txCooldown.start}
+                  {...sessionProps}
+                />
+              )}
+            </fieldset>
           )}
-        {path === "/references" && (csrf || hasDraft) && (
-          <fieldset disabled={loggingOut} style={RESET_FIELDSET}>
-            <ReferencesView
-              csrf={csrf}
-              sessionState={sessionState}
-              loginHref={loginPath(path)}
-              onDraftStateChange={handleDraftState}
-              onSessionRefresh={refreshSession}
-              onSessionExpired={expireSession}
-            />
-          </fieldset>
-        )}
         {path === "/" && csrf && (
           <DashboardPage
             isPhone={Boolean(isPhone)}
@@ -281,17 +276,7 @@ export default function App() {
       </Flex>
       <ConfirmModal
         opened={(blocker.state === "blocked" || logoutConfirm) && hasDraft}
-        title={
-          uncertain ? "Abandon uncertain save?" : "Discard unsaved changes?"
-        }
-        body={
-          uncertain
-            ? ABANDON_WARNING
-            : "Your draft is kept only in memory and will be lost if you leave or reload this page."
-        }
-        cancelLabel={uncertain ? "Cancel" : "Keep editing"}
-        confirmLabel={uncertain ? "Abandon" : "Discard"}
-        danger
+        {...leaveDraftConfirm(uncertain, path === "/transactions")}
         onCancel={() => {
           setLogoutConfirm(false);
           if (blocker.state === "blocked") blocker.reset();

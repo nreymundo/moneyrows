@@ -19,6 +19,7 @@ import {
   useRef,
   useState,
   type FormEvent,
+  type ReactNode,
 } from "react";
 import { api } from "../../api/client.ts";
 import type { components } from "../../api/generated/types.ts";
@@ -26,8 +27,24 @@ import { formatEurCents, localToday } from "../../shared/formatting/format.ts";
 
 export type DraftState = "clean" | "dirty" | "uncertain";
 
-export const ABANDON_WARNING =
+const ABANDON_WARNING =
   "This transaction may already have been saved. Leaving or abandoning clears this entry and its submission key from memory. Check history before re-entering to avoid a duplicate.";
+
+const EDIT_ABANDON_WARNING =
+  "Your edit may already have been saved. Leaving clears your unsaved changes from memory. Check transaction history before editing again.";
+
+export const abandonWarning = (isEdit: boolean) =>
+  isEdit ? EDIT_ABANDON_WARNING : ABANDON_WARNING;
+
+export const leaveDraftConfirm = (uncertain: boolean, isEdit: boolean) => ({
+  title: uncertain ? "Abandon uncertain save?" : "Discard unsaved changes?",
+  body: uncertain
+    ? abandonWarning(isEdit)
+    : "Your draft is kept only in memory and will be lost if you leave or reload this page.",
+  cancelLabel: uncertain ? "Cancel" : "Keep editing",
+  confirmLabel: uncertain ? "Abandon" : "Discard",
+  danger: true,
+});
 
 export const ACCESS_DENIED_MSG =
   "Access denied for this request. Confirm your session and origin before trying again.";
@@ -123,7 +140,29 @@ const FMAP: Record<string, F> = {
   notes: "notes",
 };
 
-const normName = (raw: string) =>
+export type EditDraft = Record<F, string> & {
+  dirty: boolean;
+  cpId: string | null;
+  cpName: string;
+  catName: string;
+};
+export type EditAdapter = {
+  initial: Record<F, string>;
+  initialCp: S["Counterparty"];
+  retainedCat: S["ActiveCategory"] | null;
+  locked: boolean;
+  canSubmit: boolean;
+  saving: boolean;
+  submitLabel: string;
+  onDraftChange: (d: EditDraft) => void;
+  onSubmitValues: (
+    b: S["CreateTransactionRequest"],
+    onErr: (p?: S["Problem"]) => boolean,
+  ) => void;
+  extraFooter?: ReactNode;
+};
+
+export const normName = (raw: string) =>
   raw
     .replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "")
     .replace(/\p{White_Space}+/gu, " ")
@@ -179,6 +218,11 @@ export const parseRetryAfter = (
   return Number.isNaN(ms) ? null : Math.max(0, Math.ceil((ms - now) / 1000));
 };
 
+export const retryAfterMsg = (w: number) =>
+  w
+    ? `Too many requests. Wait ${w}s before retrying.`
+    : "Too many requests. Wait a moment and try again.";
+
 const blank = (): Record<F, string> => ({
   amt: "",
   date: localToday(),
@@ -204,12 +248,15 @@ export default function EntryForm(p: {
   onDraftStateChange: (state: DraftState) => void;
   onSessionRefresh: () => void;
   onSessionExpired: () => void;
+  edit?: EditAdapter | undefined;
 }) {
   const qc = useQueryClient();
-  const [notesOpen, setNotesOpen] = useState(false);
+  const [notesOpen, setNotesOpen] = useState(Boolean(p.edit));
   const [sheetOpen, setSheetOpen] = useState(false);
   const [catSearch, setCatSearch] = useState("");
-  const [selectedCp, setSelectedCp] = useState<S["Counterparty"] | null>(null);
+  const [selectedCp, setSelectedCp] = useState<S["Counterparty"] | null>(
+    p.edit ? p.edit.initialCp : null,
+  );
   const [uncertainSub, setUncertainSub] = useState<Submission | null>(null);
   const [conflict, setConflict] = useState(false);
   const cooldown = useRetryCooldown();
@@ -230,7 +277,7 @@ export default function EntryForm(p: {
 
   const form = useForm<Record<F, string>>({
     mode: "controlled",
-    initialValues: blank(),
+    initialValues: p.edit ? p.edit.initial : blank(),
     validateInputOnBlur: true,
     validate: {
       amt: (v) => {
@@ -240,16 +287,21 @@ export default function EntryForm(p: {
       date: validateDate,
       cp: (v) => validateName(v, p.typeMeta.roleErr),
       cat: (v) =>
-        p.categories.some((c) => c.id === v) ? null : "Select a category.",
+        p.categories.some((c) => c.id === v) || p.edit?.retainedCat?.id === v
+          ? null
+          : "Select a category.",
       notes: validateNotes,
     },
   });
 
   const uncertain = uncertainSub !== null;
 
-  const catId = p.categories.some((c) => c.id === form.values.cat)
-    ? form.values.cat
-    : "";
+  const retainedCat = p.edit?.retainedCat ?? null;
+  const catId =
+    p.categories.some((c) => c.id === form.values.cat) ||
+    retainedCat?.id === form.values.cat
+      ? form.values.cat
+      : "";
   const focusOn = (f?: F) => {
     if (!f) return;
     if (f === "notes") setNotesOpen(true);
@@ -303,13 +355,11 @@ export default function EntryForm(p: {
         p.onSessionRefresh();
         return setNotice(["err", ACCESS_DENIED_MSG]);
       }
-      if (code === 429) {
-        const w = cooldown.start(r.response.headers.get("Retry-After"));
-        const msg = w
-          ? `Too many requests. Wait ${w}s before retrying.`
-          : "Too many requests. Wait a moment and try again.";
-        return setNotice(["err", msg]);
-      }
+      if (code === 429)
+        return setNotice([
+          "err",
+          retryAfterMsg(cooldown.start(r.response.headers.get("Retry-After"))),
+        ]);
       if (code === 409) {
         setUncertainSub(null);
         setConflict(true);
@@ -321,24 +371,7 @@ export default function EntryForm(p: {
       setUncertainSub(null);
       setConflict(false);
       setNotice(["", ""]);
-      let first: F | undefined;
-      for (const e of (r.error as S["Problem"] | undefined)?.errors ?? []) {
-        const f = FMAP[e.field];
-        if (!f) continue;
-        const msg =
-          e.code === "invalid_category"
-            ? "Selected category is unavailable."
-            : e.code === "invalid_counterparty"
-              ? "Selected counterparty is unavailable."
-              : "Check this value.";
-        form.setFieldError(f, msg);
-        if (!first || ORDER.indexOf(f) < ORDER.indexOf(first)) first = f;
-        if (f === "cat")
-          void qc.invalidateQueries({ queryKey: ["categories"] });
-        if (e.code === "invalid_counterparty")
-          void qc.invalidateQueries({ queryKey: ["entry-suggestions"] });
-      }
-      if (first) return focusOn(first);
+      if (applyProblemErrors(r.error)) return;
       setNotice(["err", "Could not save transaction."]);
     },
     onError: (_err, v) => failUncertain(v),
@@ -355,10 +388,32 @@ export default function EntryForm(p: {
     onDraftStateChange(draftState);
   }, [draftState, onDraftStateChange]);
 
-  const locked = !p.valid || uncertain || save.isPending;
+  const applyProblemErrors = (prob?: S["Problem"]) => {
+    let first: F | undefined;
+    const msgs: Record<string, string> = {
+      invalid_category: "Selected category is unavailable.",
+      invalid_counterparty: "Selected counterparty is unavailable.",
+    };
+    for (const e of prob?.errors ?? []) {
+      const f = FMAP[e.field];
+      if (!f) continue;
+      form.setFieldError(f, msgs[e.code] ?? "Check this value.");
+      if (!first || ORDER.indexOf(f) < ORDER.indexOf(first)) first = f;
+      if (f === "cat") void qc.invalidateQueries({ queryKey: ["categories"] });
+      if (e.code === "invalid_counterparty")
+        void qc.invalidateQueries({ queryKey: ["entry-suggestions"] });
+    }
+    if (first) focusOn(first);
+    return Boolean(first);
+  };
+
+  const locked =
+    !p.valid || (p.edit ? p.edit.locked : uncertain || save.isPending);
   const canSubmit =
     p.valid && p.csrf !== null && !save.isPending && cooldown.seconds === 0;
-  const canSave = !uncertain && canSubmit && p.categoriesReady;
+  const canSave = p.edit
+    ? !locked && p.edit.canSubmit && canSubmit && p.categoriesReady
+    : !uncertain && canSubmit && p.categoriesReady;
   const canRetry = uncertain && canSubmit;
   const errMsg = notice[0] === "err" ? notice[1] : "";
   const alertText = uncertain ? `${errMsg} ${UNCERTAIN_MSG}`.trim() : errMsg;
@@ -401,22 +456,24 @@ export default function EntryForm(p: {
       return focusOn(ORDER.find((k) => Boolean(res.errors[k])));
     const v = form.getValues();
     const cents = parseAmount(v.amt) as number;
-    keyRef.current ??= crypto.randomUUID();
-    const cat = p.categories.find((c) => c.id === catId)?.name ?? "";
     const cpBody = selectedCp
       ? { counterparty_id: selectedCp.id }
       : { counterparty_name: v.cp };
+    const body: S["CreateTransactionRequest"] = {
+      type: p.txType,
+      amount_cents: cents,
+      currency: "EUR",
+      transaction_date: parseDate(v.date) ?? "",
+      category_id: catId,
+      ...cpBody,
+      ...(v.notes ? { notes: v.notes } : {}),
+    };
+    if (p.edit) return p.edit.onSubmitValues(body, applyProblemErrors);
+    keyRef.current ??= crypto.randomUUID();
+    const cat = p.categories.find((c) => c.id === catId)?.name ?? "";
     save.mutate({
       key: keyRef.current,
-      body: {
-        type: p.txType,
-        amount_cents: cents,
-        currency: "EUR",
-        transaction_date: parseDate(v.date) ?? "",
-        category_id: catId,
-        ...cpBody,
-        ...(v.notes ? { notes: v.notes } : {}),
-      },
+      body,
       summary: `Saved ${formatEurCents(cents)} ${p.typeMeta.prep} ${selectedCp?.name ?? normName(v.cp)} in ${cat}.`,
     });
   };
@@ -440,7 +497,33 @@ export default function EntryForm(p: {
     combobox.closeDropdown();
   };
   const cpInputProps = form.getInputProps("cp");
-  const selectedCat = p.categories.find((c) => c.id === catId);
+  const selectedCat =
+    p.categories.find((c) => c.id === catId) ??
+    (retainedCat?.id === catId ? retainedCat : undefined);
+  const selectedArchived = Boolean(selectedCat && selectedCat === retainedCat);
+  const editOnDraft = p.edit?.onDraftChange;
+  const editDirty =
+    form.isDirty() || Boolean(p.edit && selectedCp?.id !== p.edit.initialCp.id);
+  const catText = (name: string, archived: boolean) =>
+    archived ? (
+      <>
+        {name} <span className="archived-tag">Archived</span>
+      </>
+    ) : (
+      name
+    );
+  const editCatLabel = selectedCat
+    ? `${selectedCat.name}${selectedArchived ? " (Archived)" : ""}`
+    : "None";
+  useEffect(() => {
+    editOnDraft?.({
+      ...form.values,
+      dirty: editDirty,
+      cpId: selectedCp?.id ?? null,
+      cpName: selectedCp?.name ?? normName(form.values.cp),
+      catName: editCatLabel,
+    });
+  }, [editOnDraft, editDirty, form.values, selectedCp, editCatLabel]);
   const catDescribedBy =
     [
       form.errors["cat"] ? "entry-category-error" : "",
@@ -456,7 +539,8 @@ export default function EntryForm(p: {
   const otherCats = p.categories.filter(
     (c) => !recentCatIds.has(c.id) && matchCat(c),
   );
-  const renderCatButtons = (items: S["ActiveCategory"][]) => (
+  const showRetained = Boolean(retainedCat && matchCat(retainedCat));
+  const renderCatButtons = (items: S["ActiveCategory"][], archived = false) => (
     <Stack gap="xs">
       {items.map((c) => {
         const active = catId === c.id;
@@ -477,7 +561,7 @@ export default function EntryForm(p: {
             }}
           >
             {active && <span aria-hidden="true">✓ </span>}
-            {c.name}
+            {catText(c.name, archived)}
           </Button>
         );
       })}
@@ -612,7 +696,9 @@ export default function EntryForm(p: {
               if (!sheetOpenRef.current) form.validateField("cat");
             }}
           >
-            {selectedCat?.name ?? "Select a category"}
+            {selectedCat
+              ? catText(selectedCat.name, selectedArchived)
+              : "Select a category"}
           </Button>
         </Input.Wrapper>
         <Drawer
@@ -643,12 +729,22 @@ export default function EntryForm(p: {
               value={catSearch}
               onChange={(e) => setCatSearch(e.currentTarget.value)}
             />
-            {p.categories.length === 0 ? (
+            {!showRetained && p.categories.length === 0 && !retainedCat ? (
               <p>{p.emptyDesc ?? "No active categories yet."}</p>
-            ) : recentCats.length === 0 && otherCats.length === 0 ? (
+            ) : !showRetained &&
+              recentCats.length === 0 &&
+              otherCats.length === 0 ? (
               <p>No matching categories.</p>
             ) : (
               <>
+                {showRetained && retainedCat && (
+                  <div role="group" aria-labelledby="cat-retained-heading">
+                    <h3 id="cat-retained-heading" className="sheet-heading">
+                      Current (archived)
+                    </h3>
+                    {renderCatButtons([retainedCat], true)}
+                  </div>
+                )}
                 {recentCats.length > 0 && (
                   <div role="group" aria-labelledby="cat-recent-heading">
                     <h3 id="cat-recent-heading" className="sheet-heading">
@@ -669,25 +765,34 @@ export default function EntryForm(p: {
             )}
           </Stack>
         </Drawer>
-        <Button
-          type="button"
-          variant="subtle"
-          aria-expanded={notesOpen}
-          disabled={locked}
-          onClick={() => setNotesOpen((o) => !o)}
-        >
-          {notesOpen ? "Hide notes" : "Add notes"}
-        </Button>
-        {notesOpen && <Textarea label="Notes" {...fp("notes")} />}
-        <Group gap="sm">
+        {!p.edit && (
           <Button
-            type="submit"
-            disabled={uncertain ? !canRetry : !canSave}
-            loading={save.isPending}
+            type="button"
+            variant="subtle"
+            aria-expanded={notesOpen}
+            disabled={locked}
+            onClick={() => setNotesOpen((o) => !o)}
           >
-            {uncertain ? "Retry" : "Save transaction"}
+            {notesOpen ? "Hide notes" : "Add notes"}
           </Button>
-          {(uncertain || conflict) && (
+        )}
+        {notesOpen && <Textarea label="Notes" {...fp("notes")} />}
+        <Group gap="sm" justify={p.edit ? "flex-end" : undefined}>
+          {p.edit?.extraFooter}
+          {(!p.edit || p.edit.submitLabel) && (
+            <Button
+              type="submit"
+              disabled={uncertain ? !canRetry : !canSave}
+              loading={p.edit ? p.edit.saving : save.isPending}
+            >
+              {p.edit
+                ? p.edit.submitLabel
+                : uncertain
+                  ? "Retry"
+                  : "Save transaction"}
+            </Button>
+          )}
+          {!p.edit && (uncertain || conflict) && (
             <Button
               type="button"
               variant="default"

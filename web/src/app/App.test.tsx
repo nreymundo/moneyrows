@@ -1059,6 +1059,183 @@ it("transactions: fixed dates, local instants, archived badge, pagination and in
   expect(document.activeElement).toBe(toEl);
 });
 
+it("transactions: edit, archived, 412, removal, uncertain and late response", async () => {
+  const user = userEvent.setup();
+  let mode: "ok" | "412" | "404" | "503" | "401" = "ok";
+  let get429 = false;
+  let tx = { ...sampleTx1 };
+  const counts = { list: 0, sug: 0, post: 0, put: 0 };
+  let holdPut = false;
+  let releasePut: (() => void) | null = null;
+  let firstPut = "";
+  const okTx = () => jsonRes(tx, 200, { ETag: tx.etag });
+  vi.stubGlobal("fetch", async (req: Request) => {
+    const p = new URL(req.url).pathname;
+    if (p === "/api/v1/session") return jsonRes({ csrf_token: "c-1" });
+    if (p === "/api/v1/categories")
+      return jsonRes({ categories: [groceriesCat] });
+    if (p === "/api/v1/entry-suggestions") {
+      counts.sug += 1;
+      return jsonRes(emptySuggestions);
+    }
+    if (p === "/api/v1/transactions") {
+      if (req.method === "POST") {
+        counts.post += 1;
+        return jsonRes({ id: "x" }, 201);
+      }
+      counts.list += 1;
+      const rows = mode === "404" ? [] : [tx];
+      return jsonRes({
+        transactions: rows,
+        page: 1,
+        page_size: 25,
+        total_count: rows.length,
+      });
+    }
+    if (req.method === "GET") {
+      if (!get429) return okTx();
+      get429 = false;
+      return jsonRes({ code: "too_many_requests" }, 429, {
+        "Retry-After": "2",
+      });
+    }
+    counts.put += 1;
+    const b = (await req.json()) as Record<string, unknown>;
+    firstPut ||= `${req.headers.get("if-match")}:${String(b["type"])}:${String(b["category_id"])}`;
+    const res = () =>
+      mode === "ok" ? okTx() : jsonRes({ code: mode }, Number(mode));
+    if (!holdPut) return res();
+    holdPut = false;
+    return new Promise<Response>((r) => {
+      releasePut = () => r(res());
+    });
+  });
+
+  let dlg!: HTMLElement;
+  const openEdit = async () => {
+    await user.click(await screen.findByRole("button", { name: "Edit" }));
+    dlg = await screen.findByRole("dialog", { name: "Edit transaction" });
+  };
+  const q = (l: string) => within(dlg).getByLabelText<HTMLInputElement>(l);
+  const dlgBtn = (name: string) =>
+    within(dlg).getByRole<HTMLButtonElement>("button", { name });
+  const findBtn = (name: string) =>
+    within(dlg).findByRole<HTMLButtonElement>("button", { name });
+  const saveAs = async (m: typeof mode) => {
+    mode = m;
+    await user.click(dlgBtn("Save changes"));
+  };
+  const closed = () =>
+    waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  const abandonRe =
+    /your edit may already have been saved.*check transaction history/i;
+
+  const { qc, router } = renderApp(["/", "/transactions"]);
+  await openEdit();
+  expect(q("Category").textContent).toMatch(/Old Groceries.*Archived/);
+  await user.selectOptions(q("Transaction type"), "income");
+  expect(q("Category").textContent).toBe("Select a category");
+  await user.selectOptions(q("Transaction type"), "refund");
+  await pickCategory(user, "Old Groceries Archived");
+  qc.setQueryData(["dashboard", "2026-01-15"], { ok: 1 });
+  const { list: bList, sug: bSug } = counts;
+  await saveAs("ok");
+  await closed();
+  expect(document.activeElement).toBe(roleBtn("Edit"));
+  expect(firstPut).toBe(`"2":refund:${tx.category_id}`);
+  await waitFor(() =>
+    expect([
+      counts.list > bList,
+      counts.sug > bSug,
+      qc.getQueryState(["dashboard", "2026-01-15"])?.isInvalidated,
+    ]).toEqual([true, true, true]),
+  );
+
+  await openEdit();
+  set(q("Amount (EUR)"), "99.00");
+  set(q("Notes"), "None");
+  tx = {
+    ...tx,
+    amount_cents: 8000,
+    counterparty_id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+    notes: "",
+    etag: '"4"',
+  };
+  await saveAs("412");
+  await within(dlg).findByText(/changed in another session/i);
+  expect(q("Amount (EUR)").value).toBe("99.00");
+  expect(dlg.textContent).toMatch(
+    /€80\.00.*Counterparty Changed.*Corner Market.*different counterparty.*Notes Changed.*Empty.*"None"/s,
+  );
+  await user.click(dlgBtn("Review my changes"));
+  await user.click(dlgBtn("Apply my changes"));
+  await actDialog(user, /apply your changes/i, "Cancel");
+  expect(counts.put).toBe(2);
+  await user.click(dlgBtn("Use saved version"));
+  expect([q("Amount (EUR)").value, q("Notes").value]).toEqual(["80.00", ""]);
+
+  const amt = q("Amount (EUR)");
+  set(amt, "50.00");
+  const before503 = counts.list;
+  await saveAs("503");
+  const refBtn = await findBtn("Refresh transaction");
+  await waitFor(() => expect(counts.list).toBeGreaterThan(before503));
+  expect(amt.disabled).toBe(true);
+  await router.navigate(-1);
+  await actDialog(user, /abandon/i, "Cancel", abandonRe);
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  get429 = true;
+  await user.click(refBtn);
+  await within(dlg).findByText(/wait 2s/i);
+  expect(refBtn.disabled).toBe(true);
+  await vi.advanceTimersByTimeAsync(2_000);
+  await waitFor(() => expect(refBtn.disabled).toBe(false));
+  expect(within(dlg).queryByText(/wait 2s/i)).toBeNull();
+  vi.useRealTimers();
+  await user.click(refBtn);
+  await waitFor(() => expect(amt.disabled).toBe(false));
+  await saveAs("503");
+  tx = { ...tx, amount_cents: 5000, etag: '"6"' };
+  await user.click(await findBtn("Refresh transaction"));
+  await closed();
+
+  await openEdit();
+  await user.type(q("Merchant"), "{Backspace}t");
+  expect(unloadPrevented()).toBe(true);
+  set(q("Amount (EUR)"), "66.00");
+  holdPut = true;
+  await saveAs("ok");
+  await waitFor(() => expect(releasePut).not.toBeNull());
+  await user.click(dlgBtn("Cancel"));
+  await actDialog(user, /abandon/i, "Abandon", abandonRe);
+  await closed();
+  await openEdit();
+  set(q("Amount (EUR)"), "123.00");
+  const beforeLate = counts.list;
+  releasePut!();
+  await waitFor(() => expect(counts.list).toBeGreaterThan(beforeLate));
+  expect(q("Amount (EUR)").value).toBe("123.00");
+
+  await saveAs("401");
+  await user.click(await findBtn("Sign in on this page"));
+  await actDialog(user, /sign in/i, "Cancel", /leave this page/i);
+  focusWindow();
+  await waitFor(() => expect(dlgBtn("Save changes").disabled).toBe(false));
+  await saveAs("404");
+  await within(dlg).findByText(/removed/i);
+  expect(
+    within(dlg).queryByRole("button", { name: "Save changes" }),
+  ).toBeNull();
+  expect([counts.post, unloadPrevented()]).toEqual([0, true]);
+  await user.click(dlgBtn("Close"));
+  await actDialog(user, /discard unsaved changes/i, "Keep editing");
+  expect(q("Amount (EUR)").value).toBe("123.00");
+  await user.click(dlgBtn("Close"));
+  await actDialog(user, /discard unsaved changes/i, "Discard");
+  await closed();
+  expect(document.activeElement).toBe(screen.getByRole("status"));
+});
+
 it("references: entry review, uncertain gate, conflicts, restore and 401 in modal", async () => {
   const user = userEvent.setup();
   type R = Record<string, unknown>;
@@ -1302,6 +1479,7 @@ it("trash: uncertain gate, cooldown across routes, truthful refresh, page clamp 
   expect(roleBtn("Move to trash").disabled).toBe(true);
   await user.click(screen.getByRole("link", { name: "Trash" }));
   await screen.findByRole("heading", { name: "Trash" });
+  expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
   expect(roleBtn("Restore").disabled).toBe(true);
   await user.click(screen.getByRole("link", { name: "Active" }));
   await user.click(roleBtn("Next"));

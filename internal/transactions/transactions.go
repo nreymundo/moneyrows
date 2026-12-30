@@ -58,6 +58,10 @@ type (
 		CounterpartyName                                      *string
 		Notes                                                 *string
 	}
+	UpdateTransactionInput struct {
+		ID, IfMatch string
+		CreateTransactionInput
+	}
 	CreateTransactionResult struct {
 		ID       string
 		Replayed bool
@@ -123,9 +127,9 @@ func ValidateCalendarDate(raw string) string {
 	return ""
 }
 
-func validateTransactionInput(in CreateTransactionInput) (normalizedTransaction, error) {
+func validateTransactionInput(in CreateTransactionInput, requireKey bool) (normalizedTransaction, error) {
 	key, ok := parseUUIDv4(in.IdempotencyKey, true)
-	if !ok {
+	if requireKey && !ok {
 		return normalizedTransaction{}, ErrInvalidIdempotencyKey
 	}
 	if in.CounterpartyID != nil && in.CounterpartyName != nil {
@@ -178,6 +182,54 @@ func validateTransactionInput(in CreateTransactionInput) (normalizedTransaction,
 	return out, nil
 }
 
+func validateReferences(ctx context.Context, q *sqlcdb.Queries, normTx normalizedTransaction, retainedCatID string) ([]FieldError, error) {
+	var errs []FieldError
+	if cat, err := q.GetCategoryForEntry(ctx, normTx.categoryID); errors.Is(err, sql.ErrNoRows) ||
+		(err == nil && (CategoryGroup(cat.CategoryGroup) != normTx.group || (cat.ArchivedAt.Valid && normTx.categoryID != retainedCatID))) {
+		errs = append(errs, FieldError{Field: "category_id", Code: "invalid_category"})
+	} else if err != nil {
+		return nil, err
+	}
+	if normTx.cpID != "" {
+		if _, err := q.GetCounterpartyByID(ctx, normTx.cpID); errors.Is(err, sql.ErrNoRows) {
+			errs = append(errs, FieldError{Field: "counterparty_id", Code: "invalid_counterparty"})
+		} else if err != nil {
+			return nil, err
+		}
+	}
+	return errs, nil
+}
+
+func resolveOrCreateCounterparty(ctx context.Context, q *sqlcdb.Queries, normTx normalizedTransaction, nowMs int64) (string, error) {
+	if normTx.cpID != "" {
+		return normTx.cpID, nil
+	}
+	cpID, err := q.GetCounterpartyByNormalizedName(ctx, normTx.cpNorm)
+	if !errors.Is(err, sql.ErrNoRows) {
+		return cpID, err
+	}
+	newCP, err := uuid.NewRandom()
+	if err != nil {
+		return "", err
+	}
+	return newCP.String(), q.CreateCounterparty(ctx, newCP.String(), normTx.cpDisplay, normTx.cpNorm, nowMs)
+}
+
+func toTransaction(r sqlcdb.GetActiveTransactionByIDRow) Transaction {
+	var del *time.Time
+	if r.DeletedAt.Valid {
+		t := time.UnixMilli(r.DeletedAt.Int64).UTC()
+		del = &t
+	}
+	return Transaction{
+		ID: r.ID, Type: TransactionType(r.TransactionType), AmountCents: r.AmountCents, Currency: r.Currency,
+		TransactionDate: r.TransactionDate, CounterpartyID: r.CounterpartyID, CounterpartyName: r.CounterpartyName,
+		CategoryID: r.CategoryID, CategoryName: r.CategoryName, CategoryGroup: CategoryGroup(r.CategoryGroup),
+		CategoryArchived: r.CategoryArchivedAt.Valid, Notes: r.Notes, ETag: FormatRevisionETag(r.Revision),
+		CreatedAt: time.UnixMilli(r.CreatedAt).UTC(), UpdatedAt: time.UnixMilli(r.UpdatedAt).UTC(), DeletedAt: del,
+	}
+}
+
 func submissionFingerprint(version int64, tx normalizedTransaction) ([32]byte, error) {
 	if version != currentFingerprintVersion {
 		return [32]byte{}, errors.New("unsupported submission fingerprint version")
@@ -195,7 +247,7 @@ func submissionFingerprint(version int64, tx normalizedTransaction) ([32]byte, e
 }
 
 func (s *Service) CreateTransaction(ctx context.Context, input CreateTransactionInput) (CreateTransactionResult, error) {
-	normTx, err := validateTransactionInput(input)
+	normTx, err := validateTransactionInput(input, true)
 	if err != nil {
 		return CreateTransactionResult{}, err
 	}
@@ -226,35 +278,16 @@ func (s *Service) CreateTransaction(ctx context.Context, input CreateTransaction
 		return fail(subErr)
 	}
 
-	var dbErrs []FieldError
-	if cat, catErr := q.GetCategoryForEntry(txCtx, normTx.categoryID); errors.Is(catErr, sql.ErrNoRows) || (catErr == nil && (cat.ArchivedAt.Valid || CategoryGroup(cat.CategoryGroup) != normTx.group)) {
-		dbErrs = append(dbErrs, FieldError{Field: "category_id", Code: "invalid_category"})
-	} else if catErr != nil {
-		return fail(catErr)
-	}
-	if normTx.cpID != "" {
-		if _, cpErr := q.GetCounterpartyByID(txCtx, normTx.cpID); errors.Is(cpErr, sql.ErrNoRows) {
-			dbErrs = append(dbErrs, FieldError{Field: "counterparty_id", Code: "invalid_counterparty"})
-		} else if cpErr != nil {
-			return fail(cpErr)
-		}
+	dbErrs, err := validateReferences(txCtx, q, normTx, "")
+	if err != nil {
+		return fail(err)
 	}
 	if len(dbErrs) > 0 {
 		return CreateTransactionResult{}, &ValidationError{Errors: dbErrs}
 	}
 
 	nowMs := s.now().UnixMilli()
-	cpID := normTx.cpID
-	if cpID == "" {
-		cpID, err = q.GetCounterpartyByNormalizedName(txCtx, normTx.cpNorm)
-		if errors.Is(err, sql.ErrNoRows) {
-			var newCP uuid.UUID
-			if newCP, err = uuid.NewRandom(); err == nil {
-				cpID = newCP.String()
-				err = q.CreateCounterparty(txCtx, cpID, normTx.cpDisplay, normTx.cpNorm, nowMs)
-			}
-		}
-	}
+	cpID, err := resolveOrCreateCounterparty(txCtx, q, normTx, nowMs)
 	txID, idErr := uuid.NewRandom()
 	fp, fpErr := submissionFingerprint(currentFingerprintVersion, normTx)
 	if err = errors.Join(err, idErr, fpErr); err == nil {
@@ -416,20 +449,99 @@ func (s *Service) ListTransactions(ctx context.Context, input ListTransactionsIn
 	}
 	items := make([]Transaction, len(rows))
 	for i, r := range rows {
-		var del *time.Time
-		if r.DeletedAt.Valid {
-			t := time.UnixMilli(r.DeletedAt.Int64).UTC()
-			del = &t
-		}
-		items[i] = Transaction{
-			ID: r.ID, Type: TransactionType(r.TransactionType), AmountCents: r.AmountCents, Currency: r.Currency,
-			TransactionDate: r.TransactionDate, CounterpartyID: r.CounterpartyID, CounterpartyName: r.CounterpartyName,
-			CategoryID: r.CategoryID, CategoryName: r.CategoryName, CategoryGroup: CategoryGroup(r.CategoryGroup),
-			CategoryArchived: r.CategoryArchivedAt.Valid, Notes: r.Notes, ETag: FormatRevisionETag(r.Revision),
-			CreatedAt: time.UnixMilli(r.CreatedAt).UTC(), UpdatedAt: time.UnixMilli(r.UpdatedAt).UTC(), DeletedAt: del,
-		}
+		items[i] = toTransaction(sqlcdb.GetActiveTransactionByIDRow(r))
 	}
 	return TransactionList{Transactions: items, Page: norm.Page, PageSize: norm.PageSize, TotalCount: total}, nil
+}
+
+func (s *Service) GetTransaction(ctx context.Context, id string) (Transaction, error) {
+	if _, ok := parseUUIDv4(id, false); !ok {
+		return Transaction{}, ErrInvalidRequest
+	}
+	qCtx, cancel := context.WithTimeout(ctx, dbTimeout)
+	defer cancel()
+	start := time.Now()
+	row, err := s.read.GetActiveTransactionByID(qCtx, id)
+	s.metrics.ObserveSQLOperation("get_transaction", start, err)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Transaction{}, ErrNotFound
+	}
+	if err != nil {
+		return Transaction{}, err
+	}
+	return toTransaction(row), nil
+}
+
+func (s *Service) UpdateTransaction(ctx context.Context, input UpdateTransactionInput) (Transaction, error) {
+	if _, ok := parseUUIDv4(input.ID, false); !ok {
+		return Transaction{}, ErrInvalidRequest
+	}
+	normTx, err := validateTransactionInput(input.CreateTransactionInput, false)
+	if err != nil {
+		return Transaction{}, err
+	}
+	txCtx, cancel := context.WithTimeout(ctx, dbTimeout)
+	defer cancel()
+	start := time.Now()
+	var sqlErr error
+	defer func() { s.metrics.ObserveSQLOperation("update_transaction", start, sqlErr) }()
+	fail := func(e error) (Transaction, error) { sqlErr = e; return Transaction{}, e }
+
+	tx, err := s.writer.BeginTx(txCtx, nil)
+	if err != nil {
+		return fail(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	q := sqlcdb.New(tx)
+
+	existing, err := q.GetActiveTransactionByID(txCtx, input.ID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Transaction{}, ErrNotFound
+	}
+	if err != nil {
+		return fail(err)
+	}
+	if input.IfMatch != FormatRevisionETag(existing.Revision) {
+		return Transaction{}, ErrPreconditionFailed
+	}
+
+	dbErrs, err := validateReferences(txCtx, q, normTx, existing.CategoryID)
+	if err != nil {
+		return fail(err)
+	}
+	if len(dbErrs) > 0 {
+		return Transaction{}, &ValidationError{Errors: dbErrs}
+	}
+
+	nowMs := s.now().UnixMilli()
+	cpID, err := resolveOrCreateCounterparty(txCtx, q, normTx, nowMs)
+	if err != nil {
+		return fail(err)
+	}
+	if string(normTx.txType) == existing.TransactionType && normTx.amountCents == existing.AmountCents &&
+		normTx.date == existing.TransactionDate && cpID == existing.CounterpartyID &&
+		normTx.categoryID == existing.CategoryID && normTx.notes == existing.Notes {
+		return toTransaction(existing), nil
+	}
+	n, err := q.UpdateTransaction(txCtx, sqlcdb.UpdateTransactionParams{
+		TransactionType: string(normTx.txType), AmountCents: normTx.amountCents, TransactionDate: normTx.date,
+		CounterpartyID: cpID, CategoryID: normTx.categoryID, Notes: normTx.notes,
+		Revision: existing.Revision + 1, UpdatedAt: max(nowMs, existing.UpdatedAt+1), ID: existing.ID, ExpectedRevision: existing.Revision,
+	})
+	if err != nil {
+		return fail(err)
+	}
+	if n != 1 {
+		return Transaction{}, ErrPreconditionFailed
+	}
+	updated, err := q.GetActiveTransactionByID(txCtx, existing.ID)
+	if err == nil {
+		err = tx.Commit()
+	}
+	if err != nil {
+		return fail(err)
+	}
+	return toTransaction(updated), nil
 }
 
 func (s *Service) TrashTransaction(ctx context.Context, id, ifMatch string) (string, error) {

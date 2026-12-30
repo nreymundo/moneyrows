@@ -354,6 +354,22 @@ func (h *Handler) CreateCategory(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, generated.ActiveCategory{Id: cat.ID, Name: cat.Name, Group: generated.CategoryGroup(cat.Group)})
 }
 
+func toGeneratedTransaction(tx transactions.Transaction) generated.Transaction {
+	return generated.Transaction{
+		Id: tx.ID, Type: generated.TransactionType(tx.Type), AmountCents: int(tx.AmountCents),
+		Currency: generated.TransactionCurrency(tx.Currency), TransactionDate: tx.TransactionDate,
+		CounterpartyId: tx.CounterpartyID, CounterpartyName: tx.CounterpartyName,
+		CategoryId: tx.CategoryID, CategoryName: tx.CategoryName, CategoryGroup: generated.CategoryGroup(tx.CategoryGroup),
+		CategoryArchived: tx.CategoryArchived, Notes: tx.Notes, Etag: tx.ETag,
+		CreatedAt: tx.CreatedAt, UpdatedAt: tx.UpdatedAt, DeletedAt: tx.DeletedAt,
+	}
+}
+
+func writeTransaction(w http.ResponseWriter, tx transactions.Transaction) {
+	w.Header().Set("ETag", tx.ETag)
+	writeJSON(w, http.StatusOK, toGeneratedTransaction(tx))
+}
+
 func (h *Handler) ListTransactions(w http.ResponseWriter, r *http.Request) {
 	h.listTransactions(w, r, false)
 }
@@ -414,14 +430,7 @@ func (h *Handler) listTransactions(w http.ResponseWriter, r *http.Request, trash
 	}
 	items := make([]generated.Transaction, len(res.Transactions))
 	for i, tx := range res.Transactions {
-		items[i] = generated.Transaction{
-			Id: tx.ID, Type: generated.TransactionType(tx.Type), AmountCents: int(tx.AmountCents),
-			Currency: generated.TransactionCurrency(tx.Currency), TransactionDate: tx.TransactionDate,
-			CounterpartyId: tx.CounterpartyID, CounterpartyName: tx.CounterpartyName,
-			CategoryId: tx.CategoryID, CategoryName: tx.CategoryName, CategoryGroup: generated.CategoryGroup(tx.CategoryGroup),
-			CategoryArchived: tx.CategoryArchived, Notes: tx.Notes, Etag: tx.ETag,
-			CreatedAt: tx.CreatedAt, UpdatedAt: tx.UpdatedAt, DeletedAt: tx.DeletedAt,
-		}
+		items[i] = toGeneratedTransaction(tx)
 	}
 	writeJSON(w, http.StatusOK, generated.TransactionList{
 		Transactions: items, Page: res.Page, PageSize: res.PageSize, TotalCount: int(res.TotalCount),
@@ -490,24 +499,14 @@ func (h *Handler) RestoreTransaction(w http.ResponseWriter, r *http.Request) {
 	h.transitionTransaction(w, r, h.transactions.RestoreTransaction)
 }
 
-func (h *Handler) CreateTransaction(w http.ResponseWriter, r *http.Request) {
-	if err := h.auth.AuthorizeBrowserWrite(r); err != nil {
-		writeProblem(w, err)
-		return
-	}
-	keys := r.Header.Values("Idempotency-Key")
-	if len(keys) != 1 {
-		writeProblem(w, errInvalidRequest)
-		return
-	}
+func decodeTransactionInput(w http.ResponseWriter, r *http.Request) (transactions.CreateTransactionInput, error) {
 	fields, err := decodeStrictJSON(w, r, transactionFields)
 	if err != nil {
-		writeProblem(w, err)
-		return
+		return transactions.CreateTransactionInput{}, err
 	}
 	str := func(k string) string { s, _ := fields[k].(string); return s }
 	in := transactions.CreateTransactionInput{
-		IdempotencyKey: keys[0], Type: transactions.TransactionType(str("type")), Currency: str("currency"),
+		Type: transactions.TransactionType(str("type")), Currency: str("currency"),
 		TransactionDate: str("transaction_date"), CategoryID: str("category_id"),
 	}
 	if s, ok := fields["counterparty_id"].(string); ok {
@@ -522,6 +521,25 @@ func (h *Handler) CreateTransaction(w http.ResponseWriter, r *http.Request) {
 	if v, ok := fields["amount_cents"].(int64); ok {
 		in.AmountCents = &v
 	}
+	return in, nil
+}
+
+func (h *Handler) CreateTransaction(w http.ResponseWriter, r *http.Request) {
+	if err := h.auth.AuthorizeBrowserWrite(r); err != nil {
+		writeProblem(w, err)
+		return
+	}
+	keys := r.Header.Values("Idempotency-Key")
+	if len(keys) != 1 {
+		writeProblem(w, errInvalidRequest)
+		return
+	}
+	in, err := decodeTransactionInput(w, r)
+	if err != nil {
+		writeProblem(w, err)
+		return
+	}
+	in.IdempotencyKey = keys[0]
 	res, err := h.transactions.CreateTransaction(r.Context(), in)
 	if err != nil {
 		writeProblem(w, err)
@@ -532,6 +550,39 @@ func (h *Handler) CreateTransaction(w http.ResponseWriter, r *http.Request) {
 		code = http.StatusOK
 	}
 	writeJSON(w, code, generated.CreatedTransaction{Id: res.ID})
+}
+
+func (h *Handler) GetTransaction(w http.ResponseWriter, r *http.Request) {
+	if _, err := h.auth.Session(r); err != nil {
+		writeProblem(w, err)
+		return
+	}
+	tx, err := h.transactions.GetTransaction(r.Context(), r.PathValue("transaction_id"))
+	if err != nil {
+		writeProblem(w, err)
+		return
+	}
+	writeTransaction(w, tx)
+}
+
+func (h *Handler) UpdateTransaction(w http.ResponseWriter, r *http.Request) {
+	ifMatch, err := h.authIfMatch(r)
+	var in transactions.CreateTransactionInput
+	if err == nil {
+		in, err = decodeTransactionInput(w, r)
+	}
+	if err != nil {
+		writeProblem(w, err)
+		return
+	}
+	tx, err := h.transactions.UpdateTransaction(r.Context(), transactions.UpdateTransactionInput{
+		ID: r.PathValue("transaction_id"), IfMatch: ifMatch, CreateTransactionInput: in,
+	})
+	if err != nil {
+		writeProblem(w, err)
+		return
+	}
+	writeTransaction(w, tx)
 }
 
 func toGeneratedPeriod(p reports.PeriodSummary) generated.DashboardPeriodSummary {
