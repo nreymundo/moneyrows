@@ -46,6 +46,60 @@ func (e CreateTransactionRequestCurrency) Valid() bool {
 	}
 }
 
+// Defines values for DashboardHistoryState.
+const (
+	Active     DashboardHistoryState = "active"
+	Empty      DashboardHistoryState = "empty"
+	FutureOnly DashboardHistoryState = "future_only"
+)
+
+// Valid indicates whether the value is a known member of the DashboardHistoryState enum.
+func (e DashboardHistoryState) Valid() bool {
+	switch e {
+	case Active:
+		return true
+	case Empty:
+		return true
+	case FutureOnly:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for DashboardSummaryCurrency.
+const (
+	DashboardSummaryCurrencyEUR DashboardSummaryCurrency = "EUR"
+)
+
+// Valid indicates whether the value is a known member of the DashboardSummaryCurrency enum.
+func (e DashboardSummaryCurrency) Valid() bool {
+	switch e {
+	case DashboardSummaryCurrencyEUR:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for RateUnavailableReason.
+const (
+	Overflow        RateUnavailableReason = "overflow"
+	ZeroDenominator RateUnavailableReason = "zero_denominator"
+)
+
+// Valid indicates whether the value is a known member of the RateUnavailableReason enum.
+func (e RateUnavailableReason) Valid() bool {
+	switch e {
+	case Overflow:
+		return true
+	case ZeroDenominator:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ReferenceKind.
 const (
 	Categories     ReferenceKind = "categories"
@@ -225,6 +279,46 @@ type CreatedTransaction struct {
 	Id string `json:"id"`
 }
 
+// DashboardHistoryState Whether active history overlaps today, no active transactions exist, or all active transactions are dated after today.
+type DashboardHistoryState string
+
+// DashboardPeriodSummary defines model for DashboardPeriodSummary.
+type DashboardPeriodSummary struct {
+	// EndDate Inclusive period end date (today) in YYYY-MM-DD.
+	EndDate             string `json:"end_date"`
+	IncomeCents         int64  `json:"income_cents"`
+	NetCashFlowCents    int64  `json:"net_cash_flow_cents"`
+	NetExpensesCents    int64  `json:"net_expenses_cents"`
+	NetInvestmentsCents int64  `json:"net_investments_cents"`
+	SavingsCents        int64  `json:"savings_cents"`
+
+	// SavingsRateBps Savings rate in integer basis points (10000 = 100.00%), or null when unavailable.
+	SavingsRateBps *int64 `json:"savings_rate_bps"`
+
+	// SavingsRateUnavailableReason Reason a percentage measure is unavailable.
+	SavingsRateUnavailableReason *RateUnavailableReason `json:"savings_rate_unavailable_reason,omitempty"`
+
+	// StartDate Inclusive period start date in YYYY-MM-DD intersected with active history.
+	StartDate string `json:"start_date"`
+}
+
+// DashboardSummary defines model for DashboardSummary.
+type DashboardSummary struct {
+	// Currency Supported ISO 4217 currency code.
+	Currency DashboardSummaryCurrency `json:"currency"`
+
+	// HistoryState Whether active history overlaps today, no active transactions exist, or all active transactions are dated after today.
+	HistoryState DashboardHistoryState  `json:"history_state"`
+	MonthToDate  DashboardPeriodSummary `json:"month_to_date"`
+
+	// Today Validated device-local calendar date in YYYY-MM-DD.
+	Today      string                 `json:"today"`
+	YearToDate DashboardPeriodSummary `json:"year_to_date"`
+}
+
+// DashboardSummaryCurrency Supported ISO 4217 currency code.
+type DashboardSummaryCurrency string
+
 // EntrySuggestions defines model for EntrySuggestions.
 type EntrySuggestions struct {
 	Counterparties        []Counterparty           `json:"counterparties"`
@@ -232,7 +326,7 @@ type EntrySuggestions struct {
 	RecentCounterpartyIds []UUIDv4                 `json:"recent_counterparty_ids"`
 }
 
-// FieldError Field error codes: name (required, too_long, invalid_name, category_exists, category_archived, counterparty_exists), group (required, invalid_group), type (required, invalid_type), amount_cents (required, out_of_range), currency (required, invalid_currency), transaction_date (required, invalid_date, out_of_range), category_id (required, invalid_category), counterparty_id (required, invalid_counterparty), counterparty_name (required, too_long, invalid_name), notes (too_long, invalid_notes), date_from (invalid_date, out_of_range), date_to (invalid_date, out_of_range, invalid_range), sort_by (invalid_sort_by), sort_dir (invalid_sort_dir), page (out_of_range), page_size (out_of_range).
+// FieldError Field error codes: name (required, too_long, invalid_name, category_exists, category_archived, counterparty_exists), group (required, invalid_group), type (required, invalid_type), amount_cents (required, out_of_range), currency (required, invalid_currency), transaction_date (required, invalid_date, out_of_range), category_id (required, invalid_category), counterparty_id (required, invalid_counterparty), counterparty_name (required, too_long, invalid_name), notes (too_long, invalid_notes), date_from (invalid_date, out_of_range), date_to (invalid_date, out_of_range, invalid_range), sort_by (invalid_sort_by), sort_dir (invalid_sort_dir), page (out_of_range), page_size (out_of_range), today (required, invalid_date, out_of_range).
 type FieldError struct {
 	Code  string `json:"code"`
 	Field string `json:"field"`
@@ -252,7 +346,7 @@ type ManagedReference struct {
 	Name  string `json:"name"`
 }
 
-// Problem RFC 9457 problem details. Status/code: 400 invalid_request, 401 unauthorized, 403 forbidden, 404 not_found, 409 category_exists, category_archived, category_in_use, counterparty_exists, counterparty_in_use, or idempotency_conflict, 412 precondition_failed, 413 payload_too_large, 415 unsupported_media_type, 422 validation_failed, 428 precondition_required, 503 service_unavailable.
+// Problem RFC 9457 problem details. Status/code: 400 invalid_request, 401 unauthorized, 403 forbidden, 404 not_found, 409 category_exists, category_archived, category_in_use, counterparty_exists, counterparty_in_use, or idempotency_conflict, 412 precondition_failed, 413 payload_too_large, 415 unsupported_media_type, 422 validation_failed or monetary_overflow, 428 precondition_required, 503 service_unavailable.
 type Problem struct {
 	// CategoryId Stable canonical lowercase UUIDv4 identifier.
 	CategoryId *UUIDv4 `json:"category_id,omitempty"`
@@ -264,6 +358,9 @@ type Problem struct {
 	Title  string        `json:"title"`
 	Type   string        `json:"type"`
 }
+
+// RateUnavailableReason Reason a percentage measure is unavailable.
+type RateUnavailableReason string
 
 // RecentCategoryIDsByGroup defines model for RecentCategoryIDsByGroup.
 type RecentCategoryIDsByGroup struct {
@@ -358,8 +455,14 @@ type UpdateReferenceRequest struct {
 	Name     *string `json:"name,omitempty"`
 }
 
-// ProblemResponse RFC 9457 problem details. Status/code: 400 invalid_request, 401 unauthorized, 403 forbidden, 404 not_found, 409 category_exists, category_archived, category_in_use, counterparty_exists, counterparty_in_use, or idempotency_conflict, 412 precondition_failed, 413 payload_too_large, 415 unsupported_media_type, 422 validation_failed, 428 precondition_required, 503 service_unavailable.
+// ProblemResponse RFC 9457 problem details. Status/code: 400 invalid_request, 401 unauthorized, 403 forbidden, 404 not_found, 409 category_exists, category_archived, category_in_use, counterparty_exists, counterparty_in_use, or idempotency_conflict, 412 precondition_failed, 413 payload_too_large, 415 unsupported_media_type, 422 validation_failed or monetary_overflow, 428 precondition_required, 503 service_unavailable.
 type ProblemResponse = Problem
+
+// GetDashboardParams defines parameters for GetDashboard.
+type GetDashboardParams struct {
+	// Today Device-local calendar date in YYYY-MM-DD (1900-01-01 through 2100-12-31).
+	Today string `form:"today" json:"today"`
+}
 
 // DeleteReferenceParams defines parameters for DeleteReference.
 type DeleteReferenceParams struct {
@@ -410,6 +513,7 @@ type CreateTransactionJSONRequestBody = CreateTransactionRequest
 type ServerInterface interface {
 	ListCategories(w http.ResponseWriter, r *http.Request)
 	CreateCategory(w http.ResponseWriter, r *http.Request)
+	GetDashboard(w http.ResponseWriter, r *http.Request)
 	GetEntrySuggestions(w http.ResponseWriter, r *http.Request)
 	Logout(w http.ResponseWriter, r *http.Request)
 	ListReferences(w http.ResponseWriter, r *http.Request)
@@ -427,6 +531,7 @@ func Register(m *http.ServeMux, baseURL string, server ServerInterface) {
 	m.HandleFunc(http.MethodPost+" "+baseURL+"/categories", server.CreateCategory)
 	m.HandleFunc(http.MethodGet+" "+baseURL+"/transactions", server.ListTransactions)
 	m.HandleFunc(http.MethodPost+" "+baseURL+"/transactions", server.CreateTransaction)
+	m.HandleFunc(http.MethodGet+" "+baseURL+"/dashboard", server.GetDashboard)
 	m.HandleFunc(http.MethodGet+" "+baseURL+"/entry-suggestions", server.GetEntrySuggestions)
 	m.HandleFunc(http.MethodGet+" "+baseURL+"/references", server.ListReferences)
 	m.HandleFunc(http.MethodDelete+" "+baseURL+"/references/{kind}/{id}", server.DeleteReference)

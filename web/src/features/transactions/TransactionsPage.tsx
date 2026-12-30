@@ -12,12 +12,12 @@ import {
 import { api } from "../../api/client.ts";
 import type { components } from "../../api/generated/types.ts";
 import { TYPES } from "../entry/EntryCategories.tsx";
+import { parseDate, validateDate } from "../entry/EntryForm.tsx";
 import {
+  formatCalendarDate,
   formatEurCents,
   localToday,
-  parseDate,
-  validateDate,
-} from "../entry/EntryForm.tsx";
+} from "../../shared/formatting/format.ts";
 
 type S = components["schemas"];
 type SortBy = S["TransactionSortBy"];
@@ -33,11 +33,6 @@ const COLS: Array<readonly [SortBy, string, SortDir]> = [
 ];
 
 const optDate = (v: string) => (v.trim() ? validateDate(v) : null);
-
-const formatCalendarDate = (iso: string): string => {
-  const [y, m, d] = iso.split("-");
-  return y && m && d ? `${d}/${m}/${y}` : iso;
-};
 
 const formatLocalInstant = (iso: string): string => {
   const d = new Date(iso);

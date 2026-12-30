@@ -90,6 +90,20 @@ paths:
         "415": {$ref: "#/components/responses/ProblemResponse"}
         "422": {$ref: "#/components/responses/ProblemResponse"}
         default: {$ref: "#/components/responses/ProblemResponse"}
+  /dashboard:
+    get:
+      operationId: getDashboard
+      summary: Return month-to-date and year-to-date financial summaries
+      description: "Browser-only. Returns unfiltered month-to-date and year-to-date financial summaries through the caller-supplied device-local calendar date today (YYYY-MM-DD, 1900-01-01 through 2100-12-31) from one consistent active-data read snapshot. Excludes trashed transactions and transactions dated after today. Returns 422 monetary_overflow when any monetary aggregate exceeds ±9007199254740991 cents; percentage overflow keeps the response available with savings_rate_bps null and savings_rate_unavailable_reason overflow."
+      security: [{cookieAuth: []}]
+      parameters:
+        - {name: today, in: query, required: true, description: "Device-local calendar date in YYYY-MM-DD (1900-01-01 through 2100-12-31).", schema: {type: string, pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}}
+      responses:
+        "200": {description: Unfiltered month-to-date and year-to-date financial summaries., content: {application/json: {schema: {$ref: "#/components/schemas/DashboardSummary"}}}}
+        "400": {$ref: "#/components/responses/ProblemResponse"}
+        "401": {$ref: "#/components/responses/ProblemResponse"}
+        "422": {$ref: "#/components/responses/ProblemResponse"}
+        default: {$ref: "#/components/responses/ProblemResponse"}
   /entry-suggestions:
     get:
       operationId: getEntrySuggestions
@@ -254,9 +268,35 @@ components:
       properties: {id: {$ref: "#/components/schemas/UUIDv4"}, name: {type: string, minLength: 1, maxLength: 200}, group: {$ref: "#/components/schemas/CategoryGroup"}, archived_at: {type: string, format: date-time}, etag: {type: string, minLength: 1}, in_use: {type: boolean}}
     ReferenceDirectories: {type: object, additionalProperties: false, required: [categories, counterparties], properties: {categories: {type: array, items: {$ref: "#/components/schemas/ManagedReference"}}, counterparties: {type: array, items: {$ref: "#/components/schemas/ManagedReference"}}}}
     UpdateReferenceRequest: {type: object, additionalProperties: false, properties: {name: {type: string, minLength: 1}, archived: {type: boolean}}}
+    RateUnavailableReason: {type: string, enum: [zero_denominator, overflow], description: Reason a percentage measure is unavailable.}
+    DashboardHistoryState: {type: string, enum: [active, empty, future_only], description: "Whether active history overlaps today, no active transactions exist, or all active transactions are dated after today."}
+    DashboardPeriodSummary:
+      type: object
+      additionalProperties: false
+      required: [start_date, end_date, income_cents, net_expenses_cents, savings_cents, savings_rate_bps, net_investments_cents, net_cash_flow_cents]
+      properties:
+        start_date: {type: string, pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", description: "Inclusive period start date in YYYY-MM-DD intersected with active history."}
+        end_date: {type: string, pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", description: "Inclusive period end date (today) in YYYY-MM-DD."}
+        income_cents: {type: integer, format: int64, minimum: -9007199254740991, maximum: 9007199254740991}
+        net_expenses_cents: {type: integer, format: int64, minimum: -9007199254740991, maximum: 9007199254740991}
+        savings_cents: {type: integer, format: int64, minimum: -9007199254740991, maximum: 9007199254740991}
+        savings_rate_bps: {type: [integer, "null"], format: int64, minimum: -9007199254740991, maximum: 9007199254740991, description: "Savings rate in integer basis points (10000 = 100.00%), or null when unavailable."}
+        savings_rate_unavailable_reason: {$ref: "#/components/schemas/RateUnavailableReason"}
+        net_investments_cents: {type: integer, format: int64, minimum: -9007199254740991, maximum: 9007199254740991}
+        net_cash_flow_cents: {type: integer, format: int64, minimum: -9007199254740991, maximum: 9007199254740991}
+    DashboardSummary:
+      type: object
+      additionalProperties: false
+      required: [today, currency, history_state, month_to_date, year_to_date]
+      properties:
+        today: {type: string, pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", description: "Validated device-local calendar date in YYYY-MM-DD."}
+        currency: {type: string, enum: [EUR], description: Supported ISO 4217 currency code.}
+        history_state: {$ref: "#/components/schemas/DashboardHistoryState"}
+        month_to_date: {$ref: "#/components/schemas/DashboardPeriodSummary"}
+        year_to_date: {$ref: "#/components/schemas/DashboardPeriodSummary"}
     FieldError:
       type: object
-      description: "Field error codes: name (required, too_long, invalid_name, category_exists, category_archived, counterparty_exists), group (required, invalid_group), type (required, invalid_type), amount_cents (required, out_of_range), currency (required, invalid_currency), transaction_date (required, invalid_date, out_of_range), category_id (required, invalid_category), counterparty_id (required, invalid_counterparty), counterparty_name (required, too_long, invalid_name), notes (too_long, invalid_notes), date_from (invalid_date, out_of_range), date_to (invalid_date, out_of_range, invalid_range), sort_by (invalid_sort_by), sort_dir (invalid_sort_dir), page (out_of_range), page_size (out_of_range)."
+      description: "Field error codes: name (required, too_long, invalid_name, category_exists, category_archived, counterparty_exists), group (required, invalid_group), type (required, invalid_type), amount_cents (required, out_of_range), currency (required, invalid_currency), transaction_date (required, invalid_date, out_of_range), category_id (required, invalid_category), counterparty_id (required, invalid_counterparty), counterparty_name (required, too_long, invalid_name), notes (too_long, invalid_notes), date_from (invalid_date, out_of_range), date_to (invalid_date, out_of_range, invalid_range), sort_by (invalid_sort_by), sort_dir (invalid_sort_dir), page (out_of_range), page_size (out_of_range), today (required, invalid_date, out_of_range)."
       additionalProperties: false
       required: [field, code]
       properties:
@@ -264,7 +304,7 @@ components:
         code: {type: string}
     Problem:
       type: object
-      description: "RFC 9457 problem details. Status/code: 400 invalid_request, 401 unauthorized, 403 forbidden, 404 not_found, 409 category_exists, category_archived, category_in_use, counterparty_exists, counterparty_in_use, or idempotency_conflict, 412 precondition_failed, 413 payload_too_large, 415 unsupported_media_type, 422 validation_failed, 428 precondition_required, 503 service_unavailable."
+      description: "RFC 9457 problem details. Status/code: 400 invalid_request, 401 unauthorized, 403 forbidden, 404 not_found, 409 category_exists, category_archived, category_in_use, counterparty_exists, counterparty_in_use, or idempotency_conflict, 412 precondition_failed, 413 payload_too_large, 415 unsupported_media_type, 422 validation_failed or monetary_overflow, 428 precondition_required, 503 service_unavailable."
       additionalProperties: false
       required: [type, title, status, code]
       properties:

@@ -92,6 +92,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/dashboard": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Return month-to-date and year-to-date financial summaries
+         * @description Browser-only. Returns unfiltered month-to-date and year-to-date financial summaries through the caller-supplied device-local calendar date today (YYYY-MM-DD, 1900-01-01 through 2100-12-31) from one consistent active-data read snapshot. Excludes trashed transactions and transactions dated after today. Returns 422 monetary_overflow when any monetary aggregate exceeds ±9007199254740991 cents; percentage overflow keeps the response available with savings_rate_bps null and savings_rate_unavailable_reason overflow.
+         */
+        get: operations["getDashboard"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/entry-suggestions": {
         parameters: {
             query?: never;
@@ -299,12 +319,56 @@ export interface components {
             name?: string;
             archived?: boolean;
         };
-        /** @description Field error codes: name (required, too_long, invalid_name, category_exists, category_archived, counterparty_exists), group (required, invalid_group), type (required, invalid_type), amount_cents (required, out_of_range), currency (required, invalid_currency), transaction_date (required, invalid_date, out_of_range), category_id (required, invalid_category), counterparty_id (required, invalid_counterparty), counterparty_name (required, too_long, invalid_name), notes (too_long, invalid_notes), date_from (invalid_date, out_of_range), date_to (invalid_date, out_of_range, invalid_range), sort_by (invalid_sort_by), sort_dir (invalid_sort_dir), page (out_of_range), page_size (out_of_range). */
+        /**
+         * @description Reason a percentage measure is unavailable.
+         * @enum {string}
+         */
+        RateUnavailableReason: "zero_denominator" | "overflow";
+        /**
+         * @description Whether active history overlaps today, no active transactions exist, or all active transactions are dated after today.
+         * @enum {string}
+         */
+        DashboardHistoryState: "active" | "empty" | "future_only";
+        DashboardPeriodSummary: {
+            /** @description Inclusive period start date in YYYY-MM-DD intersected with active history. */
+            start_date: string;
+            /** @description Inclusive period end date (today) in YYYY-MM-DD. */
+            end_date: string;
+            /** Format: int64 */
+            income_cents: number;
+            /** Format: int64 */
+            net_expenses_cents: number;
+            /** Format: int64 */
+            savings_cents: number;
+            /**
+             * Format: int64
+             * @description Savings rate in integer basis points (10000 = 100.00%), or null when unavailable.
+             */
+            savings_rate_bps: number | null;
+            savings_rate_unavailable_reason?: components["schemas"]["RateUnavailableReason"];
+            /** Format: int64 */
+            net_investments_cents: number;
+            /** Format: int64 */
+            net_cash_flow_cents: number;
+        };
+        DashboardSummary: {
+            /** @description Validated device-local calendar date in YYYY-MM-DD. */
+            today: string;
+            /**
+             * @description Supported ISO 4217 currency code.
+             * @enum {string}
+             */
+            currency: "EUR";
+            history_state: components["schemas"]["DashboardHistoryState"];
+            month_to_date: components["schemas"]["DashboardPeriodSummary"];
+            year_to_date: components["schemas"]["DashboardPeriodSummary"];
+        };
+        /** @description Field error codes: name (required, too_long, invalid_name, category_exists, category_archived, counterparty_exists), group (required, invalid_group), type (required, invalid_type), amount_cents (required, out_of_range), currency (required, invalid_currency), transaction_date (required, invalid_date, out_of_range), category_id (required, invalid_category), counterparty_id (required, invalid_counterparty), counterparty_name (required, too_long, invalid_name), notes (too_long, invalid_notes), date_from (invalid_date, out_of_range), date_to (invalid_date, out_of_range, invalid_range), sort_by (invalid_sort_by), sort_dir (invalid_sort_dir), page (out_of_range), page_size (out_of_range), today (required, invalid_date, out_of_range). */
         FieldError: {
             field: string;
             code: string;
         };
-        /** @description RFC 9457 problem details. Status/code: 400 invalid_request, 401 unauthorized, 403 forbidden, 404 not_found, 409 category_exists, category_archived, category_in_use, counterparty_exists, counterparty_in_use, or idempotency_conflict, 412 precondition_failed, 413 payload_too_large, 415 unsupported_media_type, 422 validation_failed, 428 precondition_required, 503 service_unavailable. */
+        /** @description RFC 9457 problem details. Status/code: 400 invalid_request, 401 unauthorized, 403 forbidden, 404 not_found, 409 category_exists, category_archived, category_in_use, counterparty_exists, counterparty_in_use, or idempotency_conflict, 412 precondition_failed, 413 payload_too_large, 415 unsupported_media_type, 422 validation_failed or monetary_overflow, 428 precondition_required, 503 service_unavailable. */
         Problem: {
             /** Format: uri */
             type: string;
@@ -507,6 +571,33 @@ export interface operations {
             409: components["responses"]["ProblemResponse"];
             413: components["responses"]["ProblemResponse"];
             415: components["responses"]["ProblemResponse"];
+            422: components["responses"]["ProblemResponse"];
+            default: components["responses"]["ProblemResponse"];
+        };
+    };
+    getDashboard: {
+        parameters: {
+            query: {
+                /** @description Device-local calendar date in YYYY-MM-DD (1900-01-01 through 2100-12-31). */
+                today: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Unfiltered month-to-date and year-to-date financial summaries. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DashboardSummary"];
+                };
+            };
+            400: components["responses"]["ProblemResponse"];
+            401: components["responses"]["ProblemResponse"];
             422: components["responses"]["ProblemResponse"];
             default: components["responses"]["ProblemResponse"];
         };

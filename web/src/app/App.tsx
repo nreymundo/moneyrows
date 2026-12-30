@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { NavLink, useBlocker, useLocation, useNavigate } from "react-router";
 import { api } from "../api/client.ts";
+import DashboardPage from "../features/dashboard/DashboardPage.tsx";
 import EntryCategories from "../features/entry/EntryCategories.tsx";
 import ReferencesView from "../features/references/ReferencesView.tsx";
 import {
@@ -122,6 +123,7 @@ export default function App() {
       queryClient.removeQueries({ queryKey: ["entry-suggestions"] });
       queryClient.removeQueries({ queryKey: ["transactions"] });
       queryClient.removeQueries({ queryKey: ["references"] });
+      queryClient.removeQueries({ queryKey: ["dashboard"] });
       if (!hasDraft) {
         window.location.assign(loginPath(path));
         return;
@@ -247,6 +249,12 @@ export default function App() {
               onSessionExpired={expireSession}
             />
           </fieldset>
+        )}
+        {path === "/" && csrf && (
+          <DashboardPage
+            isPhone={Boolean(isPhone)}
+            onSessionExpired={expireSession}
+          />
         )}
       </Flex>
       <ConfirmModal
