@@ -1,14 +1,19 @@
 package main
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -56,6 +61,10 @@ func TestIntegration(t *testing.T) {
 	}
 	now := time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC)
 	clock := func() time.Time { return now }
+	var logBuf bytes.Buffer
+	prevLogger := slog.Default()
+	slog.SetDefault(diagnostics.NewLogger(&logBuf, slog.LevelDebug, "test"))
+	t.Cleanup(func() { slog.SetDefault(prevLogger) })
 	metrics := diagnostics.NewMetrics()
 	a := auth.NewAuthenticator(config, db.Writer(), clock, metrics)
 	txService := transactions.NewService(db.Writer(), db.Reader(), clock, metrics)
@@ -153,6 +162,9 @@ func TestIntegration(t *testing.T) {
 	callback, binding = login("/transactions/trash", "")
 	sessionTrash := finish(callback, binding, "/transactions/trash")
 	request(http.MethodPost, "/api/v1/logout", sessionTrash, http.Header{"Origin": {canonical}, "X-Csrf-Token": {csrf(sessionTrash)}}, http.StatusNoContent)
+	callback, binding = login("/tokens", "")
+	sessionTokens := finish(callback, binding, "/tokens")
+	request(http.MethodPost, "/api/v1/logout", sessionTokens, http.Header{"Origin": {canonical}, "X-Csrf-Token": {csrf(sessionTokens)}}, http.StatusNoContent)
 	callback, binding = login("/transactions?date_from=2026-01-01", "")
 	sessionTxBad := finish(callback, binding, "/")
 	request(http.MethodPost, "/api/v1/logout", sessionTxBad, http.Header{"Origin": {canonical}, "X-Csrf-Token": {csrf(sessionTxBad)}}, http.StatusNoContent)
@@ -166,6 +178,19 @@ func TestIntegration(t *testing.T) {
 	must(db.Writer().QueryRowContext(t.Context(), "SELECT issuer, subject FROM browser_sessions WHERE id_hash = ?", base64.RawURLEncoding.EncodeToString(digest[:])).Scan(&issuer, &subject))
 	require(issuer == srv.URL && subject == syntheticSubject, "stored identity = %q, %q", issuer, subject)
 	csrfA := csrf(sessionA)
+	tokAHeaders := http.Header{"Origin": {canonical}, "X-Csrf-Token": {csrfA}, "Content-Type": {"application/json"}}
+	tokASecretRec := requestBody(http.MethodPost, "/api/v1/tokens", sessionA, tokAHeaders, `{"name":"  Home\tScript  "}`, http.StatusCreated)
+	require(tokASecretRec.Header().Get("Cache-Control") == "no-store", "token create cache header = %v", tokASecretRec.Header())
+	var tokA generated.CreatedAutomationToken
+	must(json.NewDecoder(tokASecretRec.Body).Decode(&tokA))
+	require(tokA.Id != "" && tokA.Name == "Home Script" && len(tokA.Secret) >= 43 && tokA.CreatedAt.Equal(now), "created token A = %+v", tokA)
+	tokADigest := sha256.Sum256([]byte(tokA.Secret))
+	tokAHash := base64.RawURLEncoding.EncodeToString(tokADigest[:])
+	var storedHash sql.NullString
+	var tokIssuer, tokSubject string
+	var tokRevoked sql.NullInt64
+	must(db.Writer().QueryRowContext(t.Context(), "SELECT secret_hash, issuer, subject, revoked_at FROM automation_tokens WHERE id = ?", tokA.Id).Scan(&storedHash, &tokIssuer, &tokSubject, &tokRevoked))
+	require(storedHash.Valid && storedHash.String == tokAHash && storedHash.String != tokA.Secret && tokIssuer == srv.URL && tokSubject == syntheticSubject && !tokRevoked.Valid, "stored token A = %v %q %q %v", storedHash, tokIssuer, tokSubject, tokRevoked)
 	request(http.MethodPost, "/api/v1/logout", sessionA, http.Header{"X-Csrf-Token": {csrfA}}, http.StatusBadRequest)
 	request(http.MethodPost, "/api/v1/logout", sessionA, http.Header{"Origin": {canonical}}, http.StatusBadRequest)
 	request(http.MethodPost, "/api/v1/logout", sessionA, http.Header{"Origin": {"https://evil.example"}, "X-Csrf-Token": {csrfA}, "X-Forwarded-Host": {"evil.example"}, "X-Forwarded-Proto": {"https"}}, http.StatusForbidden)
@@ -199,9 +224,31 @@ func TestIntegration(t *testing.T) {
 	repService = reports.NewService(db.Reader(), metrics)
 	handler = httpapi.NewHandler(nil, a, txService, repService)
 	request(http.MethodGet, "/api/v1/session", sessionB, nil, http.StatusOK)
+	bearerA := http.Header{"Authorization": {"Bearer " + tokA.Secret}}
+	request(http.MethodGet, "/api/v1/categories", nil, bearerA, http.StatusOK)
+	for _, badAuth := range []string{"", "Basic abc", "Bearer", "Bearer ", "Bearer a b"} {
+		request(http.MethodGet, "/api/v1/categories", nil, http.Header{"Authorization": {badAuth}}, http.StatusUnauthorized)
+	}
+	request(http.MethodGet, "/api/v1/categories", nil, http.Header{"Authorization": {"Bearer " + tokA.Secret, "Bearer " + tokA.Secret}}, http.StatusUnauthorized)
 
 	csrfB := csrf(sessionB)
 	jsonHeaders := http.Header{"Origin": {canonical}, "X-Csrf-Token": {csrfB}, "Content-Type": {"application/json"}}
+	request(http.MethodGet, "/api/v1/tokens", nil, nil, http.StatusUnauthorized)
+	requestBody(http.MethodPost, "/api/v1/tokens", sessionB, http.Header{"Origin": {"https://evil.example"}, "X-Csrf-Token": {csrfB}, "Content-Type": {"application/json"}}, `{"name":"Second"}`, http.StatusForbidden)
+	requestBody(http.MethodPost, "/api/v1/tokens", sessionB, http.Header{"Origin": {canonical}, "Content-Type": {"application/json"}}, `{"name":"Second"}`, http.StatusBadRequest)
+	tokLongSentinel := "sentinel-token-name-" + strings.Repeat("x", 185)
+	for _, tc := range []struct{ body, code string }{{`{"name":"   "}`, `"code":"required"`}, {`{"name":"` + tokLongSentinel + `"}`, `"code":"too_long"`}} {
+		rec := requestBody(http.MethodPost, "/api/v1/tokens", sessionB, jsonHeaders, tc.body, http.StatusUnprocessableEntity)
+		require(!strings.Contains(rec.Body.String(), tokLongSentinel) && strings.Contains(rec.Body.String(), tc.code), "token val = %s", rec.Body.String())
+	}
+	var tokB generated.CreatedAutomationToken
+	must(json.NewDecoder(requestBody(http.MethodPost, "/api/v1/tokens", sessionB, jsonHeaders, `{"name":"Backup Sync"}`, http.StatusCreated).Body).Decode(&tokB))
+	require(tokB.Id != tokA.Id && tokB.Secret != tokA.Secret && len(tokB.Secret) >= 43, "created token B = %+v", tokB)
+	tokListRaw := request(http.MethodGet, "/api/v1/tokens", sessionB, nil, http.StatusOK).Body.String()
+	require(!strings.Contains(tokListRaw, tokA.Secret) && !strings.Contains(tokListRaw, tokAHash) && !strings.Contains(tokListRaw, syntheticSubject) && !strings.Contains(tokListRaw, srv.URL), "token list leaked secret/identity: %s", tokListRaw)
+	var tokList generated.AutomationTokenList
+	must(json.Unmarshal([]byte(tokListRaw), &tokList))
+	require(len(tokList.Tokens) == 2, "token list = %+v", tokList)
 	request(http.MethodGet, "/api/v1/categories", sessionB, http.Header{"Authorization": {"Bearer token"}}, http.StatusUnauthorized)
 	emptyCats := request(http.MethodGet, "/api/v1/categories", sessionB, nil, http.StatusOK)
 	require(strings.TrimSpace(emptyCats.Body.String()) == `{"categories":[]}`, "empty categories = %s", emptyCats.Body.String())
@@ -221,7 +268,8 @@ func TestIntegration(t *testing.T) {
 	var createdCat map[string]any
 	must(json.NewDecoder(createdRec.Body).Decode(&createdCat))
 	require(len(createdCat) == 3 && createdCat["name"] == "Café" && createdCat["group"] == "expense" && createdCat["id"] != "", "created category = %v", createdCat)
-	requestBody(http.MethodPost, "/api/v1/categories", sessionB, jsonHeaders, `{"name":"Alpha","group":"expense"}`, http.StatusCreated)
+	var alphaCat map[string]string
+	must(json.NewDecoder(requestBody(http.MethodPost, "/api/v1/categories", sessionB, jsonHeaders, `{"name":"Alpha","group":"expense"}`, http.StatusCreated).Body).Decode(&alphaCat))
 	archivedRec := requestBody(http.MethodPost, "/api/v1/categories", sessionB, jsonHeaders, `{"name":"Retired","group":"expense"}`, http.StatusCreated)
 	var archivedCat map[string]string
 	must(json.NewDecoder(archivedRec.Body).Decode(&archivedCat))
@@ -290,9 +338,72 @@ func TestIntegration(t *testing.T) {
 	requestBody(http.MethodPost, "/api/v1/transactions", sessionB, txHeaders, strings.Replace(txBody, `"counterparty_name":"Corner Market"`, `"counterparty_id":"`+cpID+`"`, 1), http.StatusConflict)
 
 	listAfterRec := request(http.MethodGet, "/api/v1/categories", sessionB, nil, http.StatusOK)
+	listAfterRaw := listAfterRec.Body.String()
 	var listAfter generated.ActiveCategoryList
-	must(json.NewDecoder(listAfterRec.Body).Decode(&listAfter))
+	must(json.Unmarshal([]byte(listAfterRaw), &listAfter))
 	require(len(listAfter.Categories) == 2 && listAfter.Categories[0].Name == "Alpha" && listAfter.Categories[1].Name == "Café", "categories order changed: %+v", listAfter.Categories)
+	request(http.MethodPost, "/api/v1/tokens/not-a-uuid/revoke", sessionB, jsonHeaders, http.StatusBadRequest)
+	request(http.MethodPost, "/api/v1/tokens/44444444-4444-4444-8444-444444444444/revoke", sessionB, jsonHeaders, http.StatusNotFound)
+	request(http.MethodPost, "/api/v1/tokens/"+tokA.Id+"/revoke", sessionB, http.Header{"Origin": {"https://evil.example"}, "X-Csrf-Token": {csrfB}}, http.StatusForbidden)
+	request(http.MethodPost, "/api/v1/tokens/"+tokA.Id+"/revoke", sessionB, jsonHeaders, http.StatusNoContent)
+	must(db.Writer().QueryRowContext(t.Context(), "SELECT secret_hash, issuer, subject, revoked_at FROM automation_tokens WHERE id = ?", tokA.Id).Scan(&storedHash, &tokIssuer, &tokSubject, &tokRevoked))
+	firstRevokedAt := tokRevoked.Int64
+	require(!storedHash.Valid && tokIssuer == srv.URL && tokSubject == syntheticSubject && tokRevoked.Valid, "revoked token A row = %v %q %q %v", storedHash, tokIssuer, tokSubject, tokRevoked)
+	now = now.Add(time.Minute)
+	request(http.MethodPost, "/api/v1/tokens/"+tokA.Id+"/revoke", sessionB, jsonHeaders, http.StatusNoContent)
+	must(db.Writer().QueryRowContext(t.Context(), "SELECT revoked_at FROM automation_tokens WHERE id = ?", tokA.Id).Scan(&tokRevoked))
+	require(tokRevoked.Valid && tokRevoked.Int64 == firstRevokedAt, "re-revoke changed revoked_at: %d vs %d", tokRevoked.Int64, firstRevokedAt)
+	var afterRevoke generated.AutomationTokenList
+	must(json.NewDecoder(request(http.MethodGet, "/api/v1/tokens", sessionB, nil, http.StatusOK).Body).Decode(&afterRevoke))
+	require(afterRevoke.Tokens[0].Id == tokB.Id && afterRevoke.Tokens[0].RevokedAt == nil && afterRevoke.Tokens[1].Id == tokA.Id && afterRevoke.Tokens[1].Name == "Home Script" && afterRevoke.Tokens[1].RevokedAt != nil, "tokens after revoke = %+v", afterRevoke)
+
+	var fix struct {
+		ExpectedActiveCategories []struct{ ID, Name, Group string } `json:"expected_active_categories"`
+		Cases                    []struct {
+			Name, Method, Path, Auth, Body, Code string
+			IdempotencyKey                       string `json:"idempotency_key"`
+			ContentType                          string `json:"content_type"`
+			Status                               int
+		} `json:"cases"`
+	}
+	fixRaw, err := os.ReadFile(filepath.Join("..", "..", "api", "fixtures", "automation-categories.json"))
+	must(err)
+	must(json.Unmarshal(fixRaw, &fix))
+	rep := strings.NewReplacer("{alpha_id}", alphaCat["id"], "{cafe_id}", expCatID, "{token_id}", tokB.Id, "{category_id}", expCatID, "{transaction_id}", idTx.Id)
+	for _, tc := range fix.Cases {
+		hdr := http.Header{}
+		if tc.Body != "" {
+			hdr.Set("Content-Type", "application/json")
+		}
+		if tc.IdempotencyKey != "" {
+			hdr.Set("Idempotency-Key", tc.IdempotencyKey)
+		}
+		var ck *http.Cookie
+		switch tc.Auth {
+		case "bearer":
+			hdr.Set("Authorization", "Bearer "+tokB.Secret)
+		case "invalid_bearer":
+			hdr.Set("Authorization", "Bearer mr_invalid_fixture_secret")
+		case "revoked_bearer":
+			hdr.Set("Authorization", "Bearer "+tokA.Secret)
+		case "mixed":
+			hdr.Set("Authorization", "Bearer "+tokB.Secret)
+			ck = sessionB
+		}
+		rec := requestBody(tc.Method, rep.Replace(tc.Path), ck, hdr, rep.Replace(tc.Body), tc.Status)
+		var payload map[string]any
+		must(json.Unmarshal(rec.Body.Bytes(), &payload))
+		if tc.Status >= 400 {
+			require(payload["code"] == tc.Code && payload["status"] == float64(tc.Status) && payload["type"] == "about:blank", "%s problem = %v", tc.Name, payload)
+			continue
+		}
+		items, _ := payload["categories"].([]any)
+		require(rec.Header().Get("Content-Type") == tc.ContentType && rec.Header().Get("Cache-Control") == "no-store" && len(payload) == 1 && len(items) == len(fix.ExpectedActiveCategories), "%s body = %s", tc.Name, rec.Body.String())
+		for i, want := range fix.ExpectedActiveCategories {
+			item, _ := items[i].(map[string]any)
+			require(len(item) == 3 && item["id"] == rep.Replace(want.ID) && item["name"] == want.Name && item["group"] == want.Group, "%s item[%d] = %v", tc.Name, i, item)
+		}
+	}
 
 	request(http.MethodGet, "/api/v1/transactions", nil, nil, http.StatusUnauthorized)
 	request(http.MethodGet, "/api/v1/transactions", nil, http.Header{"Authorization": {"Bearer token"}}, http.StatusUnauthorized)
@@ -510,6 +621,7 @@ func TestIntegration(t *testing.T) {
 	request(http.MethodGet, "/api/v1/session", sessionC, nil, http.StatusUnauthorized)
 	must(a.CleanupExpired(t.Context()))
 	require(scalar("SELECT count(*) FROM login_attempts") == 0 && scalar("SELECT count(*) FROM browser_sessions") == 0, "expired rows survived cleanup")
+	request(http.MethodGet, "/api/v1/categories", nil, http.Header{"Authorization": {"Bearer " + tokB.Secret}}, http.StatusOK)
 	metricsRec := httptest.NewRecorder()
 	metrics.Handler().ServeHTTP(metricsRec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	body := metricsRec.Body.String()
@@ -520,9 +632,13 @@ func TestIntegration(t *testing.T) {
 	require(strings.Contains(body, `operation="list_references"`) && strings.Contains(body, `operation="update_category"`) && strings.Contains(body, `operation="delete_counterparty"`), "reference metrics missing")
 	require(strings.Contains(body, `operation="list_trashed_transactions"`) && strings.Contains(body, `operation="trash_transaction"`) && strings.Contains(body, `operation="restore_transaction"`) && strings.Contains(body, `operation="delete_transaction"`) && strings.Contains(body, `operation="empty_trash"`), "trash metrics missing")
 	require(strings.Contains(body, `operation="get_dashboard_summary"`), "dashboard metrics missing")
+	require(strings.Contains(body, `operation="create_automation_token"`) && strings.Contains(body, `operation="get_automation_token"`) && strings.Contains(body, `operation="list_automation_tokens"`) && strings.Contains(body, `operation="revoke_automation_token"`), "token metrics missing")
 	require(strings.Contains(body, `reason="unauthorized"`), "auth rejection metrics missing")
 	require(strings.Contains(body, "moneyrows_auth_sign_in_failures_total") && !strings.Contains(body, "moneyrows_auth_sign_in_failures_total 0"), "sign-in failure counter not incremented")
-	for _, secret := range []string{sessionB.Value, sessionC.Value, csrfA, syntheticSubject, "Café", "Coffee", "Corner Grocer", "Updated Shop", archivedCat["id"], renCat.Etag, renCP.Etag, txKey, txSentinel, editSentinel, "Corner Market", cpID, createdTx["id"].(string), idTx.Id} {
+	logs := logBuf.String()
+	require(strings.Contains(logs, `"msg":"automation token created"`) && strings.Contains(logs, `"msg":"automation token revoked"`), "token lifecycle logs missing: %s", logs)
+	for _, secret := range []string{sessionB.Value, sessionC.Value, csrfA, syntheticSubject, tokA.Secret, tokB.Secret, tokAHash, tokA.Id, tokB.Id, "Home Script", "Backup Sync", "Café", "Coffee", "Corner Grocer", "Updated Shop", archivedCat["id"], renCat.Etag, renCP.Etag, txKey, txSentinel, editSentinel, "Corner Market", cpID, createdTx["id"].(string), idTx.Id} {
 		require(!strings.Contains(body, secret), "sensitive value leaked into metrics")
+		require(!strings.Contains(logs, secret), "sensitive value leaked into logs")
 	}
 }

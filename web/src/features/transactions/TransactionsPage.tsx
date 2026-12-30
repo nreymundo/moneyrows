@@ -17,7 +17,7 @@ import type { components } from "../../api/generated/types.ts";
 import {
   formatCalendarDate,
   formatEurCents,
-  localToday,
+  formatLocalInstant,
 } from "../../shared/formatting/format.ts";
 import {
   ACCESS_DENIED_MSG,
@@ -53,13 +53,6 @@ const COLS: Array<readonly [SortBy, string, SortDir]> = [
 ];
 
 const optDate = (v: string) => (v.trim() ? validateDate(v) : null);
-
-const formatLocalInstant = (iso: string): string => {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  const p = (n: number) => String(n).padStart(2, "0");
-  return `${localToday(d)} ${p(d.getHours())}:${p(d.getMinutes())}`;
-};
 
 const Cat = ({ tx }: { tx: S["Transaction"] }) => (
   <>

@@ -1,0 +1,33 @@
+{
+  "expected_active_categories": [
+    {"id": "{alpha_id}", "name": "Alpha", "group": "expense"},
+    {"id": "{cafe_id}", "name": "Café", "group": "expense"}
+  ],
+  "cases": [
+    {"name": "valid_bearer_categories", "method": "GET", "path": "/api/v1/categories", "auth": "bearer", "status": 200, "content_type": "application/json"},
+    {"name": "missing_credentials", "method": "GET", "path": "/api/v1/categories", "auth": "none", "status": 401, "code": "unauthorized"},
+    {"name": "invalid_bearer", "method": "GET", "path": "/api/v1/categories", "auth": "invalid_bearer", "status": 401, "code": "unauthorized"},
+    {"name": "revoked_bearer", "method": "GET", "path": "/api/v1/categories", "auth": "revoked_bearer", "status": 401, "code": "unauthorized"},
+    {"name": "mixed_credentials", "method": "GET", "path": "/api/v1/categories", "auth": "mixed", "status": 401, "code": "unauthorized"},
+    {"name": "deny_session", "method": "GET", "path": "/api/v1/session", "auth": "bearer", "status": 403, "code": "forbidden"},
+    {"name": "deny_logout", "method": "POST", "path": "/api/v1/logout", "auth": "bearer", "status": 403, "code": "forbidden"},
+    {"name": "deny_list_tokens", "method": "GET", "path": "/api/v1/tokens", "auth": "bearer", "status": 403, "code": "forbidden"},
+    {"name": "deny_create_token", "method": "POST", "path": "/api/v1/tokens", "auth": "bearer", "body": "{\"name\":\"Denied\"}", "status": 403, "code": "forbidden"},
+    {"name": "deny_revoke_token", "method": "POST", "path": "/api/v1/tokens/{token_id}/revoke", "auth": "bearer", "status": 403, "code": "forbidden"},
+    {"name": "deny_create_category", "method": "POST", "path": "/api/v1/categories", "auth": "bearer", "body": "{\"name\":\"Denied\",\"group\":\"expense\"}", "status": 403, "code": "forbidden"},
+    {"name": "deny_entry_suggestions", "method": "GET", "path": "/api/v1/entry-suggestions", "auth": "bearer", "status": 403, "code": "forbidden"},
+    {"name": "deny_list_references", "method": "GET", "path": "/api/v1/references", "auth": "bearer", "status": 403, "code": "forbidden"},
+    {"name": "deny_update_reference", "method": "PATCH", "path": "/api/v1/references/categories/{category_id}", "auth": "bearer", "body": "{\"name\":\"Denied\"}", "status": 403, "code": "forbidden"},
+    {"name": "deny_delete_reference", "method": "DELETE", "path": "/api/v1/references/categories/{category_id}", "auth": "bearer", "status": 403, "code": "forbidden"},
+    {"name": "deny_list_transactions", "method": "GET", "path": "/api/v1/transactions", "auth": "bearer", "status": 403, "code": "forbidden"},
+    {"name": "deny_create_transaction", "method": "POST", "path": "/api/v1/transactions", "auth": "bearer", "idempotency_key": "55555555-5555-4555-8555-555555555555", "body": "{\"type\":\"expense\",\"amount_cents\":500,\"currency\":\"EUR\",\"transaction_date\":\"2026-01-15\",\"category_id\":\"{category_id}\",\"counterparty_name\":\"Synthetic Shop\"}", "status": 403, "code": "forbidden"},
+    {"name": "deny_get_transaction", "method": "GET", "path": "/api/v1/transactions/{transaction_id}", "auth": "bearer", "status": 403, "code": "forbidden"},
+    {"name": "deny_update_transaction", "method": "PUT", "path": "/api/v1/transactions/{transaction_id}", "auth": "bearer", "body": "{}", "status": 403, "code": "forbidden"},
+    {"name": "deny_delete_transaction", "method": "DELETE", "path": "/api/v1/transactions/{transaction_id}", "auth": "bearer", "status": 403, "code": "forbidden"},
+    {"name": "deny_list_trash", "method": "GET", "path": "/api/v1/transactions/trash", "auth": "bearer", "status": 403, "code": "forbidden"},
+    {"name": "deny_empty_trash", "method": "DELETE", "path": "/api/v1/transactions/trash", "auth": "bearer", "status": 403, "code": "forbidden"},
+    {"name": "deny_trash_transaction", "method": "POST", "path": "/api/v1/transactions/{transaction_id}/trash", "auth": "bearer", "status": 403, "code": "forbidden"},
+    {"name": "deny_restore_transaction", "method": "POST", "path": "/api/v1/transactions/{transaction_id}/restore", "auth": "bearer", "status": 403, "code": "forbidden"},
+    {"name": "deny_dashboard", "method": "GET", "path": "/api/v1/dashboard?today=2026-01-16", "auth": "bearer", "status": 403, "code": "forbidden"}
+  ]
+}

@@ -14,9 +14,12 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/coreos/go-oidc/v3/oidc"
+	"github.com/google/uuid"
 	"golang.org/x/oauth2"
+	"golang.org/x/text/unicode/norm"
 
 	sqlcdb "github.com/nreymundo/moneyrows/internal/auth/internal/db"
 	"github.com/nreymundo/moneyrows/internal/diagnostics"
@@ -31,13 +34,33 @@ const (
 	loginAttemptTTL    = 10 * time.Minute
 	oidcHTTPTimeout    = 10 * time.Second
 	dbTimeout          = 5 * time.Second
+	maxTokenNameRunes  = 200
 )
 
 var (
 	ErrUnauthorized    = sql.ErrNoRows
 	ErrMalformedHeader = errors.New("malformed or duplicate header")
 	ErrForbidden       = errors.New("origin or CSRF mismatch")
+	ErrInvalidTokenID  = errors.New("invalid automation token id")
+	ErrTokenNotFound   = errors.New("automation token not found")
 )
+
+type (
+	ValidationError struct{ Field, Code string }
+	Identity        struct{ Issuer, Subject string }
+	AutomationToken struct {
+		ID        string
+		Name      string
+		CreatedAt time.Time
+		RevokedAt *time.Time
+	}
+	CreatedAutomationToken struct {
+		AutomationToken
+		Secret string
+	}
+)
+
+func (e *ValidationError) Error() string { return "validation failed" }
 
 type Config struct{ PublicURL, OIDCIssuer, OIDCClientID, OIDCSecret string }
 
@@ -87,7 +110,7 @@ func setCookie(w http.ResponseWriter, name, value string, maxAge int) {
 }
 
 func allowedReturnTo(path string) string {
-	if path == "/entry" || path == "/transactions" || path == "/transactions/trash" || path == "/references" {
+	if path == "/entry" || path == "/transactions" || path == "/transactions/trash" || path == "/references" || path == "/tokens" {
 		return path
 	}
 	return "/"
@@ -185,21 +208,48 @@ func expiryCutoffs(now time.Time) (int64, int64) {
 	return now.Add(-sessionIdleTimeout).UnixMilli(), now.Add(-sessionAbsTimeout).UnixMilli()
 }
 
-func (a *Authenticator) session(ctx context.Context, r *http.Request) (string, string, error) {
-	cookies := r.CookiesNamed(SessionCookieName)
-	if len(r.Header.Values("Authorization")) != 0 || len(cookies) != 1 || cookies[0].Value == "" {
+func (a *Authenticator) verifyBearer(ctx context.Context, r *http.Request) error {
+	authHeaders := r.Header.Values("Authorization")
+	if len(r.CookiesNamed(SessionCookieName)) > 0 || len(authHeaders) != 1 {
 		a.metrics.ObserveAuthRejected("unauthorized")
-		return "", "", ErrUnauthorized
+		return ErrUnauthorized
+	}
+	scheme, token, ok := strings.Cut(authHeaders[0], " ")
+	if !ok || !strings.EqualFold(scheme, "Bearer") || token == "" || strings.ContainsAny(token, " \t\r\n") {
+		a.metrics.ObserveAuthRejected("unauthorized")
+		return ErrUnauthorized
+	}
+	start := time.Now()
+	_, err := a.queries.GetActiveAutomationTokenByHash(ctx, sql.NullString{String: hashToken(token), Valid: true})
+	a.metrics.ObserveSQLOperation("get_automation_token", start, err)
+	if errors.Is(err, ErrUnauthorized) {
+		a.metrics.ObserveAuthRejected("unauthorized")
+	}
+	return err
+}
+
+func (a *Authenticator) session(ctx context.Context, r *http.Request) (string, sqlcdb.GetSessionRow, error) {
+	if len(r.Header.Values("Authorization")) > 0 {
+		if err := a.verifyBearer(ctx, r); err != nil {
+			return "", sqlcdb.GetSessionRow{}, err
+		}
+		a.metrics.ObserveAuthRejected("forbidden")
+		return "", sqlcdb.GetSessionRow{}, ErrForbidden
+	}
+	cookies := r.CookiesNamed(SessionCookieName)
+	if len(cookies) != 1 || cookies[0].Value == "" {
+		a.metrics.ObserveAuthRejected("unauthorized")
+		return "", sqlcdb.GetSessionRow{}, ErrUnauthorized
 	}
 	idleCutoff, absoluteCutoff := expiryCutoffs(a.now())
 	idHash := hashToken(cookies[0].Value)
 	start := time.Now()
-	csrfToken, err := a.queries.GetSession(ctx, idHash, idleCutoff, absoluteCutoff)
+	row, err := a.queries.GetSession(ctx, idHash, idleCutoff, absoluteCutoff)
 	a.metrics.ObserveSQLOperation("get_session", start, err)
 	if errors.Is(err, ErrUnauthorized) {
 		a.metrics.ObserveAuthRejected("unauthorized")
 	}
-	return idHash, csrfToken, err
+	return idHash, row, err
 }
 
 func (a *Authenticator) Session(r *http.Request) (string, error) {
@@ -210,44 +260,59 @@ func (a *Authenticator) Session(r *http.Request) (string, error) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), dbTimeout)
 	defer cancel()
-	idHash, csrfToken, err := a.session(ctx, r)
+	idHash, row, err := a.session(ctx, r)
 	if err != nil || len(activity) == 0 {
-		return csrfToken, err
+		return row.CsrfToken, err
 	}
 	now := a.now()
 	start := time.Now()
 	err = a.queries.UpdateSessionActivity(ctx, now.UnixMilli(), idHash, now.UnixMilli()-activityThrottle.Milliseconds())
 	a.metrics.ObserveSQLOperation("update_session_activity", start, err)
-	return csrfToken, err
+	return row.CsrfToken, err
 }
 
-func (a *Authenticator) browserWriteSession(ctx context.Context, r *http.Request) (string, error) {
-	idHash, csrfToken, err := a.session(ctx, r)
+func (a *Authenticator) AuthorizeSessionOrBearer(r *http.Request) error {
+	if len(r.Header.Values("Authorization")) == 0 {
+		_, err := a.Session(r)
+		return err
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), dbTimeout)
+	defer cancel()
+	return a.verifyBearer(ctx, r)
+}
+
+func (a *Authenticator) browserWriteSession(ctx context.Context, r *http.Request) (string, sqlcdb.GetSessionRow, error) {
+	idHash, row, err := a.session(ctx, r)
 	origin, header := r.Header.Values("Origin"), r.Header.Values("X-CSRF-Token")
 	switch {
 	case err != nil:
-		return "", err
+		return "", sqlcdb.GetSessionRow{}, err
 	case len(origin) != 1 || len(header) != 1:
 		a.metrics.ObserveAuthRejected("malformed")
-		return "", ErrMalformedHeader
-	case origin[0] != a.PublicURL || header[0] != csrfToken:
+		return "", sqlcdb.GetSessionRow{}, ErrMalformedHeader
+	case origin[0] != a.PublicURL || header[0] != row.CsrfToken:
 		a.metrics.ObserveAuthRejected("forbidden")
-		return "", ErrForbidden
+		return "", sqlcdb.GetSessionRow{}, ErrForbidden
 	}
-	return idHash, nil
+	return idHash, row, nil
 }
 
 func (a *Authenticator) AuthorizeBrowserWrite(r *http.Request) error {
+	_, err := a.AuthorizeBrowserWriteIdentity(r)
+	return err
+}
+
+func (a *Authenticator) AuthorizeBrowserWriteIdentity(r *http.Request) (Identity, error) {
 	ctx, cancel := context.WithTimeout(r.Context(), dbTimeout)
 	defer cancel()
-	_, err := a.browserWriteSession(ctx, r)
-	return err
+	_, row, err := a.browserWriteSession(ctx, r)
+	return Identity{Issuer: row.Issuer, Subject: row.Subject}, err
 }
 
 func (a *Authenticator) Logout(w http.ResponseWriter, r *http.Request) error {
 	ctx, cancel := context.WithTimeout(r.Context(), dbTimeout)
 	defer cancel()
-	idHash, err := a.browserWriteSession(ctx, r)
+	idHash, _, err := a.browserWriteSession(ctx, r)
 	if err != nil {
 		return err
 	}
@@ -259,6 +324,90 @@ func (a *Authenticator) Logout(w http.ResponseWriter, r *http.Request) error {
 	}
 	setCookie(w, SessionCookieName, "", -1)
 	slog.Info("session revoked")
+	return nil
+}
+
+func normalizeTokenName(raw string) (string, string) {
+	if !utf8.ValidString(raw) || strings.ContainsRune(raw, 0) {
+		return "", "invalid_name"
+	}
+	display := norm.NFC.String(strings.Join(strings.Fields(raw), " "))
+	if display == "" {
+		return "", "required"
+	}
+	if utf8.RuneCountInString(display) > maxTokenNameRunes {
+		return "", "too_long"
+	}
+	return display, ""
+}
+
+func validUUIDv4(raw string) bool {
+	u, err := uuid.Parse(raw)
+	return err == nil && len(raw) == 36 && u.Version() == 4 && u.Variant() == uuid.RFC4122 && raw == u.String()
+}
+
+func (a *Authenticator) ListAutomationTokens(ctx context.Context) ([]AutomationToken, error) {
+	qCtx, cancel := context.WithTimeout(ctx, dbTimeout)
+	defer cancel()
+	start := time.Now()
+	rows, err := a.queries.ListAutomationTokens(qCtx)
+	a.metrics.ObserveSQLOperation("list_automation_tokens", start, err)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]AutomationToken, len(rows))
+	for i, r := range rows {
+		tok := AutomationToken{ID: r.ID, Name: r.Name, CreatedAt: time.UnixMilli(r.CreatedAt).UTC()}
+		if r.RevokedAt.Valid {
+			t := time.UnixMilli(r.RevokedAt.Int64).UTC()
+			tok.RevokedAt = &t
+		}
+		out[i] = tok
+	}
+	return out, nil
+}
+
+func (a *Authenticator) CreateAutomationToken(ctx context.Context, identity Identity, rawName string) (CreatedAutomationToken, error) {
+	display, code := normalizeTokenName(rawName)
+	if code != "" {
+		return CreatedAutomationToken{}, &ValidationError{Field: "name", Code: code}
+	}
+	id, err := uuid.NewRandom()
+	if err != nil {
+		return CreatedAutomationToken{}, err
+	}
+	secret, nowMs := "mr_"+rand.Text()+rand.Text(), a.now().UnixMilli()
+	qCtx, cancel := context.WithTimeout(ctx, dbTimeout)
+	defer cancel()
+	start := time.Now()
+	err = a.queries.CreateAutomationToken(qCtx, id.String(), display, sql.NullString{String: hashToken(secret), Valid: true}, identity.Issuer, identity.Subject, nowMs)
+	a.metrics.ObserveSQLOperation("create_automation_token", start, err)
+	if err != nil {
+		return CreatedAutomationToken{}, err
+	}
+	slog.Info("automation token created")
+	return CreatedAutomationToken{
+		AutomationToken: AutomationToken{ID: id.String(), Name: display, CreatedAt: time.UnixMilli(nowMs).UTC()},
+		Secret:          secret,
+	}, nil
+}
+
+func (a *Authenticator) RevokeAutomationToken(ctx context.Context, id string) error {
+	if !validUUIDv4(id) {
+		return ErrInvalidTokenID
+	}
+	qCtx, cancel := context.WithTimeout(ctx, dbTimeout)
+	defer cancel()
+	start := time.Now()
+	rows, err := a.queries.RevokeAutomationToken(qCtx, a.now().UnixMilli(), id)
+	a.metrics.ObserveSQLOperation("revoke_automation_token", start, err)
+	if err != nil {
+		return err
+	}
+	if rows == 0 {
+		return ErrTokenNotFound
+	}
+	slog.Info("automation token revoked")
 	return nil
 }
 

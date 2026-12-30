@@ -133,16 +133,17 @@ func writeProblem(w http.ResponseWriter, err error) {
 	status, code := http.StatusServiceUnavailable, "service_unavailable"
 	var fieldErrors []generated.FieldError
 	var categoryID *string
+	var authValidationErr *auth.ValidationError
 	var validationErr *transactions.ValidationError
 	var catConflict *transactions.CategoryConflictError
 	switch {
 	case errors.Is(err, auth.ErrUnauthorized):
 		status, code = http.StatusUnauthorized, "unauthorized"
-	case errors.Is(err, auth.ErrMalformedHeader), errors.Is(err, errInvalidRequest), errors.Is(err, transactions.ErrInvalidIdempotencyKey), errors.Is(err, transactions.ErrConflictingCounterparty), errors.Is(err, transactions.ErrInvalidRequest):
+	case errors.Is(err, auth.ErrMalformedHeader), errors.Is(err, auth.ErrInvalidTokenID), errors.Is(err, errInvalidRequest), errors.Is(err, transactions.ErrInvalidIdempotencyKey), errors.Is(err, transactions.ErrConflictingCounterparty), errors.Is(err, transactions.ErrInvalidRequest):
 		status, code = http.StatusBadRequest, "invalid_request"
 	case errors.Is(err, auth.ErrForbidden):
 		status, code = http.StatusForbidden, "forbidden"
-	case errors.Is(err, transactions.ErrNotFound):
+	case errors.Is(err, transactions.ErrNotFound), errors.Is(err, auth.ErrTokenNotFound):
 		status, code = http.StatusNotFound, "not_found"
 	case errors.Is(err, errUnsupportedMediaType):
 		status, code = http.StatusUnsupportedMediaType, "unsupported_media_type"
@@ -152,6 +153,9 @@ func writeProblem(w http.ResponseWriter, err error) {
 		status, code = http.StatusPreconditionRequired, "precondition_required"
 	case errors.Is(err, transactions.ErrPreconditionFailed):
 		status, code = http.StatusPreconditionFailed, "precondition_failed"
+	case errors.As(err, &authValidationErr):
+		status, code = http.StatusUnprocessableEntity, "validation_failed"
+		fieldErrors = []generated.FieldError{{Field: authValidationErr.Field, Code: authValidationErr.Code}}
 	case errors.As(err, &validationErr):
 		status, code = http.StatusUnprocessableEntity, "validation_failed"
 		fieldErrors = make([]generated.FieldError, len(validationErr.Errors))
@@ -196,6 +200,7 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 }
 
 var (
+	tokenFields          = map[string]bool{"name": false}
 	categoryFields       = map[string]bool{"name": false, "group": false}
 	updateReferenceField = map[string]bool{"name": false, "archived": false}
 	transactionFields    = map[string]bool{"type": false, "amount_cents": true, "currency": false, "transaction_date": false, "category_id": false, "counterparty_id": false, "counterparty_name": false, "notes": false}

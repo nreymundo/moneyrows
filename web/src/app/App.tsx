@@ -7,6 +7,7 @@ import { api } from "../api/client.ts";
 import DashboardPage from "../features/dashboard/DashboardPage.tsx";
 import EntryPage from "../features/entry/EntryPage.tsx";
 import ReferencesView from "../features/references/ReferencesView.tsx";
+import TokensView from "../features/tokens/TokensView.tsx";
 import TransactionsPage, {
   type TxUncertainState,
 } from "../features/transactions/TransactionsPage.tsx";
@@ -22,7 +23,7 @@ const RESET_FIELDSET = { border: 0, margin: 0, padding: 0, minWidth: 0 };
 const normalizePath = (p: string | null) => p?.replace(/\/+$/, "") || "/";
 const loginPath = (returnTo: string | null) => {
   const p = normalizePath(returnTo);
-  return `/auth/login?return_to=${p === "/entry" || p === "/transactions" || p === "/transactions/trash" || p === "/references" ? p : "/"}`;
+  return `/auth/login?return_to=${p === "/entry" || p === "/transactions" || p === "/transactions/trash" || p === "/references" || p === "/tokens" ? p : "/"}`;
 };
 
 const sessionQuery = (path: string, activity: boolean) => ({
@@ -135,6 +136,7 @@ export default function App() {
       queryClient.removeQueries({ queryKey: ["entry-suggestions"] });
       queryClient.removeQueries({ queryKey: ["transactions"] });
       queryClient.removeQueries({ queryKey: ["references"] });
+      queryClient.removeQueries({ queryKey: ["tokens"] });
       queryClient.removeQueries({ queryKey: ["dashboard"] });
       if (!hasDraft) {
         window.location.assign(loginPath(path));
@@ -220,6 +222,9 @@ export default function App() {
             <Button variant="subtle">More</Button>
           </Menu.Target>
           <Menu.Dropdown>
+            <Menu.Item onClick={() => void navigate("/tokens")}>
+              Integration tokens
+            </Menu.Item>
             <Menu.Item
               onClick={() => (hasDraft ? setLogoutConfirm(true) : mutate())}
               disabled={loggingOut}
@@ -240,18 +245,23 @@ export default function App() {
                 ? "Trash"
                 : path === "/references"
                   ? "References"
-                  : "Dashboard"}
+                  : path === "/tokens"
+                    ? "Integration tokens"
+                    : "Dashboard"}
         </h1>
         {(path === "/entry" ||
           path === "/transactions" ||
           path === "/transactions/trash" ||
-          path === "/references") &&
+          path === "/references" ||
+          path === "/tokens") &&
           (csrf || hasDraft) && (
             <fieldset disabled={loggingOut} style={RESET_FIELDSET}>
               {path === "/entry" ? (
                 <EntryPage {...sessionProps} isPhone={Boolean(isPhone)} />
               ) : path === "/references" ? (
                 <ReferencesView {...sessionProps} />
+              ) : path === "/tokens" ? (
+                <TokensView {...sessionProps} />
               ) : (
                 <TransactionsPage
                   key={path}
