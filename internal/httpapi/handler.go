@@ -181,6 +181,10 @@ func writeProblem(w http.ResponseWriter, err error) {
 		status, code = http.StatusConflict, "counterparty_in_use"
 	case errors.Is(err, transactions.ErrIdempotencyConflict):
 		status, code = http.StatusConflict, "idempotency_conflict"
+	case errors.Is(err, transactions.ErrTransactionTrashed):
+		status, code = http.StatusConflict, "transaction_trashed"
+	case errors.Is(err, transactions.ErrTransactionNotTrashed):
+		status, code = http.StatusConflict, "transaction_not_trashed"
 	}
 	problem := generated.Problem{Type: "about:blank", Title: http.StatusText(status), Status: status, Code: code, CategoryId: categoryID}
 	if len(fieldErrors) > 0 {
@@ -351,6 +355,14 @@ func (h *Handler) CreateCategory(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) ListTransactions(w http.ResponseWriter, r *http.Request) {
+	h.listTransactions(w, r, false)
+}
+
+func (h *Handler) ListTrashedTransactions(w http.ResponseWriter, r *http.Request) {
+	h.listTransactions(w, r, true)
+}
+
+func (h *Handler) listTransactions(w http.ResponseWriter, r *http.Request, trash bool) {
 	if _, err := h.auth.Session(r); err != nil {
 		writeProblem(w, err)
 		return
@@ -360,7 +372,7 @@ func (h *Handler) ListTransactions(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, errInvalidRequest)
 		return
 	}
-	var in transactions.ListTransactionsInput
+	in := transactions.ListTransactionsInput{Trash: trash}
 	for key, vals := range query {
 		if len(vals) != 1 || vals[0] == "" {
 			writeProblem(w, errInvalidRequest)
@@ -408,7 +420,7 @@ func (h *Handler) ListTransactions(w http.ResponseWriter, r *http.Request) {
 			CounterpartyId: tx.CounterpartyID, CounterpartyName: tx.CounterpartyName,
 			CategoryId: tx.CategoryID, CategoryName: tx.CategoryName, CategoryGroup: generated.CategoryGroup(tx.CategoryGroup),
 			CategoryArchived: tx.CategoryArchived, Notes: tx.Notes, Etag: tx.ETag,
-			CreatedAt: tx.CreatedAt, UpdatedAt: tx.UpdatedAt,
+			CreatedAt: tx.CreatedAt, UpdatedAt: tx.UpdatedAt, DeletedAt: tx.DeletedAt,
 		}
 	}
 	writeJSON(w, http.StatusOK, generated.TransactionList{
@@ -457,6 +469,25 @@ func (h *Handler) DeleteReference(w http.ResponseWriter, r *http.Request) {
 	} else {
 		w.WriteHeader(http.StatusNoContent)
 	}
+}
+
+func (h *Handler) transitionTransaction(w http.ResponseWriter, r *http.Request, fn func(context.Context, string, string) (string, error)) {
+	if ifMatch, err := h.authIfMatch(r); err != nil {
+		writeProblem(w, err)
+	} else if etag, err := fn(r.Context(), r.PathValue("id"), ifMatch); err != nil {
+		writeProblem(w, err)
+	} else {
+		w.Header().Set("ETag", etag)
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+func (h *Handler) TrashTransaction(w http.ResponseWriter, r *http.Request) {
+	h.transitionTransaction(w, r, h.transactions.TrashTransaction)
+}
+
+func (h *Handler) RestoreTransaction(w http.ResponseWriter, r *http.Request) {
+	h.transitionTransaction(w, r, h.transactions.RestoreTransaction)
 }
 
 func (h *Handler) CreateTransaction(w http.ResponseWriter, r *http.Request) {

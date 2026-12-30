@@ -48,12 +48,17 @@ func TestRun(t *testing.T) {
 	}
 	db, err := database.Open(ctx, path)
 	must(err)
-	for table, want := range map[string]int{"categories": 5, "counterparties": 4, "transactions": 7, "submissions": 7} {
+	for table, want := range map[string]int{"categories": 6, "counterparties": 5, "transactions": 8, "submissions": 8} {
 		var n int
 		must(db.Reader().QueryRowContext(ctx, "SELECT count(*) FROM "+table).Scan(&n))
 		if n != want {
 			t.Fatalf("expected %d seeded rows in %s, got %d", want, table, n)
 		}
+	}
+	var trashedArchived int
+	must(db.Reader().QueryRowContext(ctx, "SELECT count(*) FROM transactions t JOIN categories c ON c.id=t.category_id WHERE t.deleted_at IS NOT NULL AND c.archived_at IS NOT NULL").Scan(&trashedArchived))
+	if trashedArchived != 1 {
+		t.Fatalf("expected 1 trashed archived-category row, got %d", trashedArchived)
 	}
 	if err := devDB("reset"); !errors.Is(err, database.ErrLockContended) {
 		t.Fatalf("held lock must refuse reset, got %v", err)
