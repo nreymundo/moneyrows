@@ -277,6 +277,7 @@ paths:
       parameters:
         - {name: today, in: query, required: true, description: "Device-local calendar date in YYYY-MM-DD (1900-01-01 through 2100-12-31).", schema: {type: string, pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}}
         - {name: period, in: query, required: true, schema: {$ref: "#/components/schemas/ReportPeriod"}}
+        - {name: category_id, in: query, description: "Inspect one Income or Expense category, including archived categories. The overall period figures remain unfiltered. A missing or ineligible ID omits category activity.", schema: {$ref: "#/components/schemas/UUIDv4"}}
         - {name: start_date, in: query, required: false, description: "Inclusive custom start date in YYYY-MM-DD (1900-01-01 through 2100-12-31). Required when period is custom; rejected for non-custom periods.", schema: {type: string, pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}}
         - {name: end_date, in: query, required: false, description: "Inclusive custom end date in YYYY-MM-DD (1900-01-01 through 2100-12-31, on or after start_date). Required when period is custom; rejected for non-custom periods.", schema: {type: string, pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}}
       responses:
@@ -533,11 +534,40 @@ components:
         savings_cents: {type: [integer, "null"], format: int64, minimum: -9007199254740991, maximum: 9007199254740991}
         net_investments_cents: {type: [integer, "null"], format: int64, minimum: -9007199254740991, maximum: 9007199254740991}
         net_cash_flow_cents: {type: [integer, "null"], format: int64, minimum: -9007199254740991, maximum: 9007199254740991}
+    ReportCategory:
+      type: object
+      additionalProperties: false
+      required: [id, name, group, archived]
+      properties:
+        id: {$ref: "#/components/schemas/UUIDv4"}
+        name: {type: string, minLength: 1, maxLength: 200}
+        group: {type: string, enum: [income, expense]}
+        archived: {type: boolean}
+    CategoryActivity:
+      type: object
+      additionalProperties: false
+      required: [amount_cents, gross_expenses_cents, refunds_cents, expense_count, refund_count]
+      properties:
+        amount_cents: {type: integer, format: int64, minimum: -9007199254740991, maximum: 9007199254740991, description: "Income or signed net expenses, with refunds on their receipt dates."}
+        gross_expenses_cents: {type: integer, format: int64, minimum: 0, maximum: 9007199254740991}
+        refunds_cents: {type: integer, format: int64, minimum: 0, maximum: 9007199254740991}
+        expense_count: {type: integer, format: int64, minimum: 0}
+        refund_count: {type: integer, format: int64, minimum: 0}
+    CategoryTrend:
+      type: object
+      additionalProperties: false
+      required: [total, average_cents, months]
+      properties:
+        total: {$ref: "#/components/schemas/CategoryActivity"}
+        average_cents: {type: [integer, "null"], format: int64, minimum: -9007199254740991, maximum: 9007199254740991, description: "Average across the report's complete months including zeros, or null when none qualify."}
+        months: {type: array, items: {$ref: "#/components/schemas/CategoryActivity"}, description: "One entry per PeriodReport month in matching order, including months without activity."}
     PeriodReport:
       type: object
       additionalProperties: false
-      required: [today, currency, period, state, start_date, end_date, totals, averages, months]
+      required: [today, currency, period, state, start_date, end_date, totals, averages, months, categories]
       properties:
+        categories: {type: array, items: {$ref: "#/components/schemas/ReportCategory"}}
+        category: {$ref: "#/components/schemas/CategoryTrend", description: "Present for an active report with an eligible selected category."}
         today: {type: string, pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}
         currency: {type: string, enum: [EUR]}
         period: {$ref: "#/components/schemas/ReportPeriod"}

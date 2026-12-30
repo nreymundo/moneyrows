@@ -23,7 +23,10 @@ import {
 type S = components["schemas"];
 type Period = S["DashboardPeriodSummary"];
 type MonthPoint = S["DashboardMonth"];
-type TooltipRow = { payload?: { raw?: MonthPoint; start?: boolean } };
+type TooltipRow = {
+  payload?: { raw?: MonthPoint; start?: boolean; cat?: number };
+};
+type ChartKind = "ie" | "sav" | "cum" | "cat";
 
 export const completeCount = (n: number) =>
   `${n} complete ${n === 1 ? "month" : "months"}`;
@@ -38,7 +41,7 @@ const yDomain = (vals: number[]): [number, number] => {
 export function MonthlyTooltip(p: {
   active?: boolean | undefined;
   payload?: readonly unknown[] | undefined;
-  kind: "ie" | "sav" | "cum";
+  kind: ChartKind;
   startDate: string;
 }) {
   const row = p.active
@@ -48,17 +51,19 @@ export function MonthlyTooltip(p: {
   const m = row.raw;
   const rows: Array<[string, number]> = !m
     ? [["Cumulative savings", 0]]
-    : p.kind === "ie"
-      ? [
-          ["Income", m.income_cents],
-          ["Net expenses", m.net_expenses_cents],
-        ]
-      : p.kind === "sav"
-        ? [["Monthly savings", m.savings_cents]]
-        : [
-            ["Monthly savings", m.savings_cents],
-            ["Cumulative savings", m.cumulative_savings_cents],
-          ];
+    : row.cat !== undefined && p.kind === "cat"
+      ? [["Category amount", row.cat]]
+      : p.kind === "ie"
+        ? [
+            ["Income", m.income_cents],
+            ["Net expenses", m.net_expenses_cents],
+          ]
+        : p.kind === "sav"
+          ? [["Monthly savings", m.savings_cents]]
+          : [
+              ["Monthly savings", m.savings_cents],
+              ["Cumulative savings", m.cumulative_savings_cents],
+            ];
   return (
     <div className="dash-tooltip">
       <p className="dash-val">
@@ -78,7 +83,7 @@ function MonthTable(p: {
   caption: string;
   cols: string[];
   months: MonthPoint[];
-  vals: (m: MonthPoint) => number[];
+  vals: (m: MonthPoint, i: number) => (number | string)[];
   foot?: [string, ...string[]];
 }) {
   return (
@@ -101,8 +106,8 @@ function MonthTable(p: {
           </tr>
         </thead>
         <tbody>
-          {p.months.map((m) => {
-            const vals = p.vals(m);
+          {p.months.map((m, index) => {
+            const vals = p.vals(m, index);
             return (
               <tr key={m.month}>
                 <th scope="row">{formatYearMonth(m.month)}</th>
@@ -113,7 +118,7 @@ function MonthTable(p: {
                 </td>
                 {vals.map((v, i) => (
                   <td key={p.cols[i]} className="tx-nowrap dash-val">
-                    {formatEurCents(v)}
+                    {typeof v === "number" ? formatEurCents(v) : v}
                   </td>
                 ))}
               </tr>
@@ -145,9 +150,16 @@ export function DashboardCharts(p: {
   endDate: string;
   isPhone: boolean;
   avgSavings?: number | null;
+  category?:
+    { label: string; expense: boolean; trend: S["CategoryTrend"] } | undefined;
   scopeLabel?: string;
 }) {
-  const [open, setOpen] = useState({ ie: false, sav: false, cum: false });
+  const [open, setOpen] = useState({
+    ie: false,
+    sav: false,
+    cum: false,
+    cat: false,
+  });
   const { monthly: ms, startDate, endDate, isPhone } = p;
   const scope = p.scopeLabel ?? "Year-to-date";
   if (!ms.months.length) return null;
@@ -167,7 +179,7 @@ export function DashboardCharts(p: {
     width: yWidth,
     tickFormatter: formatAxisTick,
   });
-  const tip = (kind: "ie" | "sav" | "cum") => ({
+  const tip = (kind: ChartKind) => ({
     content: (tp: { active?: boolean; payload?: readonly unknown[] }) => (
       <MonthlyTooltip {...tp} kind={kind} startDate={startDate} />
     ),
@@ -182,11 +194,12 @@ export function DashboardCharts(p: {
     [ms.average_income_cents, "teal.8", "6 3"],
     [ms.average_net_expenses_cents, "orange.8", "2 2"],
   ]);
-  const rows = ms.months.map((m) => ({
+  const rows = ms.months.map((m, i) => ({
     label: `${formatYearMonth(m.month)}${m.complete ? "" : "*"}`,
     inc: m.income_cents,
     exp: m.net_expenses_cents,
     sav: m.savings_cents,
+    cat: p.category?.trend.months[i].amount_cents,
     cum: m.cumulative_savings_cents,
     raw: m,
   }));
@@ -197,7 +210,7 @@ export function DashboardCharts(p: {
   ];
   const fmtStart = formatCalendarDate(startDate);
   const zeroLine = { y: 0, color: "gray.5" };
-  const toggleBtn = (k: "ie" | "sav" | "cum") => (
+  const toggleBtn = (k: ChartKind) => (
     <Button
       type="button"
       variant="default"
@@ -208,11 +221,82 @@ export function DashboardCharts(p: {
       {open[k] ? "Hide data table" : "Show data table"}
     </Button>
   );
-  const savAvg = refLines([[p.avgSavings, "indigo.8", "6 3"]]);
-  const savFmt = formatOptionalEurCents(p.avgSavings ?? null);
-  const savY = ms.months.map((m) => m.savings_cents).concat(p.avgSavings ?? 0);
+  const signedChart = (k: "sav" | "cat", average: number | null) => {
+    const category = k === "cat" ? p.category : undefined;
+    const total = category?.trend.total;
+    const label = category
+      ? category.expense
+        ? "Net expenses"
+        : "Income"
+      : "Monthly savings";
+    const title = category ? `Category activity: ${category.label}` : label;
+    const avg = formatOptionalEurCents(average);
+    const values = rows.map((r) => r[k] ?? 0);
+    const cols = category?.expense
+      ? [label, "Gross expenses", "Expense count", "Refunds", "Refund count"]
+      : [label];
+    return (
+      <section className="dash-card" aria-labelledby={`dash-monthly-${k}`}>
+        <Group justify="space-between" align="flex-start" gap="sm" mb="sm">
+          <div style={{ minWidth: 0, overflowWrap: "anywhere" }}>
+            <h2 id={`dash-monthly-${k}`}>{title}</h2>
+            <p className="dash-range">
+              {`${fmtStart} – ${formatCalendarDate(endDate)} · ${total ? `Total: ${formatEurCents(total.amount_cents)} · ` : ""}Complete-month average (${count}): ${avg}`}
+            </p>
+            {category?.expense && total && (
+              <p className="dash-range">{`Gross expenses: ${formatEurCents(total.gross_expenses_cents)} (${total.expense_count}) · Refunds: ${formatEurCents(total.refunds_cents)} (${total.refund_count})`}</p>
+            )}
+            <p className="dash-note">
+              {`Bars above zero: positive ${label.toLowerCase()} · Bars below zero: negative ${label.toLowerCase()}. ${average !== null ? `Dashed line: ${label.toLowerCase()} average.` : "No complete elapsed months qualify; average line omitted."}${incomplete ? " * Incomplete month." : ""}`}
+            </p>
+          </div>
+          {toggleBtn(k)}
+        </Group>
+        <div className="dash-chart-box">
+          <BarChart
+            {...shared}
+            data={rows}
+            series={[{ name: k, label, color: "blue.8" }]}
+            yAxisProps={yAxis(values.concat(average ?? 0))}
+            barProps={{ isAnimationActive: false }}
+            tooltipProps={tip(k)}
+            referenceLines={[
+              zeroLine,
+              ...refLines([[average, "indigo.8", "6 3"]]),
+            ]}
+          />
+        </div>
+        {open[k] && (
+          <MonthTable
+            id={`dash-${k}-table`}
+            caption={
+              category
+                ? `Monthly ${label.toLowerCase()}: ${category.label}`
+                : `${scope} monthly savings`
+            }
+            cols={cols}
+            months={ms.months}
+            vals={(_, i) => {
+              const m = category?.trend.months[i];
+              return category?.expense && m
+                ? [
+                    m.amount_cents,
+                    m.gross_expenses_cents,
+                    String(m.expense_count),
+                    m.refunds_cents,
+                    String(m.refund_count),
+                  ]
+                : [values[i]];
+            }}
+            foot={[`Complete-month average (${count})`, avg]}
+          />
+        )}
+      </section>
+    );
+  };
   return (
     <Stack gap="md">
+      {p.category && signedChart("cat", p.category.trend.average_cents)}
       <section className="dash-card" aria-labelledby="dash-monthly-ie">
         <Group justify="space-between" align="flex-start" gap="sm" mb="sm">
           <div>
@@ -255,45 +339,7 @@ export function DashboardCharts(p: {
           />
         )}
       </section>
-      {p.avgSavings !== undefined && (
-        <section className="dash-card" aria-labelledby="dash-monthly-sav">
-          <Group justify="space-between" align="flex-start" gap="sm" mb="sm">
-            <div>
-              <h2 id="dash-monthly-sav">Monthly savings</h2>
-              <p className="dash-range">
-                {`${fmtStart} – ${formatCalendarDate(endDate)} · Complete-month average (${count}): ${savFmt}`}
-              </p>
-              <p className="dash-note">
-                {`Bars above zero: positive savings · Bars below zero: negative savings. ${savAvg.length ? "Dashed line: monthly savings average." : "No complete elapsed months qualify; average line omitted."}${incomplete ? " * Incomplete month." : ""}`}
-              </p>
-            </div>
-            {toggleBtn("sav")}
-          </Group>
-          <div className="dash-chart-box">
-            <BarChart
-              {...shared}
-              data={rows}
-              series={[
-                { name: "sav", label: "Monthly savings", color: "blue.8" },
-              ]}
-              yAxisProps={yAxis(savY)}
-              barProps={{ isAnimationActive: false }}
-              tooltipProps={tip("sav")}
-              referenceLines={[zeroLine, ...savAvg]}
-            />
-          </div>
-          {open.sav && (
-            <MonthTable
-              id="dash-sav-table"
-              caption={`${scope} monthly savings`}
-              cols={["Monthly savings"]}
-              months={ms.months}
-              vals={(m) => [m.savings_cents]}
-              foot={[`Complete-month average (${count})`, savFmt]}
-            />
-          )}
-        </section>
-      )}
+      {p.avgSavings !== undefined && signedChart("sav", p.avgSavings)}
       <section className="dash-card" aria-labelledby="dash-monthly-cum">
         <Group justify="space-between" align="flex-start" gap="sm" mb="sm">
           <div>

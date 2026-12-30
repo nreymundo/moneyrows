@@ -249,6 +249,19 @@ func TestDashboardSummarySQLite(t *testing.T) {
 		*jj.Monthly.Averages.NetExpensesCents != 68_333 || *jj.Monthly.Averages.SavingsCents != 98_333 || *jj.Monthly.Averages.NetInvestmentsCents != 66_667 || *jj.Monthly.Averages.NetCashFlowCents != 31_667 {
 		t.Fatalf("jan-jun report = %+v, %v", jj, e)
 	}
+	r, err := repSvc.PeriodReport(t.Context(), reports.PeriodReportInput{
+		Today: "2026-07-10", Period: reports.PeriodYearToDate, CategoryID: expCat,
+	})
+	if err != nil || r.Category == nil {
+		t.Fatalf("selected expense: %+v, %v", r, err)
+	}
+	c := r.Category
+	if c.Total.AmountCents != 195_000 || c.Total.ExpenseCount != 2 || c.Total.RefundCount != 1 ||
+		c.AverageCents == nil || *c.AverageCents != 68_333 || len(c.Months) != 5 ||
+		c.Months[0].AmountCents != -10_000 || c.Months[0].RefundsCents != 10_000 ||
+		c.Months[1].AmountCents != 0 || c.Months[3].GrossExpensesCents != 205_000 || c.Months[3].ExpenseCount != 2 {
+		t.Fatalf("category totals and receipt months: %+v", c)
+	}
 	addTx(transactions.TypeRefund, 5_000, "2026-02-01", expCat)
 	retro, err := repSvc.DashboardSummary(t.Context(), "2026-06-12")
 	if err != nil || retro.YearToDate.StartDate != "2026-02-01" || retro.YearToDate.NetExpensesCents != 215_000 ||
