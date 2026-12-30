@@ -149,3 +149,58 @@ nav a[aria-current="page"] {
   margin: 0;
   min-width: 0;
 }
+.dash-as-of,
+.dash-range {
+  margin: 0;
+  color: var(--mantine-color-gray-7);
+}
+.dash-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.dash-grid[data-layout="stacked"] {
+  grid-template-columns: minmax(0, 1fr);
+}
+.dash-card {
+  border: 1px solid var(--mantine-color-gray-3);
+  border-radius: 8px;
+  padding: 16px;
+  min-width: 0;
+}
+.dash-card h2 {
+  margin: 0 0 4px;
+  font-size: 1.125rem;
+}
+.dash-metrics {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 12px 0 0;
+}
+.dash-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+  padding-top: 8px;
+  border-top: 1px solid var(--mantine-color-gray-2);
+}
+.dash-row dt {
+  color: var(--mantine-color-gray-8);
+}
+.dash-row dd {
+  margin: 0;
+  text-align: right;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.dash-val {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.dash-note {
+  display: block;
+  font-size: 0.75rem;
+  color: var(--mantine-color-gray-7);
+}

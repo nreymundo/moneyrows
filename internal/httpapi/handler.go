@@ -22,6 +22,7 @@ import (
 	"github.com/nreymundo/moneyrows/internal/auth"
 	"github.com/nreymundo/moneyrows/internal/diagnostics"
 	"github.com/nreymundo/moneyrows/internal/httpapi/generated"
+	"github.com/nreymundo/moneyrows/internal/reports"
 	"github.com/nreymundo/moneyrows/internal/transactions"
 )
 
@@ -38,11 +39,12 @@ type Handler struct {
 	dist         fs.FS
 	auth         *auth.Authenticator
 	transactions *transactions.Service
+	reports      *reports.Service
 	mux          *http.ServeMux
 }
 
-func NewHandler(dist fs.FS, authenticator *auth.Authenticator, txService *transactions.Service) *Handler {
-	h := &Handler{dist: dist, auth: authenticator, transactions: txService, mux: http.NewServeMux()}
+func NewHandler(dist fs.FS, authenticator *auth.Authenticator, txService *transactions.Service, reportsService *reports.Service) *Handler {
+	h := &Handler{dist: dist, auth: authenticator, transactions: txService, reports: reportsService, mux: http.NewServeMux()}
 	h.mux.HandleFunc("GET /auth/login", authenticator.HandleAuth)
 	h.mux.HandleFunc("GET /auth/callback", authenticator.HandleAuth)
 	generated.Register(h.mux, "/api/v1", h)
@@ -165,6 +167,8 @@ func writeProblem(w http.ResponseWriter, err error) {
 	case errors.As(err, &catConflict) && catConflict.Archived:
 		status, code, categoryID = http.StatusConflict, "category_archived", &catConflict.CategoryID
 		fieldErrors = []generated.FieldError{{Field: "name", Code: code}}
+	case errors.Is(err, reports.ErrMonetaryOverflow):
+		status, code = http.StatusUnprocessableEntity, "monetary_overflow"
 	case errors.Is(err, transactions.ErrCategoryExists):
 		status, code = http.StatusConflict, "category_exists"
 		fieldErrors = []generated.FieldError{{Field: "name", Code: code}}
@@ -497,6 +501,49 @@ func (h *Handler) CreateTransaction(w http.ResponseWriter, r *http.Request) {
 		code = http.StatusOK
 	}
 	writeJSON(w, code, generated.CreatedTransaction{Id: res.ID})
+}
+
+func toGeneratedPeriod(p reports.PeriodSummary) generated.DashboardPeriodSummary {
+	out := generated.DashboardPeriodSummary{
+		StartDate: p.StartDate, EndDate: p.EndDate, IncomeCents: p.IncomeCents,
+		NetExpensesCents: p.NetExpensesCents, SavingsCents: p.SavingsCents, SavingsRateBps: p.SavingsRateBps,
+		NetInvestmentsCents: p.NetInvestmentsCents, NetCashFlowCents: p.NetCashFlowCents,
+	}
+	if p.SavingsRateUnavailableReason != "" {
+		r := generated.RateUnavailableReason(p.SavingsRateUnavailableReason)
+		out.SavingsRateUnavailableReason = &r
+	}
+	return out
+}
+
+func (h *Handler) GetDashboard(w http.ResponseWriter, r *http.Request) {
+	if _, err := h.auth.Session(r); err != nil {
+		writeProblem(w, err)
+		return
+	}
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		writeProblem(w, errInvalidRequest)
+		return
+	}
+	var today string
+	for key, vals := range query {
+		if key != "today" || len(vals) != 1 || vals[0] == "" {
+			writeProblem(w, errInvalidRequest)
+			return
+		}
+		today = vals[0]
+	}
+	summary, err := h.reports.DashboardSummary(r.Context(), today)
+	if err != nil {
+		writeProblem(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, generated.DashboardSummary{
+		Today: summary.Today, Currency: generated.DashboardSummaryCurrency(summary.Currency),
+		HistoryState: generated.DashboardHistoryState(summary.HistoryState),
+		MonthToDate:  toGeneratedPeriod(summary.MonthToDate), YearToDate: toGeneratedPeriod(summary.YearToDate),
+	})
 }
 
 func (h *Handler) GetSession(w http.ResponseWriter, r *http.Request) {

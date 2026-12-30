@@ -109,7 +109,7 @@ func parseUUIDv4(raw string, allowUpper bool) (string, bool) {
 	return id.String(), err == nil && id.Version() == 4 && id.Variant() == uuid.RFC4122 && (allowUpper || raw == id.String())
 }
 
-func validateCalendarDate(raw string) string {
+func ValidateCalendarDate(raw string) string {
 	if _, err := time.Parse("2006-01-02", raw); err != nil {
 		return "invalid_date"
 	}
@@ -145,7 +145,7 @@ func validateTransactionInput(in CreateTransactionInput) (normalizedTransaction,
 		out.amountCents = *in.AmountCents
 	}
 	req(in.Currency == "", in.Currency != "EUR", "currency", "invalid_currency")
-	dateCode := validateCalendarDate(in.TransactionDate)
+	dateCode := ValidateCalendarDate(in.TransactionDate)
 	req(in.TransactionDate == "", dateCode != "", "transaction_date", dateCode)
 	_, validCat := parseUUIDv4(in.CategoryID, false)
 	req(in.CategoryID == "", !validCat, "category_id", "invalid_category")
@@ -332,7 +332,7 @@ func validateListInput(in ListTransactionsInput) (ListTransactionsInput, error) 
 		if val == "" {
 			return false
 		}
-		if code := validateCalendarDate(val); code != "" {
+		if code := ValidateCalendarDate(val); code != "" {
 			errs = append(errs, FieldError{Field: field, Code: code})
 			return false
 		}

@@ -106,6 +106,12 @@ test("record expense, recents, searchable category sheet, rotation and 44px cont
     );
   };
 
+  let dashOnEntry = 0;
+  page.on("request", (r) => {
+    if (r.url().includes("/api/v1/dashboard") && page.url().endsWith("/entry"))
+      dashOnEntry += 1;
+  });
+
   await page.goto("/entry");
   await createCategory(page, cat);
   await createCategory(page, alphaCat);
@@ -212,6 +218,50 @@ test("record expense, recents, searchable category sheet, rotation and 44px cont
   await expect(
     page.getByText(`Saved €8.25 at ${cp} in ${alphaCat}.`),
   ).toBeInViewport();
+  expect(dashOnEntry).toBe(0);
+
+  const [dashRes] = await Promise.all([
+    page.waitForResponse(
+      (r) =>
+        r.url().includes("/api/v1/dashboard?today=") &&
+        r.request().method() === "GET",
+    ),
+    page.getByRole("link", { name: "Dashboard" }).click(),
+  ]);
+  expect(dashRes.status()).toBe(200);
+  const mtd = page.locator("section", { hasText: "Month to date" });
+  const ytd = page.locator("section", { hasText: "Year to date" });
+  for (const label of [
+    "Income",
+    "Net expenses",
+    "Savings",
+    "Savings rate",
+    "Net investments",
+    "Net cash flow",
+  ]) {
+    await expect(mtd.getByText(label, { exact: true })).toBeVisible();
+    await expect(ytd.getByText(label, { exact: true })).toBeVisible();
+  }
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  const expectCardLayout = async (stacked) => {
+    const m = await mtd.boundingBox();
+    const y = await ytd.boundingBox();
+    expect(m && y).toBeTruthy();
+    expect(stacked ? y.y >= m.y + m.height - 1 : y.x >= m.x + m.width - 1).toBe(
+      true,
+    );
+  };
+  const isPhone = project.name === "webkit-iphone";
+  await expectCardLayout(isPhone);
+  await expectNoHorizontalOverflow(page);
+  await shot(page, project, isPhone ? "dashboard-mobile" : "dashboard-wide");
+  await page.setViewportSize({ width: 320, height: 667 });
+  await expectCardLayout(true);
+  await expectNoHorizontalOverflow(page);
+  await page.setViewportSize({ width: 900, height: 900 });
+  await expectCardLayout(false);
+  await expectNoHorizontalOverflow(page);
+  if (orig) await page.setViewportSize(orig);
 });
 
 test("recover from lost save response after commit without duplicating", async ({

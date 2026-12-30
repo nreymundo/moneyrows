@@ -19,6 +19,7 @@ import (
 	"github.com/nreymundo/moneyrows/internal/diagnostics"
 	"github.com/nreymundo/moneyrows/internal/httpapi"
 	"github.com/nreymundo/moneyrows/internal/httpapi/generated"
+	"github.com/nreymundo/moneyrows/internal/reports"
 	"github.com/nreymundo/moneyrows/internal/transactions"
 )
 
@@ -58,7 +59,8 @@ func TestIntegration(t *testing.T) {
 	metrics := diagnostics.NewMetrics()
 	a := auth.NewAuthenticator(config, db.Writer(), clock, metrics)
 	txService := transactions.NewService(db.Writer(), db.Reader(), clock, metrics)
-	handler := httpapi.NewHandler(nil, a, txService)
+	repService := reports.NewService(db.Reader(), metrics)
+	handler := httpapi.NewHandler(nil, a, txService, repService)
 	requestBody := func(method, path string, cookie *http.Cookie, headers http.Header, body string, want int) *httptest.ResponseRecorder {
 		t.Helper()
 		rec := httptest.NewRecorder()
@@ -191,7 +193,8 @@ func TestIntegration(t *testing.T) {
 	must(err)
 	a = auth.NewAuthenticator(config, db.Writer(), clock, metrics)
 	txService = transactions.NewService(db.Writer(), db.Reader(), clock, metrics)
-	handler = httpapi.NewHandler(nil, a, txService)
+	repService = reports.NewService(db.Reader(), metrics)
+	handler = httpapi.NewHandler(nil, a, txService, repService)
 	request(http.MethodGet, "/api/v1/session", sessionB, nil, http.StatusOK)
 
 	csrfB := csrf(sessionB)
@@ -311,6 +314,27 @@ func TestIntegration(t *testing.T) {
 	txEmptyRec := request(http.MethodGet, "/api/v1/transactions?date_from=2020-01-01&date_to=2020-12-31", sessionB, nil, http.StatusOK)
 	require(strings.Contains(txEmptyRec.Body.String(), `"transactions":[]`), "empty tx list = %s", txEmptyRec.Body.String())
 
+	request(http.MethodGet, "/api/v1/dashboard?today=2026-01-16", nil, nil, http.StatusUnauthorized)
+	request(http.MethodGet, "/api/v1/dashboard?today=2026-01-16", sessionB, http.Header{"Authorization": {"Bearer token"}}, http.StatusUnauthorized)
+	request(http.MethodGet, "/api/v1/dashboard?today=2026-01-16", sessionB, http.Header{"X-Moneyrows-Activity": {"2"}}, http.StatusBadRequest)
+	for _, badQuery := range []string{"?today=2026-01-16&extra=1", "?today=2026-01-15&today=2026-01-16", "?today="} {
+		request(http.MethodGet, "/api/v1/dashboard"+badQuery, sessionB, nil, http.StatusBadRequest)
+	}
+	for _, invQuery := range []string{"", "?today=secret-date"} {
+		invRec := request(http.MethodGet, "/api/v1/dashboard"+invQuery, sessionB, nil, http.StatusUnprocessableEntity)
+		require(!strings.Contains(invRec.Body.String(), "secret-date") && strings.Contains(invRec.Body.String(), `"code":"validation_failed"`), "dash validation = %s", invRec.Body.String())
+	}
+	dashRec := request(http.MethodGet, "/api/v1/dashboard?today=2026-01-16", sessionB, nil, http.StatusOK)
+	dashRaw := dashRec.Body.String()
+	var dash generated.DashboardSummary
+	must(json.Unmarshal([]byte(dashRaw), &dash))
+	require(dash.HistoryState == generated.Active && dash.Currency == generated.DashboardSummaryCurrencyEUR &&
+		dash.MonthToDate.StartDate == "2026-01-15" && dash.MonthToDate.EndDate == "2026-01-16" &&
+		dash.MonthToDate.NetExpensesCents == 1750 && dash.MonthToDate.SavingsCents == -1750 &&
+		dash.MonthToDate.SavingsRateBps == nil && dash.MonthToDate.SavingsRateUnavailableReason != nil &&
+		*dash.MonthToDate.SavingsRateUnavailableReason == generated.ZeroDenominator &&
+		strings.Contains(dashRaw, `"savings_rate_bps":null`), "active dash = %s", dashRaw)
+
 	archBody := requestBody(http.MethodPost, "/api/v1/categories", sessionB, jsonHeaders, `{"name":" retired ","group":"expense"}`, http.StatusConflict).Body.String()
 	require(strings.Contains(archBody, `"code":"category_archived"`) && strings.Contains(archBody, archivedCat["id"]), "archived dup = %s", archBody)
 	request(http.MethodGet, "/api/v1/references", nil, nil, http.StatusUnauthorized)
@@ -368,6 +392,7 @@ func TestIntegration(t *testing.T) {
 	require(strings.Contains(body, `operation="list_entry_suggestions"`), "entry suggestions metrics missing")
 	require(strings.Contains(body, `operation="list_transactions"`), "list transactions metrics missing")
 	require(strings.Contains(body, `operation="list_references"`) && strings.Contains(body, `operation="update_category"`) && strings.Contains(body, `operation="delete_counterparty"`), "reference metrics missing")
+	require(strings.Contains(body, `operation="get_dashboard_summary"`), "dashboard metrics missing")
 	require(strings.Contains(body, `reason="unauthorized"`), "auth rejection metrics missing")
 	require(strings.Contains(body, "moneyrows_auth_sign_in_failures_total") && !strings.Contains(body, "moneyrows_auth_sign_in_failures_total 0"), "sign-in failure counter not incremented")
 	for _, secret := range []string{sessionB.Value, sessionC.Value, csrfA, syntheticSubject, "Café", "Coffee", "Corner Grocer", archivedCat["id"], renCat.Etag, renCP.Etag, txKey, txSentinel, "Corner Market", cpID, createdTx["id"].(string)} {

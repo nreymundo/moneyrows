@@ -16,6 +16,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api } from "../../api/client.ts";
 import type { components } from "../../api/generated/types.ts";
+import { formatEurCents, localToday } from "../../shared/formatting/format.ts";
 
 export type DraftState = "clean" | "dirty" | "uncertain";
 
@@ -87,9 +88,6 @@ const FMAP: Record<string, F> = {
   notes: "notes",
 };
 
-export const localToday = (d = new Date()): string =>
-  `${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")}/${d.getFullYear()}`;
-
 const normName = (raw: string) =>
   raw
     .replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "")
@@ -118,9 +116,6 @@ export const parseAmount = (raw: string): number | string => {
   const c = w.length > 7 ? 0 : Number(w) * 100 + Number(f.padEnd(2, "0"));
   return c >= 1 && c <= 999_999_999 ? c : "Must be €0.01–€9,999,999.99.";
 };
-
-export const formatEurCents = (c: number): string =>
-  `€${String(Math.trunc(c / 100)).replace(/\B(?=(\d{3})+(?!\d))/g, ",")}.${String(c % 100).padStart(2, "0")}`;
 
 export const parseDate = (raw: string): string | null => {
   const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(raw.trim());
@@ -275,6 +270,7 @@ export default function EntryForm(p: {
         resetDraft();
         void qc.invalidateQueries({ queryKey: ["entry-suggestions"] });
         void qc.invalidateQueries({ queryKey: ["transactions"] });
+        void qc.invalidateQueries({ queryKey: ["dashboard"] });
         return setNotice(["ok", v.summary]);
       }
       if (code >= 500 || code === 201 || code === 200) return failUncertain(v);

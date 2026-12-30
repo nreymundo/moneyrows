@@ -34,7 +34,7 @@ func testAuthenticator() *auth.Authenticator {
 
 func TestHandler(t *testing.T) {
 	t.Parallel()
-	h := httpapi.NewHandler(testFS(), testAuthenticator(), nil)
+	h := httpapi.NewHandler(testFS(), testAuthenticator(), nil, nil)
 	check := func(method, path string, wantStatus int, wantBody, wantType string) {
 		t.Helper()
 		rec := httptest.NewRecorder()
@@ -69,7 +69,7 @@ func TestHandler(t *testing.T) {
 	check(http.MethodPost, "/assets/app.js", http.StatusMethodNotAllowed, "", "")
 
 	rec := httptest.NewRecorder()
-	httpapi.NewHandler(fstest.MapFS{}, testAuthenticator(), nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	httpapi.NewHandler(fstest.MapFS{}, testAuthenticator(), nil, nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Errorf("GET / with no index.html status = %d, want %d", rec.Code, http.StatusServiceUnavailable)
 	}
@@ -78,7 +78,7 @@ func TestHandler(t *testing.T) {
 func TestSecurityHeaders(t *testing.T) {
 	t.Parallel()
 	rec := httptest.NewRecorder()
-	httpapi.NewHandler(testFS(), testAuthenticator(), nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	httpapi.NewHandler(testFS(), testAuthenticator(), nil, nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 	for _, header := range []string{"X-Content-Type-Options", "Referrer-Policy", "X-Frame-Options"} {
 		if rec.Header().Get(header) == "" {
 			t.Errorf("missing security header %q", header)
