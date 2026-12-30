@@ -65,6 +65,7 @@ const TX_VIEWS = [
   "transactions",
   "entry-suggestions",
   "dashboard",
+  "reports",
   "references",
 ];
 

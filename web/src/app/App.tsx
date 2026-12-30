@@ -5,6 +5,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { NavLink, useBlocker, useLocation, useNavigate } from "react-router";
 import { api } from "../api/client.ts";
 import DashboardPage from "../features/dashboard/DashboardPage.tsx";
+import ReportsPage, {
+  pendingReport,
+} from "../features/dashboard/ReportsPage.tsx";
 import EntryPage from "../features/entry/EntryPage.tsx";
 import ReferencesView from "../features/references/ReferencesView.tsx";
 import TokensView from "../features/tokens/TokensView.tsx";
@@ -23,7 +26,7 @@ const RESET_FIELDSET = { border: 0, margin: 0, padding: 0, minWidth: 0 };
 const normalizePath = (p: string | null) => p?.replace(/\/+$/, "") || "/";
 const loginPath = (returnTo: string | null) => {
   const p = normalizePath(returnTo);
-  return `/auth/login?return_to=${p === "/entry" || p === "/transactions" || p === "/transactions/trash" || p === "/references" || p === "/tokens" ? p : "/"}`;
+  return `/auth/login?return_to=${p === "/entry" || p === "/transactions" || p === "/transactions/trash" || p === "/references" || p === "/tokens" || p === "/reports" ? p : "/"}`;
 };
 
 const sessionQuery = (path: string, activity: boolean) => ({
@@ -121,6 +124,7 @@ export default function App() {
     if (isAuth) {
       focusedPath.current = null;
       if (path === "/signed-out") {
+        pendingReport("");
         queryClient.clear();
         reset();
       }
@@ -138,7 +142,9 @@ export default function App() {
       queryClient.removeQueries({ queryKey: ["references"] });
       queryClient.removeQueries({ queryKey: ["tokens"] });
       queryClient.removeQueries({ queryKey: ["dashboard"] });
+      queryClient.removeQueries({ queryKey: ["reports"] });
       if (!hasDraft) {
+        if (path === "/reports") pendingReport(location.search);
         window.location.assign(loginPath(path));
         return;
       }
@@ -164,6 +170,7 @@ export default function App() {
     csrf,
     hasDraft,
     path,
+    location.search,
     queryClient,
     navigate,
     reset,
@@ -215,6 +222,7 @@ export default function App() {
       >
         <NavLink to="/entry">Entry</NavLink>
         <NavLink to="/">Dashboard</NavLink>
+        <NavLink to="/reports">Reports</NavLink>
         <NavLink to="/transactions">Transactions</NavLink>
         <NavLink to="/references">References</NavLink>
         <Menu position="top-end">
@@ -247,7 +255,9 @@ export default function App() {
                   ? "References"
                   : path === "/tokens"
                     ? "Integration tokens"
-                    : "Dashboard"}
+                    : path === "/reports"
+                      ? "Reports"
+                      : "Dashboard"}
         </h1>
         {(path === "/entry" ||
           path === "/transactions" ||
@@ -278,6 +288,12 @@ export default function App() {
           )}
         {path === "/" && csrf && (
           <DashboardPage
+            isPhone={Boolean(isPhone)}
+            onSessionExpired={expireSession}
+          />
+        )}
+        {path === "/reports" && csrf && (
+          <ReportsPage
             isPhone={Boolean(isPhone)}
             onSessionExpired={expireSession}
           />

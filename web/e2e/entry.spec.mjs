@@ -321,3 +321,112 @@ test("recover from lost save response after commit without duplicating", async (
   await expect(btn("Edit original")).toHaveCount(0);
   expect(dashOnEntry()).toBe(0);
 });
+
+test("journey 5: bookmarked report login, periods, charts, history and correction refresh", async ({
+  page,
+  context,
+}, { project }) => {
+  const yr =
+    { "firefox-desktop": "2018", "webkit-iphone": "2019" }[project.name] ??
+    "2020";
+  const isPhone = project.name === "webkit-iphone";
+  const f = (l) => h.field(page, l);
+  const btn = (n) => page.getByRole("button", { name: n });
+  const sec = (t) => page.locator("section", { hasText: t });
+  const tbl = (p = page) => p.getByRole("table", { name: /period totals/i });
+  const onRep = (act) =>
+    Promise.all([
+      page.waitForResponse((r) => r.url().includes("/api/v1/reports?")),
+      act(),
+    ]);
+  let leaks = 0,
+    repOnEntry = 0;
+  page.on("request", (r) => {
+    const u = r.url();
+    if (u.includes("/auth/") && /period=|start_date=|end_date=/.test(u))
+      leaks += 1;
+    if (u.includes("/api/v1/reports") && page.url().endsWith("/entry"))
+      repOnEntry += 1;
+  });
+  const now = new Date(Number(yr), 6, 10, 12, 0, 0);
+  await page.clock.setFixedTime(now);
+  const custPath = `/reports?period=custom&start_date=${yr}-03-15&end_date=${yr}-06-30`;
+  const custRe = new RegExp(`${custPath.replace("?", "\\?")}$`);
+  await onRep(() => page.goto(custPath));
+  await expect(page).toHaveURL(custRe);
+  expect(leaks).toBe(0);
+  await page.getByRole("link", { name: "Entry" }).click();
+  const shop = `RepShop ${yr}`;
+  for (const [name, grp, amt, dt, cpLbl, cp] of [
+    [`RepInc ${yr}`, "income", "100.00", `17/03/${yr}`, "Source", `Pay ${yr}`],
+    [`RepExp ${yr}`, "expense", "20.00", `10/06/${yr}`, "Merchant", shop],
+  ]) {
+    await f("Category name").fill(name);
+    await f("Category group").selectOption(grp);
+    await btn("Create category").click();
+    await expect(page.getByText("Category created.")).toBeVisible();
+    await f("Transaction type").selectOption(grp);
+    await f("Amount (EUR)").fill(amt);
+    await f("Transaction date").fill(dt);
+    await f(cpLbl).fill(cp);
+    await h.pickCategory(page, name);
+    await h.submitTx(page);
+  }
+  expect(repOnEntry).toBe(0);
+  await onRep(() => page.getByRole("link", { name: "Reports" }).click());
+  if (isPhone) {
+    await expect(page.locator("#report-filters")).toHaveCount(0);
+    await h.expectFits(btn("Filters"));
+    await btn("Filters").click();
+    await expect(btn("Hide filters")).toHaveAttribute("aria-expanded", "true");
+  }
+  await onRep(() => f("Reporting period").selectOption("last_3_months"));
+  await expect(page).toHaveURL(/\/reports\?period=last_3_months$/);
+  await f("Reporting period").selectOption("custom");
+  await f("Start date").fill(`15/03/${yr}`);
+  await f("End date").fill(`30/06/${yr}`);
+  await onRep(() => btn("Apply").click());
+  await expect(page).toHaveURL(custRe);
+  for (const s of ["Gross expenses", "Refunds", "€100.00", "€20.00", "-€6.67"])
+    await expect(tbl()).toContainText(s);
+  for (const s of ["80.00%", "20.00%", "Net expenses (% of income)"])
+    await expect(page.getByText(s)).toBeVisible();
+  const dashLine = '.recharts-reference-line line[stroke-dasharray="6 3"]';
+  await expect(sec("Monthly savings").locator(dashLine)).toHaveCount(1);
+  await page.goBack();
+  await expect(page).toHaveURL(/\/reports\?period=last_3_months$/);
+  await page.goForward();
+  await expect(page).toHaveURL(custRe);
+  const p2 = await context.newPage();
+  await p2.clock.setFixedTime(now);
+  await p2.goto(page.url());
+  await expect(tbl(p2)).toContainText("€20.00");
+  await p2.close();
+  await page.getByRole("link", { name: "Transactions" }).click();
+  const row = page.locator(isPhone ? "li.tx-card" : "tr", { hasText: shop });
+  if (isPhone)
+    await row.getByRole("button", { name: new RegExp(shop) }).click();
+  await row.getByRole("button", { name: "Edit", exact: true }).click();
+  const dlg = page.getByRole("dialog", { name: "Edit transaction" });
+  await h.field(dlg, "Amount (EUR)").fill("30.00");
+  await dlg.getByRole("button", { name: "Save changes" }).click();
+  await expect(dlg).toHaveCount(0);
+  await onRep(() => page.goBack());
+  await expect(page).toHaveURL(custRe);
+  for (const s of ["€30.00", "€70.00"]) await expect(tbl()).toContainText(s);
+  for (const t of [
+    "Monthly income vs net expenses",
+    "Monthly savings",
+    "Cumulative savings",
+  ]) {
+    const c = sec(t),
+      tog = c.getByRole("button", { name: "Show data table" });
+    await expect(c.locator("svg.recharts-surface")).toBeVisible();
+    await h.expectFits(tog);
+    await tog.focus();
+    await page.keyboard.press("Enter");
+    await expect(c.getByRole("table")).toContainText("Incomplete");
+  }
+  await h.expectNoHorizontalOverflow(page);
+  await h.shot(page, project, isPhone ? "reports-mobile" : "reports-wide");
+});
