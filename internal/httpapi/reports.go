@@ -40,26 +40,29 @@ func optReason(r reports.RateUnavailableReason) *generated.RateUnavailableReason
 	return &v
 }
 
-func (h *Handler) GetReport(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) parseReportQuery(r *http.Request, fields map[string]*string) error {
 	if _, err := h.auth.Session(r); err != nil {
-		writeProblem(w, err)
-		return
+		return err
 	}
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil {
-		writeProblem(w, errInvalidRequest)
-		return
+		return errInvalidRequest
 	}
-	var in reports.PeriodReportInput
-	var period string
-	fields := map[string]*string{"today": &in.Today, "period": &period, "start_date": &in.StartDate, "end_date": &in.EndDate}
 	for key, vals := range query {
 		dst := fields[key]
 		if dst == nil || len(vals) != 1 || vals[0] == "" {
-			writeProblem(w, errInvalidRequest)
-			return
+			return errInvalidRequest
 		}
 		*dst = vals[0]
+	}
+	return nil
+}
+
+func (h *Handler) GetReport(w http.ResponseWriter, r *http.Request) {
+	in, period := reports.PeriodReportInput{}, ""
+	if err := h.parseReportQuery(r, map[string]*string{"today": &in.Today, "period": &period, "start_date": &in.StartDate, "end_date": &in.EndDate}); err != nil {
+		writeProblem(w, err)
+		return
 	}
 	in.Period = reports.ReportPeriod(period)
 	rep, err := h.reports.PeriodReport(r.Context(), in)
@@ -91,22 +94,10 @@ func (h *Handler) GetReport(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) GetDashboard(w http.ResponseWriter, r *http.Request) {
-	if _, err := h.auth.Session(r); err != nil {
+	var today string
+	if err := h.parseReportQuery(r, map[string]*string{"today": &today}); err != nil {
 		writeProblem(w, err)
 		return
-	}
-	query, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil {
-		writeProblem(w, errInvalidRequest)
-		return
-	}
-	var today string
-	for key, vals := range query {
-		if key != "today" || len(vals) != 1 || vals[0] == "" {
-			writeProblem(w, errInvalidRequest)
-			return
-		}
-		today = vals[0]
 	}
 	summary, err := h.reports.DashboardSummary(r.Context(), today)
 	if err != nil {

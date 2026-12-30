@@ -130,8 +130,9 @@ it("reports: periods, bookmark, invalid input, overflow, midnight, expiry and pr
   await screen.findByText(/no active transactions recorded yet/i);
   expect(calls.at(-1)).toBe("?today=2026-07-11&period=last_year");
   reply = () => h.jsonRes({ code: "monetary_overflow" }, 422);
-  h.focusWindow();
+  await user.click(screen.getByRole("link", { name: "Reports" }));
   await h.expectAlert(/precision limit/i);
+  expect(calls.at(-1)).toBe("?today=2026-07-11&period=year_to_date");
   const n = calls.length;
   await user.click(screen.getByRole("link", { name: "Entry" }));
   await screen.findByLabelText("Amount (EUR)");

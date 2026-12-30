@@ -464,13 +464,13 @@ func TestIntegration(t *testing.T) {
 	}
 	repRec := request(http.MethodGet, "/api/v1/reports?today=2026-01-16&period=this_month", sessionB, nil, http.StatusOK)
 	repRaw := repRec.Body.String()
-	var rep generated.PeriodReport
-	must(json.Unmarshal([]byte(repRaw), &rep))
-	require(rep.State == generated.ReportStateActive && rep.Period == generated.ThisMonth &&
-		rep.StartDate != nil && *rep.StartDate == "2026-01-15" && rep.EndDate != nil && *rep.EndDate == "2026-01-16" &&
-		rep.Totals.GrossExpensesCents == 1750 && rep.Totals.RefundsCents == 0 && rep.Totals.NetExpensesCents == 1750 &&
-		rep.Totals.SavingsRateBps == nil && rep.Totals.NetExpensesRateBps == nil &&
-		rep.Averages.CompleteMonthCount == 0 && rep.Averages.IncomeCents == nil && len(rep.Months) == 1 &&
+	var report generated.PeriodReport
+	must(json.Unmarshal([]byte(repRaw), &report))
+	require(report.State == generated.ReportStateActive && report.Period == generated.ThisMonth &&
+		report.StartDate != nil && *report.StartDate == "2026-01-15" && report.EndDate != nil && *report.EndDate == "2026-01-16" &&
+		report.Totals.GrossExpensesCents == 1750 && report.Totals.RefundsCents == 0 && report.Totals.NetExpensesCents == 1750 &&
+		report.Totals.SavingsRateBps == nil && report.Totals.NetExpensesRateBps == nil &&
+		report.Averages.CompleteMonthCount == 0 && report.Averages.IncomeCents == nil && len(report.Months) == 1 &&
 		strings.Contains(repRaw, `"net_expenses_rate_bps":null`), "active report = %s", repRaw)
 	noOvRec := request(http.MethodGet, "/api/v1/reports?today=2026-01-16&period=last_year", sessionB, nil, http.StatusOK)
 	require(strings.Contains(noOvRec.Body.String(), `"state":"no_overlap"`) && strings.Contains(noOvRec.Body.String(), `"start_date":null`) && strings.Contains(noOvRec.Body.String(), `"months":[]`), "no_overlap report = %s", noOvRec.Body.String())

@@ -114,8 +114,7 @@ export default function ReportsPage(p: {
 }) {
   const [params, setParams] = useSearchParams();
   const [today, setToday] = useState(() => f.localTodayISO());
-  const [pending] = useState(() => (params.toString() ? "" : pendingReport()));
-  const restoring = Boolean(pending && !params.toString());
+  const pending = params.toString() ? "" : pendingReport();
   const { hit, period, start, end, ready } = parseSelection(params);
   const appliedKey = `${period}:${start}:${end}`;
   const [sel, setSel] = useState({ key: appliedKey, period });
@@ -124,8 +123,8 @@ export default function ReportsPage(p: {
   const show = !p.isPhone || open || !ready;
   useEffect(() => {
     pendingReport("");
-    if (restoring) setParams(new URLSearchParams(pending), { replace: true });
-  }, [restoring, pending, setParams]);
+    if (pending) setParams(new URLSearchParams(pending), { replace: true });
+  }, [pending, setParams]);
   const q =
     period === "custom"
       ? { today, period, start_date: start, end_date: end }
@@ -136,7 +135,7 @@ export default function ReportsPage(p: {
     setToday,
     p.onSessionExpired,
     (signal) => api.GET("/reports", { params: { query: q }, signal }),
-    ready && !restoring,
+    ready && !pending,
   );
   const { data: d, error } = rep;
   const { totals: t, averages: a } = d ?? {};
@@ -184,7 +183,7 @@ export default function ReportsPage(p: {
           )}
         </M.Group>
       </div>
-      {!ready || rep.isLoading || restoring ? (
+      {!ready || rep.isLoading || pending ? (
         <p role="status">
           {!ready
             ? "Enter valid inclusive start and end dates (DD/MM/YYYY, 1900–2100) and apply to view a custom report."
