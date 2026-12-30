@@ -11,43 +11,26 @@ import {
 } from "react";
 import { api } from "../../api/client.ts";
 import type { components } from "../../api/generated/types.ts";
-import EntryForm, {
+import {
   abandonWarning,
   ACCESS_DENIED_MSG,
   ConfirmModal,
-  validateName,
-  type ConfirmedEntry,
+  onAuth,
   type DraftState,
+  type EntrySessionProps,
+} from "../../shared/interactions.tsx";
+import * as refApi from "../../shared/references.tsx";
+import { TYPES } from "../../shared/transactions.tsx";
+import { validateName } from "../../shared/validation.ts";
+import EntryForm, {
+  type ConfirmedEntry,
   type EditAdapter,
 } from "./EntryForm.tsx";
-import * as refApi from "../references/ReferencesView.tsx";
 
 type CategoryGroup = components["schemas"]["CategoryGroup"];
 type TransactionType = components["schemas"]["TransactionType"];
 type Problem = components["schemas"]["Problem"];
 
-export const TYPES = {
-  income: ["Income", "income", "Source", "Source", "from"],
-  expense: ["Expense", "expense", "Merchant", "Merchant name", "at"],
-  refund: ["Refund", "expense", "Refunded by", "Refunding party", "from"],
-  investment_contribution: [
-    "Investment contribution",
-    "investment",
-    "Investment provider",
-    "Investment provider",
-    "to",
-  ],
-  investment_withdrawal: [
-    "Investment withdrawal",
-    "investment",
-    "Investment provider",
-    "Investment provider",
-    "from",
-  ],
-} as const satisfies Record<
-  TransactionType,
-  readonly [string, CategoryGroup, string, string, string]
->;
 const TYPE_OPTIONS = (Object.keys(TYPES) as TransactionType[]).map((value) => ({
   value,
   label: TYPES[value][0],
@@ -72,16 +55,6 @@ const ERRORS: Record<string, string> = {
 const nameErr = (p?: Problem) => {
   const f = p?.errors?.find((e) => e.field === "name");
   return f ? (ERRORS[f.code] ?? "Check this value and try again.") : null;
-};
-
-export type EntrySessionProps = {
-  csrf: string | null;
-  sessionState: "valid" | "expired" | "error";
-  loginHref: string;
-  onDraftStateChange: (state: DraftState) => void;
-  onSamePageSignIn: () => void;
-  onSessionRefresh: () => void;
-  onSessionExpired: () => void;
 };
 
 type Props = EntrySessionProps & {
@@ -178,7 +151,7 @@ export default function EntryCategories(p: Props) {
   const deny = () => setAlert(ACCESS_DENIED_MSG);
   const syncArch = async (id: string, d: CatDraft, rev?: refApi.ManagedRef) => {
     const { st, item } = await refApi.fetchRef("categories", id);
-    if (refApi.onAuth(st, p, deny) || !sameForm(d)) return;
+    if (onAuth(st, p, deny) || !sameForm(d)) return;
     if (st === 200 && !item?.archived_at) {
       setArchived(null);
       const msg = item
@@ -211,7 +184,7 @@ export default function EntryCategories(p: Props) {
         }
         clearMsg();
         setStatus("Category restored.");
-      } else if (refApi.onAuth(st, p, deny)) return;
+      } else if (onAuth(st, p, deny)) return;
       else if (st === 404) {
         setArchived(null);
         setAlert(refApi.deletedMsg("categories"));
@@ -248,7 +221,7 @@ export default function EntryCategories(p: Props) {
       setUncertain(false);
       const cid = r.error?.code === "category_archived" && r.error.category_id;
       if (code === 409 && cid) return syncArch(cid, submitted);
-      if (refApi.onAuth(code, p, deny)) return;
+      if (onAuth(code, p, deny)) return;
       const err = nameErr(r.error);
       if (err && sameDraft) {
         form.setFieldError("name", err);

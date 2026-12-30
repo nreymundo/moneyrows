@@ -4,7 +4,6 @@ import {
   Drawer,
   Group,
   Input,
-  Modal,
   NativeSelect,
   Stack,
   Textarea,
@@ -12,13 +11,8 @@ import {
   useCombobox,
 } from "@mantine/core";
 import { useForm } from "@mantine/form";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
-  useMutation,
-  useQueryClient,
-  type QueryClient,
-} from "@tanstack/react-query";
-import {
-  useCallback,
   useEffect,
   useId,
   useRef,
@@ -34,87 +28,26 @@ import {
   formatEurCents,
   localToday,
 } from "../../shared/formatting/format.ts";
-
-export type DraftState = "clean" | "dirty" | "uncertain";
-
-const ABANDON_WARNING =
-  "This transaction may already have been saved. Leaving or abandoning clears this entry and its submission key from memory. Check history before re-entering to avoid a duplicate.";
-
-const EDIT_ABANDON_WARNING =
-  "Your edit may already have been saved. Leaving clears your unsaved changes from memory. Check transaction history before editing again.";
-
-export const abandonWarning = (isEdit: boolean) =>
-  isEdit ? EDIT_ABANDON_WARNING : ABANDON_WARNING;
-
-export const leaveDraftConfirm = (uncertain: boolean, isEdit: boolean) => ({
-  title: uncertain ? "Abandon uncertain save?" : "Discard unsaved changes?",
-  body: uncertain
-    ? abandonWarning(isEdit)
-    : "Your draft is kept only in memory and will be lost if you leave or reload this page.",
-  cancelLabel: uncertain ? "Cancel" : "Keep editing",
-  confirmLabel: uncertain ? "Abandon" : "Discard",
-  danger: true,
-});
-
-export const ACCESS_DENIED_MSG =
-  "Access denied for this request. Confirm your session and origin before trying again.";
-
-export function ConfirmModal(p: {
-  opened: boolean;
-  title: string;
-  body?: string;
-  children?: ReactNode;
-  cancelLabel?: string;
-  confirmLabel: string;
-  danger?: boolean;
-  busy?: boolean;
-  confirmDisabled?: boolean;
-  fullScreen?: boolean;
-  returnFocus?: boolean;
-  onCancel: () => void;
-  onConfirm: () => void;
-}) {
-  const busy = Boolean(p.busy);
-  return (
-    <Modal
-      opened={p.opened}
-      onClose={() => !busy && p.onCancel()}
-      title={p.title}
-      fullScreen={Boolean(p.fullScreen)}
-      centered={p.fullScreen === false}
-      trapFocus
-      returnFocus={p.returnFocus ?? true}
-      closeOnEscape={!busy}
-      closeOnClickOutside={!busy}
-      transitionProps={{ duration: 0 }}
-      closeButtonProps={{ "aria-label": "Close dialog", disabled: busy }}
-    >
-      <Stack gap="sm" style={{ overflowWrap: "anywhere" }}>
-        {p.body && <p>{p.body}</p>}
-        {p.children}
-        <Group gap="sm" justify="flex-end">
-          <Button
-            type="button"
-            variant="default"
-            disabled={busy}
-            onClick={p.onCancel}
-          >
-            {p.cancelLabel ?? "Cancel"}
-          </Button>
-          <Button
-            type="button"
-            color={p.danger ? "red" : undefined}
-            disabled={Boolean(p.confirmDisabled) || busy}
-            loading={busy}
-            onClick={p.onConfirm}
-          >
-            {p.confirmLabel}
-          </Button>
-        </Group>
-      </Stack>
-    </Modal>
-  );
-}
+import {
+  abandonWarning,
+  ACCESS_DENIED_MSG,
+  ConfirmModal,
+  retryAfterMsg,
+  useRetryCooldown,
+  withTimeout,
+  type DraftState,
+} from "../../shared/interactions.tsx";
+import {
+  invalidateTransactionViews,
+  type SubmittedDraft,
+} from "../../shared/transactions.tsx";
+import {
+  normName,
+  parseAmount,
+  parseDate,
+  validateDate,
+  validateName,
+} from "../../shared/validation.ts";
 
 type S = components["schemas"];
 type F = "amt" | "date" | "cp" | "cat" | "notes";
@@ -124,75 +57,15 @@ type Submission = {
   summary: string;
   draft: SubmittedDraft;
 };
-export type SubmittedDraft = Omit<EditDraft, "dirty" | "cp">;
 export type ConfirmedEntry = {
   id: string;
   summary: string;
   type: S["TransactionType"];
   draft: SubmittedDraft;
 };
-export const formatCategoryLabel = (
-  name: string,
-  archived: boolean,
-  explicit = false,
-) =>
-  `${name}${explicit ? (archived ? " [Archived]" : " [Active]") : archived ? " (Archived)" : ""}`;
-export const transitionTransaction = (
-  kind: "trash" | "restore",
-  tx: Pick<S["Transaction"], "id" | "etag">,
-  csrf: string | null,
-  signal: AbortSignal,
-) =>
-  api.POST(`/transactions/{id}/${kind}`, {
-    params: { path: { id: tx.id }, header: { "If-Match": tx.etag } },
-    headers: { "X-CSRF-Token": csrf ?? "" },
-    signal,
-  });
-const TX_VIEWS = [
-  "transactions",
-  "entry-suggestions",
-  "dashboard",
-  "references",
-];
-export const invalidateTransactionViews = (qc: QueryClient) => {
-  for (const k of TX_VIEWS)
-    void qc
-      .cancelQueries({ queryKey: [k] })
-      .then(() => qc.invalidateQueries({ queryKey: [k] }));
-};
 
-const SAVE_TIMEOUT_MS = 15_000;
 const UNCERTAIN_MSG =
   "Save outcome is uncertain. This transaction may have been saved; reloading or closing loses this retry. Retry sends the exact same entry safely.";
-
-export async function withTimeout<T>(
-  fn: (signal: AbortSignal) => Promise<T>,
-  outer?: AbortSignal,
-): Promise<T> {
-  const c = new AbortController();
-  const t = window.setTimeout(() => c.abort(), SAVE_TIMEOUT_MS);
-  try {
-    return await fn(outer ? AbortSignal.any([c.signal, outer]) : c.signal);
-  } finally {
-    window.clearTimeout(t);
-  }
-}
-
-export function useRetryCooldown() {
-  const [seconds, setSeconds] = useState(0);
-  useEffect(() => {
-    if (seconds <= 0) return;
-    const t = window.setTimeout(() => setSeconds(0), seconds * 1000);
-    return () => window.clearTimeout(t);
-  }, [seconds]);
-  const start = useCallback((header: string | null) => {
-    const w = parseRetryAfter(header) ?? 0;
-    setSeconds(w);
-    return w;
-  }, []);
-  const clear = useCallback(() => setSeconds(0), []);
-  return { seconds, start, clear };
-}
 
 const ORDER: F[] = ["amt", "date", "cp", "cat", "notes"];
 const FMAP: Record<string, F> = {
@@ -204,12 +77,9 @@ const FMAP: Record<string, F> = {
   notes: "notes",
 };
 
-export type EditDraft = Record<F, string> & {
+export type EditDraft = SubmittedDraft & {
   dirty: boolean;
-  cpId: string | null;
-  cpName: string;
-  catName: string;
-  catArchived: boolean;
+  cp: string;
 };
 export type EditAdapter = {
   initial: Record<F, string>;
@@ -227,66 +97,10 @@ export type EditAdapter = {
   extraFooter?: ReactNode;
 };
 
-export const normName = (raw: string) =>
-  raw
-    .replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "")
-    .replace(/\p{White_Space}+/gu, " ")
-    .normalize("NFC");
-
 const foldSearch = (raw: string) => normName(raw).toLocaleLowerCase();
-
-export const validateName = (raw: string, label: string): string | null => {
-  const s = normName(raw);
-  if (!s)
-    return `Enter ${/^[aeiou]/i.test(label) ? "an" : "a"} ${label.toLowerCase()}.`;
-  return [...s].length > 200
-    ? `${label} must be 200 characters or fewer.`
-    : null;
-};
-
-export const parseAmount = (raw: string): number | string => {
-  const s = raw.trim();
-  const m = /^(?:(\d+)(?:[.,](\d+))?|[.,](\d+))$/.exec(s);
-  const f = m?.[2] ?? m?.[3] ?? "";
-  if (!s) return "Enter an amount.";
-  if (!m) return "Enter €0.01–€9,999,999.99.";
-  if (f.length > 2) return "Use at most two decimal places.";
-  const w = (m[1] ?? "0").replace(/^0+/, "") || "0";
-  const c = w.length > 7 ? 0 : Number(w) * 100 + Number(f.padEnd(2, "0"));
-  return c >= 1 && c <= 999_999_999 ? c : "Must be €0.01–€9,999,999.99.";
-};
-
-export const parseDate = (raw: string): string | null => {
-  const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(raw.trim());
-  if (!m) return null;
-  const iso = `${m[3]}-${m[2]}-${m[1]}`;
-  const dt = new Date(`${iso}T00:00:00Z`);
-  if (Number.isNaN(dt.getTime()) || !dt.toISOString().startsWith(iso))
-    return null;
-  return iso >= "1900-01-01" && iso <= "2100-12-31" ? iso : null;
-};
-
-export const validateDate = (raw: string): string | null =>
-  parseDate(raw) ? null : "Enter DD/MM/YYYY (1900–2100).";
 
 export const validateNotes = (raw: string): string | null =>
   [...raw].length > 4000 ? "Max 4,000 chars." : null;
-
-export const parseRetryAfter = (
-  header: string | null,
-  now = Date.now(),
-): number | null => {
-  const raw = header?.trim();
-  if (!raw) return null;
-  if (/^\d+$/.test(raw)) return Number(raw);
-  const ms = Date.parse(raw);
-  return Number.isNaN(ms) ? null : Math.max(0, Math.ceil((ms - now) / 1000));
-};
-
-export const retryAfterMsg = (w: number) =>
-  w
-    ? `Too many requests. Wait ${w}s before retrying.`
-    : "Too many requests. Wait a moment and try again.";
 
 const blank = (): Record<F, string> => ({
   amt: "",
@@ -891,7 +705,7 @@ export default function EntryForm(p: {
         title={
           uncertain ? "Abandon uncertain save?" : "Abandon conflicted draft?"
         }
-        body={ABANDON_WARNING}
+        body={abandonWarning(false)}
         confirmLabel="Confirm abandon"
         danger
         onCancel={() => setAbandonOpen(false)}

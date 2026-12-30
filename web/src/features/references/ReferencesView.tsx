@@ -1,123 +1,43 @@
-import { Button, Group, Modal, Stack, TextInput } from "@mantine/core";
+import { Group, Modal, Stack, TextInput } from "@mantine/core";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { QueryClient } from "@tanstack/react-query";
 import { useEffect, useState, type FormEvent } from "react";
 import { api } from "../../api/client.ts";
-import type { components } from "../../api/generated/types.ts";
-import { ACCESS_DENIED_MSG, validateName } from "../entry/EntryForm.tsx";
-import type { DraftState } from "../entry/EntryForm.tsx";
+import {
+  ACCESS_DENIED_MSG,
+  onAuth,
+  type EntrySessionProps,
+} from "../../shared/interactions.tsx";
+import {
+  archivedMsg,
+  btn,
+  cap,
+  cflText,
+  ConflictActions,
+  deletedMsg,
+  fetchRef,
+  invalidateReferenceViews,
+  lbl,
+  REF_ERR,
+  refStatus,
+  sendRef,
+  type Cfl,
+  type ManagedRef,
+  type RefKind,
+} from "../../shared/references.tsx";
+import { validateName } from "../../shared/validation.ts";
 
-type Kind = components["schemas"]["ReferenceKind"];
-export type ManagedRef = components["schemas"]["ManagedReference"];
 type Op = "rename" | "archive" | "restore" | "delete";
-export type Cfl = { saved?: ManagedRef | undefined; reviewing?: boolean };
-type Act = { kind: Kind; op: Op; item: ManagedRef; name?: string };
+type Act = { kind: RefKind; op: Op; item: ManagedRef; name?: string };
 type Dialog = Act & {
   draft: string;
   error: string | null;
   match?: ManagedRef | null;
   conflict?: Cfl;
 };
-type Session = {
-  csrf: string | null;
-  onSessionRefresh: () => void;
-  onSessionExpired: () => void;
-};
-const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
-const lbl = (k: Kind) => (k === "categories" ? "category" : "counterparty");
-const ERR: Record<string, string> = {
-  category_exists: "Category already exists in this group.",
-  category_archived: "Archived category exists in this group.",
-  counterparty_exists: "Counterparty already exists.",
-};
-const KEYS = ["categories", "entry-suggestions", "references", "transactions"];
-export const invalidateReferenceViews = (qc: QueryClient) =>
-  Promise.all(KEYS.map((k) => qc.invalidateQueries({ queryKey: [k] })));
-export const fetchRef = async (kind: Kind, id: string) => {
-  const r = await api.GET("/references").catch(() => null);
-  const item = r?.data?.[kind].find((x) => x.id === id);
-  return { st: r?.response.status ?? 0, item };
-};
-export const sendRef = async (
-  csrf: string | null,
-  kind: Kind,
-  ref: Pick<ManagedRef, "id" | "etag">,
-  body?: components["schemas"]["UpdateReferenceRequest"],
-) => {
-  const opt = {
-    params: { path: { kind, id: ref.id }, header: { "If-Match": ref.etag } },
-    headers: { "X-CSRF-Token": csrf ?? "" },
-    signal: AbortSignal.timeout(15_000),
-  };
-  const r = body
-    ? await api.PATCH("/references/{kind}/{id}", { ...opt, body })
-    : await api.DELETE("/references/{kind}/{id}", opt);
-  const e = r.error as components["schemas"]["Problem"] | undefined;
-  return { st: r.response.status, code: e?.code ?? "", id: e?.category_id };
-};
-export const onAuth = (st: number, s: Session, forbid?: () => void) => {
-  if (st === 401) s.onSessionExpired();
-  else if (st === 403) {
-    s.onSessionRefresh();
-    forbid?.();
-  } else return false;
-  return true;
-};
-export const archivedMsg = (group: string, item?: ManagedRef | null) =>
-  item
-    ? `Archived category "${item.name}" exists in ${cap(item.group ?? group)}.`
-    : ERR["category_archived"];
-export const deletedMsg = (k: Kind) => `This ${lbl(k)} was deleted elsewhere.`;
-const status = (r: ManagedRef) => (r.archived_at ? "Archived" : "Active");
 const grp = (r: ManagedRef) => cap(r.group ?? "expense");
-const refLbl = (k: Kind, r: ManagedRef) =>
-  k === "categories" ? `${r.name} (${status(r)})` : r.name;
-export const cflText = (k: Kind, i: ManagedRef, s?: ManagedRef, chg = "") =>
-  s
-    ? `Reviewed: ${refLbl(k, i)}. Saved: ${refLbl(k, s)} (${s.in_use ? "In use" : "Unused"}). Your change: ${chg}.`
-    : `Your pending change (${chg}) is kept. Refresh to inspect the saved version.`;
-export const btn = (
-  label: string,
-  onClick?: () => void,
-  tone = "",
-  disabled = false,
-  loading = false,
-) => (
-  <Button
-    type={tone === "submit" ? "submit" : "button"}
-    variant={tone && tone !== "danger" ? "filled" : "default"}
-    color={tone.startsWith("danger") ? "red" : "blue"}
-    {...{ disabled, loading, onClick }}
-  >
-    {label}
-  </Button>
-);
-export const ConflictActions = (p: {
-  cfl: Cfl;
-  retryOff: boolean;
-  applyOff: boolean;
-  pending: boolean;
-  on: Record<"discard" | "review" | "apply" | "retry", () => void>;
-}) => {
-  const { cfl, on, pending } = p;
-  return (
-    <>
-      {btn(cfl.saved ? "Use saved version" : "Cancel", on.discard, "", pending)}
-      {!cfl.saved
-        ? btn("Retry refresh", on.retry, "primary", p.retryOff || pending)
-        : cfl.reviewing
-          ? btn("Apply my changes", on.apply, "primary", p.applyOff, pending)
-          : btn("Review my changes", on.review, "primary", pending)}
-    </>
-  );
-};
 
 export default function ReferencesView(
-  props: Session & {
-    sessionState: "valid" | "expired" | "error";
-    loginHref: string;
-    onDraftStateChange: (state: DraftState) => void;
-  },
+  props: Omit<EntrySessionProps, "onSamePageSignIn">,
 ) {
   const qc = useQueryClient();
   const [banner, setBanner] = useState<[string, string]>(["", ""]);
@@ -195,7 +115,7 @@ export default function ReferencesView(
         const arch = fSt === 200 && item?.archived_at ? item : null;
         let error = archivedMsg(act.item.group ?? "expense", arch);
         if (!arch && fSt === 200)
-          error = item ? ERR["category_exists"] : deletedMsg("categories");
+          error = item ? REF_ERR["category_exists"] : deletedMsg("categories");
         return setDialog((c) =>
           c && c.draft === (act.name ?? c.draft)
             ? { ...c, error, match: arch }
@@ -203,7 +123,7 @@ export default function ReferencesView(
         );
       }
       if (st === 409 || st === 422)
-        return setErr(ERR[code] ?? "Check this name.");
+        return setErr(REF_ERR[code] ?? "Check this name.");
       onUnc();
     },
     onError: onUnc,
@@ -235,7 +155,7 @@ export default function ReferencesView(
       {btn("Check session", props.onSessionRefresh)}
     </div>
   );
-  const dir = (kind: Kind, items: ManagedRef[]) => (
+  const dir = (kind: RefKind, items: ManagedRef[]) => (
     <section aria-labelledby={`${kind}-heading`}>
       <h2 id={`${kind}-heading`}>{cap(kind)}</h2>
       {!items.length ? (
@@ -247,7 +167,7 @@ export default function ReferencesView(
             const cat = kind === "categories";
             const open = (o: Op) => () =>
               setDialog({ kind, op: o, item, draft: item.name, error: null });
-            const meta = cat ? `${grp(item)} · ${status(item)} · ` : "";
+            const meta = cat ? `${grp(item)} · ${refStatus(item)} · ` : "";
             const tog = () => run({ kind, op, item });
             const noDel = off || item.in_use;
             return (
