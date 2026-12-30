@@ -21,6 +21,7 @@ test("record expense, recents, searchable category sheet, rotation and 44px cont
 
   const dashOnEntry = trackDashOnEntry(page);
 
+  await page.clock.setFixedTime(new Date(2026, 0, 1, 12, 0, 0));
   await h.startEntry(page, cat, alphaCat);
 
   await f("Amount (EUR)").fill("12,50");
@@ -139,7 +140,6 @@ test("record expense, recents, searchable category sheet, rotation and 44px cont
     page.getByRole("link", { name: "Dashboard" }).click(),
   ]);
   expect(dashRes.status()).toBe(200);
-  let dashBody = await dashRes.json();
   const sec = (t) => page.locator("section", { hasText: t });
   const [mtd, ytd, ieChart, cumChart] = [
     "Month to date",
@@ -158,11 +158,13 @@ test("record expense, recents, searchable category sheet, rotation and 44px cont
     await expect(mtd.getByText(label, { exact: true })).toBeVisible();
     await expect(ytd.getByText(label, { exact: true })).toBeVisible();
   }
-  const avgRef = (d) =>
-    ieChart.locator(`.recharts-reference-line line[stroke-dasharray="${d}"]`);
   const checkAvgLines = async (hasAvg) => {
-    await expect(avgRef("6 3")).toHaveCount(hasAvg ? 1 : 0);
-    await expect(avgRef("2 2")).toHaveCount(hasAvg ? 1 : 0);
+    for (const d of ["6 3", "2 2"])
+      await expect(
+        ieChart.locator(
+          `.recharts-reference-line line[stroke-dasharray="${d}"]`,
+        ),
+      ).toHaveCount(hasAvg ? 1 : 0);
     await expect(
       cumChart.locator(".recharts-reference-line line[stroke-dasharray]"),
     ).toHaveCount(0);
@@ -170,34 +172,12 @@ test("record expense, recents, searchable category sheet, rotation and 44px cont
   await expect(ieChart).toContainText(
     "Left bar: Income · Right bar: Net expenses.",
   );
-  await checkAvgLines(dashBody.monthly.complete_month_count > 0);
-  if (
-    dashBody.monthly.complete_month_count === 0 &&
-    Number(dashBody.today.slice(5, 7)) > 1
-  ) {
-    const { csrf_token } = await (
-      await page.request.get("/api/v1/session")
-    ).json();
-    const put = await page.request.post("/api/v1/transactions", {
-      headers: {
-        "Idempotency-Key": crypto.randomUUID(),
-        "X-CSRF-Token": csrf_token,
-        Origin: new URL(page.url()).origin,
-      },
-      data: {
-        type: "expense",
-        amount_cents: 1500,
-        currency: "EUR",
-        transaction_date: `${dashBody.today.slice(0, 4)}-01-01`,
-        category_id: payload.category_id,
-        counterparty_id: payload.counterparty_id,
-      },
-    });
-    expect([200, 201]).toContain(put.status());
-    const [dashRes2] = await Promise.all([waitDash(), page.reload()]);
-    dashBody = await dashRes2.json();
-    await checkAvgLines(true);
-  }
+  await checkAvgLines(false);
+  await expect(ieChart).toContainText("0 complete months");
+  await page.clock.setFixedTime(new Date(2026, 11, 15, 12, 0, 0));
+  await Promise.all([waitDash(), page.reload()]);
+  await checkAvgLines(true);
+  await expect(ieChart).toContainText("11 complete months");
   for (const chart of [ieChart, cumChart]) {
     await expect(chart.locator("svg.recharts-surface")).toBeVisible();
     const toggle = chart.getByRole("button", { name: "Show data table" });

@@ -97,6 +97,9 @@ it("dashboard: exact formatting, states, overflow, return and local midnight ref
   vi.setSystemTime(new Date(2026, 5, 12, 23, 59, 55, 0));
   focusWindow();
   await screen.findByText(/only future-dated transactions/i);
+  expect(screen.getByRole("status").textContent).toMatch(
+    /0 complete months.*Income —.*Net expenses —/s,
+  );
   expect(dashCalls).toHaveLength(2);
 
   dashResponse = () => jsonRes(emptyDash("2026-06-13", "empty"));
@@ -220,7 +223,7 @@ it("dashboard: exact formatting, states, overflow, return and local midnight ref
   const ieSec = await sec("Monthly income vs net expenses");
   const cumSec = await sec("Cumulative savings");
   expect(ieSec.textContent).toMatch(
-    /2 complete months.*€500\.00.*-€10\.01.*Left bar: Income · Right bar: Net expenses.*Dashed line.*Incomplete month/s,
+    /2 complete months.*€500\.00.*-€10\.01.*Dashed line.*Incomplete month/s,
   );
   expect(cumSec.textContent).toMatch(
     /Starts at €0\.00 on 17\/03\/2026.*without an average line/i,
@@ -262,12 +265,13 @@ it("dashboard: exact formatting, states, overflow, return and local midnight ref
         "active",
         {},
         { start_date: "2026-01-01" },
-        { months: [mk("2026-01", false, 0, 1_500, -1_500, -1_500)] },
+        {
+          months: [mk("2026-01", false, 0, 1_500, -1_500, -1_500)],
+        },
       ),
     );
   focusWindow();
   await within(ieSec).findByText(/average lines omitted/i);
-  expect(ieSec.textContent).toMatch(/0 complete months/);
-  expect(within(ieSec).getAllByText("—").length).toBeGreaterThanOrEqual(2);
+  expect(ieSec.textContent).toMatch(/0 complete months.*—.*—/s);
   expect(within(ieSec).getByRole("table").textContent).toMatch(/Jan 2026/);
 });

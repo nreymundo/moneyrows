@@ -10,6 +10,7 @@ import { api } from "../../api/client.ts";
 import type { components } from "../../api/generated/types.ts";
 import {
   formatAxisEurCents,
+  formatAxisTick,
   formatCalendarDate,
   formatEurCents,
   formatOptionalEurCents,
@@ -24,18 +25,15 @@ type Period = S["DashboardPeriodSummary"];
 type MonthPoint = S["DashboardMonth"];
 type TooltipRow = { payload?: { raw?: MonthPoint; start?: boolean } };
 
+const completeCount = (n: number) =>
+  `${n} complete ${n === 1 ? "month" : "months"}`;
+const avgSummary = (ms: S["DashboardMonthlySeries"]) =>
+  `Complete-month averages (${completeCount(ms.complete_month_count)}): Income ${formatOptionalEurCents(ms.average_income_cents)} · Net expenses ${formatOptionalEurCents(ms.average_net_expenses_cents)}`;
 const yDomain = (vals: number[]): [number, number] => {
   const lo = Math.min(0, ...vals),
     hi = Math.max(0, ...vals);
   return lo === hi ? [0, 100] : [lo, hi];
 };
-
-const avgRef = (
-  y: number | null,
-  color: string,
-  strokeDasharray: string,
-): ChartReferenceLineProps[] =>
-  y === null ? [] : [{ y, color, strokeDasharray, strokeWidth: 2 }];
 
 export function MonthlyTooltip(p: {
   active?: boolean | undefined;
@@ -105,9 +103,7 @@ function MonthTable(p: {
             const [a, b] = p.vals(m);
             return (
               <tr key={m.month}>
-                <th scope="row" className="tx-nowrap">
-                  {formatYearMonth(m.month)}
-                </th>
+                <th scope="row">{formatYearMonth(m.month)}</th>
                 <td>
                   <span className={m.complete ? undefined : "archived-tag"}>
                     {m.complete ? "Complete" : "Incomplete"}
@@ -145,8 +141,8 @@ function DashboardCharts(p: {
   const { monthly: ms, startDate, endDate, isPhone } = p;
   if (!ms.months.length) return null;
   const incomplete = ms.months.some((m) => !m.complete);
-  const count = `${ms.complete_month_count} complete ${ms.complete_month_count === 1 ? "month" : "months"}`;
-  const yWidth = isPhone ? 72 : 96;
+  const count = completeCount(ms.complete_month_count);
+  const yWidth = isPhone ? 68 : 88;
   const shared = {
     h: isPhone ? 240 : 280,
     dataKey: "label",
@@ -155,15 +151,24 @@ function DashboardCharts(p: {
     valueFormatter: formatAxisEurCents,
     tooltipAnimationDuration: 0,
   };
+  const yAxis = (vals: number[]) => ({
+    domain: yDomain(vals),
+    width: yWidth,
+    tickFormatter: formatAxisTick,
+  });
   const tip = (kind: "ie" | "cum") => ({
     content: (tp: { active?: boolean; payload?: readonly unknown[] }) => (
       <MonthlyTooltip {...tp} kind={kind} startDate={startDate} />
     ),
   });
-  const avgLines = [
-    ...avgRef(ms.average_income_cents, "teal.8", "6 3"),
-    ...avgRef(ms.average_net_expenses_cents, "orange.8", "2 2"),
-  ];
+  const avgLines: ChartReferenceLineProps[] = (
+    [
+      [ms.average_income_cents, "teal.8", "6 3"],
+      [ms.average_net_expenses_cents, "orange.8", "2 2"],
+    ] as const
+  ).flatMap(([y, color, strokeDasharray]) =>
+    y === null ? [] : [{ y, color, strokeDasharray, strokeWidth: 2 }],
+  );
   const rows = ms.months.map((m) => ({
     label: `${formatYearMonth(m.month)}${m.complete ? "" : "*"}`,
     inc: m.income_cents,
@@ -176,8 +181,6 @@ function DashboardCharts(p: {
     ms.average_income_cents ?? 0,
     ms.average_net_expenses_cents ?? 0,
   ];
-  const avgInc = formatOptionalEurCents(ms.average_income_cents);
-  const avgExp = formatOptionalEurCents(ms.average_net_expenses_cents);
   const fmtStart = formatCalendarDate(startDate);
   const zeroLine = { y: 0, color: "gray.5" };
   const toggleBtn = (k: "ie" | "cum") => (
@@ -198,10 +201,7 @@ function DashboardCharts(p: {
           <div>
             <h2 id="dash-monthly-ie">Monthly income vs net expenses</h2>
             <p className="dash-range">
-              {`${fmtStart} – ${formatCalendarDate(endDate)} · Complete-month averages (${count}): Income `}
-              <span className="dash-val">{avgInc}</span>
-              {" · Net expenses "}
-              <span className="dash-val">{avgExp}</span>
+              {`${fmtStart} – ${formatCalendarDate(endDate)} · ${avgSummary(ms)}`}
             </p>
             <p className="dash-note">
               {`Left bar: Income · Right bar: Net expenses. ${avgLines.length ? "Dashed line: income average · Dotted line: net expenses average." : "No complete elapsed months qualify; average lines omitted."}${incomplete ? " * Incomplete month." : ""}`}
@@ -217,7 +217,7 @@ function DashboardCharts(p: {
               { name: "inc", label: "Income", color: "teal.8" },
               { name: "exp", label: "Net expenses", color: "orange.8" },
             ]}
-            yAxisProps={{ domain: yDomain(ieVals), width: yWidth }}
+            yAxisProps={yAxis(ieVals)}
             barProps={{ isAnimationActive: false }}
             tooltipProps={tip("ie")}
             referenceLines={[zeroLine, ...avgLines]}
@@ -230,7 +230,11 @@ function DashboardCharts(p: {
             cols={["Income", "Net expenses"]}
             months={ms.months}
             vals={(m) => [m.income_cents, m.net_expenses_cents]}
-            foot={[`Complete-month average (${count})`, avgInc, avgExp]}
+            foot={[
+              `Complete-month average (${count})`,
+              formatOptionalEurCents(ms.average_income_cents),
+              formatOptionalEurCents(ms.average_net_expenses_cents),
+            ]}
           />
         )}
       </section>
@@ -256,10 +260,7 @@ function DashboardCharts(p: {
             withDots
             dotProps={{ r: 4 }}
             xAxisProps={{ padding: { left: 12, right: 16 } }}
-            yAxisProps={{
-              domain: yDomain(ms.months.map((m) => m.cumulative_savings_cents)),
-              width: yWidth,
-            }}
+            yAxisProps={yAxis(ms.months.map((m) => m.cumulative_savings_cents))}
             lineProps={{ isAnimationActive: false }}
             tooltipProps={tip("cum")}
             referenceLines={[zeroLine]}
@@ -425,36 +426,39 @@ export default function DashboardPage(p: {
         </div>
       )}
       {!dash.isError && data && data.history_state !== "active" && (
-        <p role="status">
-          {data.history_state === "empty"
-            ? `No active transactions recorded yet. Month-to-date and year-to-date summaries through ${fmtToday} will appear after your first transaction.`
-            : `Only future-dated transactions are recorded after ${fmtToday}. Month-to-date and year-to-date summaries include activity through today.`}
-        </p>
-      )}
-      {!dash.isError && data && data.history_state === "active" && (
-        <div
-          className="dash-grid"
-          data-layout={p.isPhone ? "stacked" : "side-by-side"}
-        >
-          <PeriodCard
-            id="dash-mtd"
-            title="Month to date"
-            period={data.month_to_date}
-          />
-          <PeriodCard
-            id="dash-ytd"
-            title="Year to date"
-            period={data.year_to_date}
-          />
+        <div role="status">
+          <p>
+            {data.history_state === "empty"
+              ? `No active transactions recorded yet. Month-to-date and year-to-date summaries through ${fmtToday} will appear after your first transaction.`
+              : `Only future-dated transactions are recorded after ${fmtToday}. Month-to-date and year-to-date summaries include activity through today.`}
+          </p>
+          <p className="dash-range">{avgSummary(data.monthly)}</p>
         </div>
       )}
       {!dash.isError && data && data.history_state === "active" && (
-        <DashboardCharts
-          monthly={data.monthly}
-          startDate={data.year_to_date.start_date}
-          endDate={data.year_to_date.end_date}
-          isPhone={p.isPhone}
-        />
+        <>
+          <div
+            className="dash-grid"
+            data-layout={p.isPhone ? "stacked" : "side-by-side"}
+          >
+            <PeriodCard
+              id="dash-mtd"
+              title="Month to date"
+              period={data.month_to_date}
+            />
+            <PeriodCard
+              id="dash-ytd"
+              title="Year to date"
+              period={data.year_to_date}
+            />
+          </div>
+          <DashboardCharts
+            monthly={data.monthly}
+            startDate={data.year_to_date.start_date}
+            endDate={data.year_to_date.end_date}
+            isPhone={p.isPhone}
+          />
+        </>
       )}
     </Stack>
   );
