@@ -354,27 +354,47 @@ test("journey 5: bookmarked report login, periods, charts, history and correctio
   await onRep(() => page.goto(custPath));
   await expect(page).toHaveURL(custRe);
   expect(leaks).toBe(0);
-  await page.getByRole("link", { name: "Entry" }).click();
   const shop = `RepShop ${yr}`;
+  const expense = `RepExp ${yr}`;
   const unused = `Unused ${yr}`;
   const credit = `Credit ${yr}`;
-  for (const [name, grp, amt, dt, cpLbl, cp] of [
-    [`RepInc ${yr}`, "income", "100.00", `17/03/${yr}`, "Source", `Pay ${yr}`],
-    [`RepExp ${yr}`, "expense", "30.00", `10/06/${yr}`, "Merchant", shop],
-    [credit, "refund", "10.00", `11/06/${yr}`, "Refunded by", "Rebate"],
-    [unused, "expense"],
+  await page.getByRole("link", { name: "Entry" }).click();
+  await h.createCategory(page, expense);
+  await f("Amount (EUR)").fill("30.00");
+  await f("Transaction date").fill(`10/06/${yr}`);
+  await f("Merchant").fill(shop);
+  await h.pickCategory(page, expense);
+  await h.submitTx(page);
+  const { csrf_token } = await (
+    await page.request.get("/api/v1/session")
+  ).json();
+  const headers = {
+    Origin: new URL(page.url()).origin,
+    "X-CSRF-Token": csrf_token,
+  };
+  for (const [name, type, amount_cents, date] of [
+    [`RepInc ${yr}`, "income", 10_000, "03-17"],
+    [credit, "refund", 1_000, "06-11"],
+    [unused],
   ]) {
-    await f("Category name").fill(name);
-    await f("Category group").selectOption(grp === "refund" ? "expense" : grp);
-    await btn("Create category").click();
-    await expect(page.getByText("Category created.")).toBeVisible();
-    if (!amt) continue;
-    await f("Transaction type").selectOption(grp);
-    await f("Amount (EUR)").fill(amt);
-    await f("Transaction date").fill(dt);
-    await f(cpLbl).fill(cp);
-    await h.pickCategory(page, name);
-    await h.submitTx(page);
+    const category = await page.request.post("/api/v1/categories", {
+      headers,
+      data: { name, group: type === "income" ? "income" : "expense" },
+    });
+    expect(category.status()).toBe(201);
+    if (!type) continue;
+    const tx = await page.request.post("/api/v1/transactions", {
+      headers: { ...headers, "Idempotency-Key": crypto.randomUUID() },
+      data: {
+        type,
+        amount_cents,
+        currency: "EUR",
+        transaction_date: `${yr}-${date}`,
+        category_id: (await category.json()).id,
+        counterparty_name: name,
+      },
+    });
+    expect(tx.status()).toBe(201);
   }
   expect(repOnEntry).toBe(0);
   await onRep(() => page.getByRole("link", { name: "Reports" }).click());

@@ -68,7 +68,7 @@ export const expectFits = async (locator) => {
 const isPost = (path) => (r) =>
   r.url().endsWith(path) && r.request().method() === "POST";
 export const isTxPost = isPost("/api/v1/transactions");
-const createCategory = async (page, name) => {
+export const createCategory = async (page, name) => {
   await field(page, "Category name").fill(name);
   const [catRes] = await Promise.all([
     page.waitForResponse(isPost("/api/v1/categories")),
