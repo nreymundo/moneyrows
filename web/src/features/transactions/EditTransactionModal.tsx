@@ -9,7 +9,7 @@ import EntryCategories, {
 import {
   ACCESS_DENIED_MSG,
   ConfirmModal,
-  EDIT_ABANDON_WARNING,
+  leaveDraftConfirm,
   normName,
   parseAmount,
   retryAfterMsg,
@@ -40,11 +40,21 @@ const diffRows = (
   const savedCategory = `${saved.category_name}${saved.category_archived ? " (Archived)" : ""}`;
   const savedNotes = formatNotes(saved.notes);
   const draftNotes = formatNotes(draft.notes);
+  const cpChanged =
+    draft.cpId !== null
+      ? saved.counterparty_id !== draft.cpId
+      : normName(saved.counterparty_name) !== draft.cpName;
+  const draftCp =
+    cpChanged &&
+    draft.cpId !== null &&
+    normName(saved.counterparty_name) === normName(draft.cpName)
+      ? `${draft.cpName} (different counterparty)`
+      : draft.cpName;
   const rows: Array<[string, string, string, boolean?]> = [
     ["Amount", formatEurCents(saved.amount_cents), draftAmount],
     ["Type", TYPES[saved.type][0], TYPES[txType][0]],
     ["Date", formatCalendarDate(saved.transaction_date), draft.date.trim()],
-    ["Counterparty", saved.counterparty_name, draft.cpName],
+    ["Counterparty", saved.counterparty_name, draftCp, cpChanged],
     ["Category", savedCategory, draft.catName, saved.category_id !== draft.cat],
     ["Notes", savedNotes, draftNotes, saved.notes !== draft.notes],
   ];
@@ -105,7 +115,8 @@ export default function EditTransactionModal(
       if (mounted.current) setBusy(false);
     }
   };
-  const common = (c: number) => {
+  const common = (res: Response) => {
+    const c = res.status;
     if (c === 200 || c === 404 || (c === 412 && !mounted.current))
       p.onInvalidate();
     if (!mounted.current) return true;
@@ -115,6 +126,11 @@ export default function EditTransactionModal(
     }
     if (c === 401) {
       p.onSessionExpired();
+      return true;
+    }
+    if (c === 429) {
+      if (!cooldown.start(res.headers.get("Retry-After")))
+        err(retryAfterMsg(0));
       return true;
     }
     return false;
@@ -127,7 +143,7 @@ export default function EditTransactionModal(
   const fetchTx = async (pending: Body | null) => {
     try {
       const r = await api.GET("/transactions/{transaction_id}", { params });
-      if (common(r.response.status)) return;
+      if (common(r.response)) return;
       if (r.response.status !== 200 || !r.data)
         return err("Could not refresh.");
       if (pending && sameBody(r.data, pending))
@@ -160,7 +176,7 @@ export default function EditTransactionModal(
           }),
         );
         const c = r.response.status;
-        if (common(c)) return;
+        if (common(r.response)) return;
         if (c === 200 && r.data) return p.onSaved("Transaction updated.");
         if (c === 412) {
           setLastBody(null);
@@ -172,12 +188,6 @@ export default function EditTransactionModal(
           p.onSessionRefresh();
           return err(ACCESS_DENIED_MSG);
         }
-        if (c === 429)
-          return err(
-            retryAfterMsg(
-              cooldown.start(r.response.headers.get("Retry-After")),
-            ),
-          );
         if (!onErr(r.error)) err("Could not save changes.");
       } catch {
         markUncertain(body);
@@ -189,30 +199,21 @@ export default function EditTransactionModal(
   }, [phase]);
   const loadingStale = phase === "uncertain" && lastBody === null;
   const uncertain = (phase === "uncertain" || busy) && !loadingStale;
-  const draftState: DraftState =
-    phase === "removed"
-      ? "clean"
-      : uncertain
-        ? "uncertain"
-        : draft?.dirty || txType !== baseTx.type || phase !== "edit"
-          ? "dirty"
-          : "clean";
+  const draftState: DraftState = uncertain
+    ? "uncertain"
+    : draft?.dirty || txType !== baseTx.type || phase !== "edit"
+      ? "dirty"
+      : "clean";
   const editable = phase === "edit" || phase === "reapply";
   const requestClose = () =>
     draftState === "clean"
       ? p.onClose()
       : setConfirm({
-          title: uncertain
-            ? "Abandon uncertain save?"
-            : "Discard unsaved changes?",
-          body: uncertain ? EDIT_ABANDON_WARNING : "Your draft will be lost.",
-          cancelLabel: uncertain ? "Cancel" : "Keep editing",
-          confirmLabel: uncertain ? "Abandon" : "Discard",
-          danger: true,
+          ...leaveDraftConfirm(uncertain, true),
           onConfirm: p.onClose,
         });
   const diffs = latestTx && draft ? diffRows(latestTx, draft, txType) : [];
-  const alertText =
+  const phaseAlert =
     phase === "removed"
       ? "Removed in another session. Your draft is preserved and will not be recreated."
       : loadingStale && busy
@@ -221,9 +222,14 @@ export default function EditTransactionModal(
           ? "Changed in another session, but could not load saved version."
           : phase === "uncertain"
             ? "Save outcome is uncertain. Refresh before retrying."
-            : msg[0] === "err"
-              ? msg[1]
-              : "";
+            : "";
+  const waitAlert =
+    cooldown.seconds > 0
+      ? retryAfterMsg(cooldown.seconds)
+      : msg[0] === "err"
+        ? msg[1]
+        : "";
+  const alertText = [phaseAlert, waitAlert].filter(Boolean).join(" ");
   const header = (
     <>
       {(phase === "conflict" || phase === "reapply") && latestTx && (
@@ -316,7 +322,7 @@ export default function EditTransactionModal(
         {phase === "uncertain" && (
           <Button
             type="button"
-            disabled={!valid || busy}
+            disabled={!valid || busy || cooldown.seconds > 0}
             loading={busy}
             onClick={() => void run(() => fetchTx(lastBody))}
           >

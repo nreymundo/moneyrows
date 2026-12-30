@@ -27,11 +27,24 @@ import { formatEurCents, localToday } from "../../shared/formatting/format.ts";
 
 export type DraftState = "clean" | "dirty" | "uncertain";
 
-export const ABANDON_WARNING =
+const ABANDON_WARNING =
   "This transaction may already have been saved. Leaving or abandoning clears this entry and its submission key from memory. Check history before re-entering to avoid a duplicate.";
 
-export const EDIT_ABANDON_WARNING =
+const EDIT_ABANDON_WARNING =
   "Your edit may already have been saved. Leaving clears your unsaved changes from memory. Check transaction history before editing again.";
+
+export const abandonWarning = (isEdit: boolean) =>
+  isEdit ? EDIT_ABANDON_WARNING : ABANDON_WARNING;
+
+export const leaveDraftConfirm = (uncertain: boolean, isEdit: boolean) => ({
+  title: uncertain ? "Abandon uncertain save?" : "Discard unsaved changes?",
+  body: uncertain
+    ? abandonWarning(isEdit)
+    : "Your draft is kept only in memory and will be lost if you leave or reload this page.",
+  cancelLabel: uncertain ? "Cancel" : "Keep editing",
+  confirmLabel: uncertain ? "Abandon" : "Discard",
+  danger: true,
+});
 
 export const ACCESS_DENIED_MSG =
   "Access denied for this request. Confirm your session and origin before trying again.";
@@ -84,7 +97,7 @@ type Submission = {
   summary: string;
 };
 
-export const SAVE_TIMEOUT_MS = 15_000;
+const SAVE_TIMEOUT_MS = 15_000;
 const UNCERTAIN_MSG =
   "Save outcome is uncertain. This transaction may have been saved; reloading or closing loses this retry. Retry sends the exact same entry safely.";
 
@@ -129,6 +142,7 @@ const FMAP: Record<string, F> = {
 
 export type EditDraft = Record<F, string> & {
   dirty: boolean;
+  cpId: string | null;
   cpName: string;
   catName: string;
 };
@@ -504,6 +518,7 @@ export default function EntryForm(p: {
     editOnDraft?.({
       ...form.values,
       dirty: editDirty,
+      cpId: selectedCp?.id ?? null,
       cpName: selectedCp?.name ?? normName(form.values.cp),
       catName: editCatLabel,
     });

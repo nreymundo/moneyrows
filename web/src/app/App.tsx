@@ -10,9 +10,8 @@ import EntryCategories, {
 } from "../features/entry/EntryCategories.tsx";
 import ReferencesView from "../features/references/ReferencesView.tsx";
 import {
-  ABANDON_WARNING,
   ConfirmModal,
-  EDIT_ABANDON_WARNING,
+  leaveDraftConfirm,
   useRetryCooldown,
   type DraftState,
 } from "../features/entry/EntryForm.tsx";
@@ -277,19 +276,7 @@ export default function App() {
       </Flex>
       <ConfirmModal
         opened={(blocker.state === "blocked" || logoutConfirm) && hasDraft}
-        title={
-          uncertain ? "Abandon uncertain save?" : "Discard unsaved changes?"
-        }
-        body={
-          uncertain
-            ? path === "/transactions"
-              ? EDIT_ABANDON_WARNING
-              : ABANDON_WARNING
-            : "Your draft is kept only in memory and will be lost if you leave or reload this page."
-        }
-        cancelLabel={uncertain ? "Cancel" : "Keep editing"}
-        confirmLabel={uncertain ? "Abandon" : "Discard"}
-        danger
+        {...leaveDraftConfirm(uncertain, path === "/transactions")}
         onCancel={() => {
           setLogoutConfirm(false);
           if (blocker.state === "blocked") blocker.reset();

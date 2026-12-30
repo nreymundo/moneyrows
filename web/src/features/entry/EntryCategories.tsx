@@ -11,10 +11,9 @@ import {
 import { api } from "../../api/client.ts";
 import type { components } from "../../api/generated/types.ts";
 import EntryForm, {
-  ABANDON_WARNING,
+  abandonWarning,
   ACCESS_DENIED_MSG,
   ConfirmModal,
-  EDIT_ABANDON_WARNING,
   validateName,
   type DraftState,
   type EditAdapter,
@@ -387,9 +386,7 @@ export default function EntryCategories(p: Props) {
         title="Sign in on this page?"
         body={
           draftState === "uncertain"
-            ? p.edit
-              ? EDIT_ABANDON_WARNING
-              : ABANDON_WARNING
+            ? abandonWarning(Boolean(p.edit))
             : `Signing in on this page will leave ${p.edit ? "this page" : "entry"} and lose your unsaved draft in memory.`
         }
         confirmLabel="Continue to sign in"

@@ -1062,6 +1062,7 @@ it("transactions: fixed dates, local instants, archived badge, pagination and in
 it("transactions: edit, archived, 412, removal, uncertain and late response", async () => {
   const user = userEvent.setup();
   let mode: "ok" | "412" | "404" | "503" | "401" = "ok";
+  let get429 = false;
   let tx = { ...sampleTx1 };
   const counts = { list: 0, sug: 0, post: 0, put: 0 };
   let holdPut = false;
@@ -1069,7 +1070,11 @@ it("transactions: edit, archived, 412, removal, uncertain and late response", as
   let firstPut = "";
   const okTx = () => jsonRes(tx, 200, { ETag: tx.etag });
   const page = () =>
-    jsonRes({ transactions: [tx], page: 1, page_size: 25, total_count: 1 });
+    jsonRes(
+      mode === "404"
+        ? { transactions: [], page: 1, page_size: 25, total_count: 0 }
+        : { transactions: [tx], page: 1, page_size: 25, total_count: 1 },
+    );
   vi.stubGlobal("fetch", async (req: Request) => {
     const p = new URL(req.url).pathname;
     if (p === "/api/v1/session") return jsonRes({ csrf_token: "c-1" });
@@ -1087,7 +1092,15 @@ it("transactions: edit, archived, 412, removal, uncertain and late response", as
       counts.list += 1;
       return page();
     }
-    if (req.method === "GET") return okTx();
+    if (req.method === "GET") {
+      if (get429) {
+        get429 = false;
+        return jsonRes({ code: "too_many_requests" }, 429, {
+          "Retry-After": "2",
+        });
+      }
+      return okTx();
+    }
     counts.put += 1;
     const b = (await req.json()) as Record<string, unknown>;
     firstPut ||= `${req.headers.get("if-match")}:${String(b["type"])}:${String(b["category_id"])}`;
@@ -1108,7 +1121,8 @@ it("transactions: edit, archived, 412, removal, uncertain and late response", as
   const q = (l: string) => within(dlg).getByLabelText<HTMLInputElement>(l);
   const dlgBtn = (name: string) =>
     within(dlg).getByRole<HTMLButtonElement>("button", { name });
-  const findBtn = (name: string) => within(dlg).findByRole("button", { name });
+  const findBtn = (name: string) =>
+    within(dlg).findByRole<HTMLButtonElement>("button", { name });
   const saveAs = async (m: typeof mode) => {
     mode = m;
     await user.click(dlgBtn("Save changes"));
@@ -1144,11 +1158,19 @@ it("transactions: edit, archived, 412, removal, uncertain and late response", as
   await openEdit();
   set(q("Amount (EUR)"), "99.00");
   set(q("Notes"), "None");
-  tx = { ...tx, amount_cents: 8000, notes: "", etag: '"4"' };
+  tx = {
+    ...tx,
+    amount_cents: 8000,
+    counterparty_id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+    notes: "",
+    etag: '"4"',
+  };
   await saveAs("412");
   await within(dlg).findByText(/changed in another session/i);
   expect(q("Amount (EUR)").value).toBe("99.00");
-  expect(dlg.textContent).toMatch(/€80\.00.*Notes Changed.*Empty.*"None"/s);
+  expect(dlg.textContent).toMatch(
+    /€80\.00.*Counterparty Changed.*Corner Market.*different counterparty.*Notes Changed.*Empty.*"None"/s,
+  );
   await user.click(dlgBtn("Review my changes"));
   await user.click(dlgBtn("Apply my changes"));
   await actDialog(user, /apply your changes/i, "Cancel");
@@ -1163,6 +1185,15 @@ it("transactions: edit, archived, 412, removal, uncertain and late response", as
   expect(amt.disabled).toBe(true);
   await router.navigate(-1);
   await actDialog(user, /abandon/i, "Cancel", abandonRe);
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  get429 = true;
+  await user.click(refBtn);
+  await within(dlg).findByText(/wait 2s/i);
+  expect(refBtn.disabled).toBe(true);
+  await vi.advanceTimersByTimeAsync(2_000);
+  await waitFor(() => expect(refBtn.disabled).toBe(false));
+  expect(within(dlg).queryByText(/wait 2s/i)).toBeNull();
+  vi.useRealTimers();
   await user.click(refBtn);
   await waitFor(() => expect(amt.disabled).toBe(false));
   await saveAs("503");
@@ -1196,7 +1227,15 @@ it("transactions: edit, archived, 412, removal, uncertain and late response", as
     q("Amount (EUR)").value,
     within(dlg).queryByRole("button", { name: "Save changes" }),
     counts.post,
-  ]).toEqual(["123.00", null, 0]);
+    unloadPrevented(),
+  ]).toEqual(["123.00", null, 0, true]);
+  await user.click(dlgBtn("Close"));
+  await actDialog(user, /discard unsaved changes/i, "Keep editing");
+  expect(q("Amount (EUR)").value).toBe("123.00");
+  await user.click(dlgBtn("Close"));
+  await actDialog(user, /discard unsaved changes/i, "Discard");
+  await closed();
+  expect(document.activeElement).toBe(screen.getByRole("status"));
 });
 
 it("references: entry review, uncertain gate, conflicts, restore and 401 in modal", async () => {

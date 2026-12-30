@@ -82,7 +82,7 @@ function TxDetails({ tx }: { tx: S["Transaction"] }) {
   );
 }
 
-export type TransactionsPageProps = EntrySessionProps & {
+type TransactionsPageProps = EntrySessionProps & {
   mode: "active" | "trash";
   isPhone: boolean;
   uncertain: TxUncertainState;
@@ -282,6 +282,7 @@ export default function TransactionsPage(p: TransactionsPageProps) {
     const el = editOpenerRef.current;
     editOpenerRef.current = null;
     if (el?.isConnected) el.focus();
+    else if (el) statusRef.current?.focus();
   }, [editingTx]);
 
   const applyRange = (e: FormEvent<HTMLFormElement>) => {
