@@ -181,12 +181,12 @@ func TestDashboardSummarySQLite(t *testing.T) {
 
 	addTx(transactions.TypeExpense, 5_000, "2026-06-13", expCat)
 	addTx(transactions.TypeIncome, 80_000, "2026-07-05", incCat)
-	if fut, err := repSvc.DashboardSummary(t.Context(), "2026-06-12"); err != nil || fut.HistoryState != reports.HistoryFutureOnly || fut.MonthToDate.IncomeCents != 0 || fut.YearToDate.IncomeCents != 0 {
+	if fut, err := repSvc.DashboardSummary(t.Context(), "2026-06-12"); err != nil || fut.HistoryState != reports.HistoryFutureOnly || fut.MonthToDate.IncomeCents != 0 || fut.YearToDate.IncomeCents != 0 || len(fut.Monthly.Months) != 0 || fut.Monthly.AverageIncomeCents != nil {
 		t.Fatalf("future-only = %+v, %v", fut, err)
 	}
 
 	priorID := addTx(transactions.TypeExpense, 4_000, "2025-11-10", expCat)
-	if zero, err := repSvc.DashboardSummary(t.Context(), "2026-06-12"); err != nil || zero.HistoryState != reports.HistoryActive || zero.MonthToDate.IncomeCents != 0 || zero.YearToDate.NetExpensesCents != 0 || zero.MonthToDate.SavingsRateUnavailableReason != reports.ReasonZeroDenominator {
+	if zero, err := repSvc.DashboardSummary(t.Context(), "2026-06-12"); err != nil || zero.HistoryState != reports.HistoryActive || zero.MonthToDate.IncomeCents != 0 || zero.YearToDate.NetExpensesCents != 0 || zero.MonthToDate.SavingsRateUnavailableReason != reports.ReasonZeroDenominator || len(zero.Monthly.Months) != 6 || zero.Monthly.CompleteMonthCount != 5 || zero.Monthly.AverageIncomeCents == nil || *zero.Monthly.AverageIncomeCents != 0 || zero.Monthly.AverageNetExpensesCents == nil || *zero.Monthly.AverageNetExpensesCents != 0 {
 		t.Fatalf("prior zero = %+v, %v", zero, err)
 	}
 
@@ -219,11 +219,63 @@ func TestDashboardSummarySQLite(t *testing.T) {
 	if _, err := db.Writer().ExecContext(t.Context(), "UPDATE transactions SET deleted_at = ? WHERE id = ?", now.UnixMilli(), priorID); err != nil {
 		t.Fatal(err)
 	}
-	if clipped, err := repSvc.DashboardSummary(t.Context(), "2026-06-12"); err != nil || clipped.YearToDate.StartDate != "2026-03-17" || clipped.MonthToDate.StartDate != "2026-06-01" {
+	clipped, err := repSvc.DashboardSummary(t.Context(), "2026-06-12")
+	if err != nil || clipped.YearToDate.StartDate != "2026-03-17" || clipped.MonthToDate.StartDate != "2026-06-01" ||
+		len(clipped.Monthly.Months) != 4 || clipped.Monthly.Months[0].Complete || !clipped.Monthly.Months[1].Complete ||
+		clipped.Monthly.Months[1].IncomeCents != 0 || !clipped.Monthly.Months[2].Complete || clipped.Monthly.Months[3].Complete ||
+		clipped.Monthly.CompleteMonthCount != 2 || *clipped.Monthly.AverageIncomeCents != 0 || *clipped.Monthly.AverageNetExpensesCents != 0 ||
+		clipped.Monthly.Months[3].CumulativeSavingsCents != clipped.YearToDate.SavingsCents {
 		t.Fatalf("clipped = %+v, %v", clipped, err)
 	}
 	addTx(transactions.TypeRefund, 5_000, "2026-02-01", expCat)
-	if retro, err := repSvc.DashboardSummary(t.Context(), "2026-06-12"); err != nil || retro.YearToDate.StartDate != "2026-02-01" || retro.YearToDate.NetExpensesCents != 215_000 || retro.YearToDate.SavingsCents != 385_000 || retro.YearToDate.NetCashFlowCents != 190_000 {
+	retro, err := repSvc.DashboardSummary(t.Context(), "2026-06-12")
+	if err != nil || retro.YearToDate.StartDate != "2026-02-01" || retro.YearToDate.NetExpensesCents != 215_000 ||
+		retro.YearToDate.SavingsCents != 385_000 || retro.YearToDate.NetCashFlowCents != 190_000 ||
+		len(retro.Monthly.Months) != 5 || !retro.Monthly.Months[0].Complete || retro.Monthly.Months[0].NetExpensesCents != -5_000 ||
+		retro.Monthly.CompleteMonthCount != 4 || *retro.Monthly.AverageIncomeCents != 25_000 ||
+		*retro.Monthly.AverageNetExpensesCents != 3_750 || retro.Monthly.Months[4].CumulativeSavingsCents != 385_000 {
 		t.Fatalf("retro = %+v, %v", retro, err)
+	}
+}
+
+func TestComputeMonthlySeries(t *testing.T) {
+	t.Parallel()
+	const lim = reports.MaxSafeInt
+	for _, tc := range []struct {
+		total int64
+		n     int
+		want  *int64
+	}{
+		{2_001, 2, i64(1_001)}, {-2_001, 2, i64(-1_001)}, {0, 3, i64(0)},
+		{1, 3, i64(0)}, {2, 3, i64(1)}, {-2, 3, i64(-1)}, {500, 0, nil},
+	} {
+		got, err := reports.ComputeMonthlyAverage(tc.total, tc.n)
+		if err != nil || (got == nil) != (tc.want == nil) || (got != nil && *got != *tc.want) {
+			t.Fatalf("avg(%d,%d) = %v, %v; want %v", tc.total, tc.n, got, err, tc.want)
+		}
+	}
+	if _, err := reports.ComputeMonthlyAverage(lim+1, 2); !errors.Is(err, reports.ErrMonetaryOverflow) {
+		t.Fatalf("avg overflow err = %v", err)
+	}
+	got, err := reports.ComputeMonthlySeries("2026-03-17", "2026-06-30", "2026-07-01", map[string]reports.TypeSums{
+		"2026-03": {Income: 100_000, Expense: 20_000},
+		"2026-04": {Income: 2_001, Refund: 2_001},
+		"2026-06": {Expense: 500},
+	})
+	if err != nil || len(got.Months) != 4 || got.CompleteMonthCount != 3 ||
+		got.Months[0].Complete || !got.Months[1].Complete || !got.Months[2].Complete || !got.Months[3].Complete ||
+		got.Months[1].NetExpensesCents != -2_001 || got.Months[2].IncomeCents != 0 ||
+		got.Months[0].CumulativeSavingsCents != 80_000 || got.Months[3].CumulativeSavingsCents != 83_502 ||
+		*got.AverageIncomeCents != 667 || *got.AverageNetExpensesCents != -500 {
+		t.Fatalf("series = %+v, %v", got, err)
+	}
+	if janEnd, err := reports.ComputeMonthlySeries("2026-01-01", "2026-01-31", "2026-01-31", map[string]reports.TypeSums{"2026-01": {Expense: 1_500}}); err != nil ||
+		len(janEnd.Months) != 1 || janEnd.Months[0].Complete || janEnd.CompleteMonthCount != 0 || janEnd.AverageIncomeCents != nil || janEnd.AverageNetExpensesCents != nil {
+		t.Fatalf("jan month-end = %+v, %v", janEnd, err)
+	}
+	if _, err := reports.ComputeMonthlySeries("2026-01-01", "2026-02-15", "2026-02-15", map[string]reports.TypeSums{
+		"2026-01": {Income: lim}, "2026-02": {Income: 1},
+	}); !errors.Is(err, reports.ErrMonetaryOverflow) {
+		t.Fatalf("cumulative overflow err = %v", err)
 	}
 }

@@ -217,7 +217,7 @@ paths:
     get:
       operationId: getDashboard
       summary: Return month-to-date and year-to-date financial summaries
-      description: "Browser-only. Returns unfiltered month-to-date and year-to-date financial summaries through the caller-supplied device-local calendar date today (YYYY-MM-DD, 1900-01-01 through 2100-12-31) from one consistent active-data read snapshot. Excludes trashed transactions and transactions dated after today. Returns 422 monetary_overflow when any monetary aggregate exceeds ±9007199254740991 cents; percentage overflow keeps the response available with savings_rate_bps null and savings_rate_unavailable_reason overflow."
+      description: "Browser-only. Returns unfiltered month-to-date and year-to-date financial summaries plus year-to-date monthly actuals, cumulative savings starting at zero and complete-month averages through the caller-supplied device-local calendar date today (YYYY-MM-DD, 1900-01-01 through 2100-12-31) from one consistent active-data read snapshot. Excludes trashed transactions and transactions dated after today. Returns 422 monetary_overflow when any monetary aggregate exceeds ±9007199254740991 cents; percentage overflow keeps the response available with savings_rate_bps null and savings_rate_unavailable_reason overflow."
       security: [{cookieAuth: []}]
       parameters:
         - {name: today, in: query, required: true, description: "Device-local calendar date in YYYY-MM-DD (1900-01-01 through 2100-12-31).", schema: {type: string, pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}}
@@ -408,16 +408,37 @@ components:
         savings_rate_unavailable_reason: {$ref: "#/components/schemas/RateUnavailableReason"}
         net_investments_cents: {type: integer, format: int64, minimum: -9007199254740991, maximum: 9007199254740991}
         net_cash_flow_cents: {type: integer, format: int64, minimum: -9007199254740991, maximum: 9007199254740991}
+    DashboardMonth:
+      type: object
+      additionalProperties: false
+      required: [month, complete, income_cents, net_expenses_cents, savings_cents, cumulative_savings_cents]
+      properties:
+        month: {type: string, pattern: "^[0-9]{4}-[0-9]{2}$", description: "Calendar month in YYYY-MM."}
+        complete: {type: boolean, description: "True when the entire calendar month falls within active history and the year-to-date selection and ends before today."}
+        income_cents: {type: integer, format: int64, minimum: -9007199254740991, maximum: 9007199254740991}
+        net_expenses_cents: {type: integer, format: int64, minimum: -9007199254740991, maximum: 9007199254740991}
+        savings_cents: {type: integer, format: int64, minimum: -9007199254740991, maximum: 9007199254740991}
+        cumulative_savings_cents: {type: integer, format: int64, minimum: -9007199254740991, maximum: 9007199254740991}
+    DashboardMonthlySeries:
+      type: object
+      additionalProperties: false
+      required: [complete_month_count, average_income_cents, average_net_expenses_cents, months]
+      properties:
+        complete_month_count: {type: integer, minimum: 0, description: "Count of whole elapsed calendar months within active history included in monthly averages."}
+        average_income_cents: {type: [integer, "null"], format: int64, minimum: -9007199254740991, maximum: 9007199254740991, description: "Rounded average monthly income across complete months in cents, or null when none qualify."}
+        average_net_expenses_cents: {type: [integer, "null"], format: int64, minimum: -9007199254740991, maximum: 9007199254740991, description: "Rounded average monthly net expenses across complete months in cents, or null when none qualify."}
+        months: {type: array, items: {$ref: "#/components/schemas/DashboardMonth"}}
     DashboardSummary:
       type: object
       additionalProperties: false
-      required: [today, currency, history_state, month_to_date, year_to_date]
+      required: [today, currency, history_state, month_to_date, year_to_date, monthly]
       properties:
         today: {type: string, pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", description: "Validated device-local calendar date in YYYY-MM-DD."}
         currency: {type: string, enum: [EUR], description: Supported ISO 4217 currency code.}
         history_state: {$ref: "#/components/schemas/DashboardHistoryState"}
         month_to_date: {$ref: "#/components/schemas/DashboardPeriodSummary"}
         year_to_date: {$ref: "#/components/schemas/DashboardPeriodSummary"}
+        monthly: {$ref: "#/components/schemas/DashboardMonthlySeries"}
     FieldError:
       type: object
       description: "Field error codes: name (required, too_long, invalid_name, category_exists, category_archived, counterparty_exists), group (required, invalid_group), type (required, invalid_type), amount_cents (required, out_of_range), currency (required, invalid_currency), transaction_date (required, invalid_date, out_of_range), category_id (required, invalid_category), counterparty_id (required, invalid_counterparty), counterparty_name (required, too_long, invalid_name), notes (too_long, invalid_notes), date_from (invalid_date, out_of_range), date_to (invalid_date, out_of_range, invalid_range), sort_by (invalid_sort_by), sort_dir (invalid_sort_dir), page (out_of_range), page_size (out_of_range), today (required, invalid_date, out_of_range)."

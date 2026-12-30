@@ -223,3 +223,32 @@ nav a[aria-current="page"] {
   font-size: 0.75rem;
   color: var(--mantine-color-gray-7);
 }
+.dash-chart-box {
+  min-width: 0;
+  padding-bottom: 8px;
+}
+.dash-table-wrap {
+  margin-top: 12px;
+  max-width: 100%;
+  overflow-x: auto;
+}
+.dash-table-wrap th {
+  white-space: normal;
+}
+.dash-table-wrap caption {
+  text-align: left;
+  font-size: 0.875rem;
+  color: var(--mantine-color-gray-7);
+  margin-bottom: 6px;
+}
+.dash-tooltip {
+  background: var(--mantine-color-white);
+  border: 1px solid var(--mantine-color-gray-5);
+  border-radius: 6px;
+  padding: 8px 10px;
+  color: var(--mantine-color-gray-9);
+  font-size: 0.875rem;
+}
+.dash-tooltip p {
+  margin: 0;
+}
