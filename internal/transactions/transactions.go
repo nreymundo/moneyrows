@@ -45,6 +45,8 @@ var (
 	ErrInvalidIdempotencyKey   = errors.New("invalid idempotency key")
 	ErrIdempotencyConflict     = errors.New("idempotency key already committed with different inputs")
 	ErrConflictingCounterparty = errors.New("counterparty_id and counterparty_name are mutually exclusive")
+	ErrTransactionTrashed      = errors.New("transaction is already in trash")
+	ErrTransactionNotTrashed   = errors.New("transaction is not in trash")
 )
 
 type (
@@ -75,6 +77,7 @@ type (
 		RecentCategoryIDs     RecentCategoryIDs
 	}
 	ListTransactionsInput struct {
+		Trash            bool
 		DateFrom, DateTo string
 		SortBy           SortBy
 		SortDir          SortDir
@@ -87,6 +90,7 @@ type (
 		CategoryArchived                                                                                       bool
 		AmountCents                                                                                            int64
 		CreatedAt, UpdatedAt                                                                                   time.Time
+		DeletedAt                                                                                              *time.Time
 	}
 	TransactionList struct {
 		Transactions   []Transaction
@@ -327,32 +331,37 @@ func (s *Service) EntrySuggestions(ctx context.Context) (EntrySuggestions, error
 
 func validateListInput(in ListTransactionsInput) (ListTransactionsInput, error) {
 	out := in
+	if out.Trash && (out.DateFrom != "" || out.DateTo != "" || out.SortBy != "" || out.SortDir != "") {
+		return ListTransactionsInput{}, ErrInvalidRequest
+	}
 	var errs []FieldError
-	checkDate := func(val, field string) bool {
-		if val == "" {
-			return false
+	if !out.Trash {
+		checkDate := func(val, field string) bool {
+			if val == "" {
+				return false
+			}
+			if code := validateCalendarDate(val); code != "" {
+				errs = append(errs, FieldError{Field: field, Code: code})
+				return false
+			}
+			return true
 		}
-		if code := validateCalendarDate(val); code != "" {
-			errs = append(errs, FieldError{Field: field, Code: code})
-			return false
+		fromOK, toOK := checkDate(out.DateFrom, "date_from"), checkDate(out.DateTo, "date_to")
+		if fromOK && toOK && out.DateFrom > out.DateTo {
+			errs = append(errs, FieldError{Field: "date_to", Code: "invalid_range"})
 		}
-		return true
-	}
-	fromOK, toOK := checkDate(out.DateFrom, "date_from"), checkDate(out.DateTo, "date_to")
-	if fromOK && toOK && out.DateFrom > out.DateTo {
-		errs = append(errs, FieldError{Field: "date_to", Code: "invalid_range"})
-	}
-	switch out.SortBy {
-	case "":
-		out.SortBy = SortByTransactionDate
-	case SortByTransactionDate, SortByType, SortByCounterparty, SortByCategory, SortByAmountCents:
-	default:
-		errs = append(errs, FieldError{Field: "sort_by", Code: "invalid_sort_by"})
-	}
-	if out.SortDir == "" {
-		out.SortDir = SortDesc
-	} else if out.SortDir != SortAsc && out.SortDir != SortDesc {
-		errs = append(errs, FieldError{Field: "sort_dir", Code: "invalid_sort_dir"})
+		switch out.SortBy {
+		case "":
+			out.SortBy = SortByTransactionDate
+		case SortByTransactionDate, SortByType, SortByCounterparty, SortByCategory, SortByAmountCents:
+		default:
+			errs = append(errs, FieldError{Field: "sort_by", Code: "invalid_sort_by"})
+		}
+		if out.SortDir == "" {
+			out.SortDir = SortDesc
+		} else if out.SortDir != SortAsc && out.SortDir != SortDesc {
+			errs = append(errs, FieldError{Field: "sort_dir", Code: "invalid_sort_dir"})
+		}
 	}
 	if out.Page == 0 {
 		out.Page = 1
@@ -377,9 +386,13 @@ func (s *Service) ListTransactions(ctx context.Context, input ListTransactionsIn
 	}
 	qCtx, cancel := context.WithTimeout(ctx, dbTimeout)
 	defer cancel()
+	trashArg, op := int64(0), "list_transactions"
+	if norm.Trash {
+		trashArg, op = 1, "list_trashed_transactions"
+	}
 	start := time.Now()
 	var sqlErr error
-	defer func() { s.metrics.ObserveSQLOperation("list_transactions", start, sqlErr) }()
+	defer func() { s.metrics.ObserveSQLOperation(op, start, sqlErr) }()
 	fail := func(e error) (TransactionList, error) { sqlErr = e; return TransactionList{}, e }
 
 	tx, err := s.reader.BeginTx(qCtx, &sql.TxOptions{ReadOnly: true})
@@ -389,23 +402,90 @@ func (s *Service) ListTransactions(ctx context.Context, input ListTransactionsIn
 	defer func() { _ = tx.Rollback() }()
 	q := sqlcdb.New(tx)
 
-	total, err := q.CountActiveTransactions(qCtx, norm.DateFrom, norm.DateTo)
+	total, err := q.CountTransactions(qCtx, trashArg, norm.DateFrom, norm.DateTo)
 	if err != nil {
 		return fail(err)
 	}
-	rows, err := q.ListActiveTransactions(qCtx, norm.DateFrom, norm.DateTo, string(norm.SortBy), string(norm.SortDir), int64(norm.PageSize), int64(norm.Page-1)*int64(norm.PageSize))
+	rows, err := q.ListTransactions(qCtx, sqlcdb.ListTransactionsParams{
+		Trash: trashArg, DateFrom: norm.DateFrom, DateTo: norm.DateTo,
+		SortBy: string(norm.SortBy), SortDir: string(norm.SortDir),
+		PageLimit: int64(norm.PageSize), PageOffset: int64(norm.Page-1) * int64(norm.PageSize),
+	})
 	if err != nil {
 		return fail(err)
 	}
 	items := make([]Transaction, len(rows))
 	for i, r := range rows {
+		var del *time.Time
+		if r.DeletedAt.Valid {
+			t := time.UnixMilli(r.DeletedAt.Int64).UTC()
+			del = &t
+		}
 		items[i] = Transaction{
 			ID: r.ID, Type: TransactionType(r.TransactionType), AmountCents: r.AmountCents, Currency: r.Currency,
 			TransactionDate: r.TransactionDate, CounterpartyID: r.CounterpartyID, CounterpartyName: r.CounterpartyName,
 			CategoryID: r.CategoryID, CategoryName: r.CategoryName, CategoryGroup: CategoryGroup(r.CategoryGroup),
 			CategoryArchived: r.CategoryArchivedAt.Valid, Notes: r.Notes, ETag: FormatRevisionETag(r.Revision),
-			CreatedAt: time.UnixMilli(r.CreatedAt).UTC(), UpdatedAt: time.UnixMilli(r.UpdatedAt).UTC(),
+			CreatedAt: time.UnixMilli(r.CreatedAt).UTC(), UpdatedAt: time.UnixMilli(r.UpdatedAt).UTC(), DeletedAt: del,
 		}
 	}
 	return TransactionList{Transactions: items, Page: norm.Page, PageSize: norm.PageSize, TotalCount: total}, nil
+}
+
+func (s *Service) TrashTransaction(ctx context.Context, id, ifMatch string) (string, error) {
+	return s.transitionTransaction(ctx, id, ifMatch, true)
+}
+
+func (s *Service) RestoreTransaction(ctx context.Context, id, ifMatch string) (string, error) {
+	return s.transitionTransaction(ctx, id, ifMatch, false)
+}
+
+func (s *Service) transitionTransaction(ctx context.Context, id, ifMatch string, trash bool) (string, error) {
+	if _, ok := parseUUIDv4(id, false); !ok {
+		return "", ErrInvalidRequest
+	}
+	txCtx, cancel := context.WithTimeout(ctx, dbTimeout)
+	defer cancel()
+	op := "restore_transaction"
+	if trash {
+		op = "trash_transaction"
+	}
+	start := time.Now()
+	var sqlErr error
+	defer func() { s.metrics.ObserveSQLOperation(op, start, sqlErr) }()
+	fail := func(e error) (string, error) { sqlErr = e; return "", e }
+
+	tx, err := s.writer.BeginTx(txCtx, nil)
+	if err != nil {
+		return fail(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	q := sqlcdb.New(tx)
+	row, err := q.GetTransactionState(txCtx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return fail(err)
+	}
+	if ifMatch != FormatRevisionETag(row.Revision) {
+		return "", ErrPreconditionFailed
+	}
+	if trash && row.DeletedAt.Valid {
+		return "", ErrTransactionTrashed
+	}
+	if !trash && !row.DeletedAt.Valid {
+		return "", ErrTransactionNotTrashed
+	}
+	var deletedAt sql.NullInt64
+	if trash {
+		deletedAt = sql.NullInt64{Int64: s.now().UnixMilli(), Valid: true}
+	}
+	if err = q.SetTransactionDeletedAt(txCtx, deletedAt, id); err != nil {
+		return fail(err)
+	}
+	if err = tx.Commit(); err != nil {
+		return fail(err)
+	}
+	return FormatRevisionETag(row.Revision + 1), nil
 }

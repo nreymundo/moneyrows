@@ -9,15 +9,18 @@ import ReferencesView from "../features/references/ReferencesView.tsx";
 import {
   ABANDON_WARNING,
   ConfirmModal,
+  useRetryCooldown,
   type DraftState,
 } from "../features/entry/EntryForm.tsx";
-import TransactionsPage from "../features/transactions/TransactionsPage.tsx";
+import TransactionsPage, {
+  type TxUncertainState,
+} from "../features/transactions/TransactionsPage.tsx";
 
 const RESET_FIELDSET = { border: 0, margin: 0, padding: 0, minWidth: 0 };
 const normalizePath = (p: string | null) => p?.replace(/\/+$/, "") || "/";
 const loginPath = (returnTo: string | null) => {
   const p = normalizePath(returnTo);
-  return `/auth/login?return_to=${p === "/entry" || p === "/transactions" || p === "/references" ? p : "/"}`;
+  return `/auth/login?return_to=${p === "/entry" || p === "/transactions" || p === "/transactions/trash" || p === "/references" ? p : "/"}`;
 };
 
 const sessionQuery = (path: string, activity: boolean) => ({
@@ -43,6 +46,8 @@ export default function App() {
   const skipUnloadRef = useRef(false);
   const [draftState, setDraftState] = useState<DraftState>("clean");
   const [logoutConfirm, setLogoutConfirm] = useState(false);
+  const [txUncertain, setTxUncertain] = useState<TxUncertainState>("none");
+  const txCooldown = useRetryCooldown();
   const handleDraftState = useCallback((next: DraftState) => {
     setDraftState(next);
     if (next === "clean") setLogoutConfirm(false);
@@ -67,8 +72,10 @@ export default function App() {
   }, [path, queryClient]);
 
   const expireSession = useCallback(() => {
+    setTxUncertain("none");
+    txCooldown.clear();
     queryClient.setQueryData(["session", path], null);
-  }, [path, queryClient]);
+  }, [path, queryClient, txCooldown]);
 
   const { status, mutate, reset } = useMutation({
     mutationFn: async () => {
@@ -79,6 +86,10 @@ export default function App() {
         return;
       const next = await queryClient.fetchQuery(sessionQuery(path, false));
       if (next !== null) throw new Error("Logout failed");
+    },
+    onSuccess: () => {
+      setTxUncertain("none");
+      txCooldown.clear();
     },
   });
 
@@ -210,9 +221,11 @@ export default function App() {
             ? "New transaction"
             : path === "/transactions"
               ? "Transactions"
-              : path === "/references"
-                ? "References"
-                : "Dashboard"}
+              : path === "/transactions/trash"
+                ? "Trash"
+                : path === "/references"
+                  ? "References"
+                  : "Dashboard"}
         </h1>
         {path === "/entry" && (csrf || hasDraft) && (
           <fieldset disabled={loggingOut} style={RESET_FIELDSET}>
@@ -230,12 +243,21 @@ export default function App() {
             />
           </fieldset>
         )}
-        {path === "/transactions" && csrf && (
-          <TransactionsPage
-            isPhone={Boolean(isPhone)}
-            onSessionExpired={expireSession}
-          />
-        )}
+        {(path === "/transactions" || path === "/transactions/trash") &&
+          csrf && (
+            <TransactionsPage
+              key={path}
+              mode={path === "/transactions/trash" ? "trash" : "active"}
+              csrf={csrf}
+              isPhone={Boolean(isPhone)}
+              uncertain={txUncertain}
+              onUncertain={setTxUncertain}
+              cooldown={txCooldown.seconds}
+              onCooldown={txCooldown.start}
+              onSessionRefresh={refreshSession}
+              onSessionExpired={expireSession}
+            />
+          )}
         {path === "/references" && (csrf || hasDraft) && (
           <fieldset disabled={loggingOut} style={RESET_FIELDSET}>
             <ReferencesView

@@ -70,7 +70,8 @@ func run(ctx context.Context, dataDir, worktreeID, worktreeRoot, command string)
 }
 
 func seedSynthetic(ctx context.Context, db *database.DB) error {
-	svc := transactions.NewService(db.Writer(), db.Reader(), func() time.Time { return time.Date(2026, 1, 10, 9, 0, 0, 0, time.UTC) }, diagnostics.NewMetrics())
+	now := time.Date(2026, 1, 10, 9, 0, 0, 0, time.UTC)
+	svc := transactions.NewService(db.Writer(), db.Reader(), func() time.Time { return now }, diagnostics.NewMetrics())
 	cats := map[string]string{}
 	for _, c := range []struct {
 		name  string
@@ -81,6 +82,7 @@ func seedSynthetic(ctx context.Context, db *database.DB) error {
 		{"Groceries", transactions.GroupExpense},
 		{"Business Trip", transactions.GroupExpense},
 		{"Investments", transactions.GroupInvestment},
+		{"Legacy Subscriptions", transactions.GroupExpense},
 	} {
 		created, err := svc.CreateCategory(ctx, c.name, c.group)
 		if err != nil {
@@ -88,6 +90,7 @@ func seedSynthetic(ctx context.Context, db *database.DB) error {
 		}
 		cats[c.name] = created.ID
 	}
+	var trashedID string
 	for _, s := range []struct {
 		key, date, cat, cp, notes string
 		typ                       transactions.TransactionType
@@ -100,14 +103,25 @@ func seedSynthetic(ctx context.Context, db *database.DB) error {
 		{"00000000-0000-4000-8000-000000000005", "2026-02-03", "Business Trip", "Northwind GmbH", "Partial employer reimbursement on receipt", transactions.TypeRefund, 16000},
 		{"00000000-0000-4000-8000-000000000006", "2026-01-28", "Investments", "Broker Direct", "Monthly index allocation", transactions.TypeInvestmentContribution, 200000},
 		{"00000000-0000-4000-8000-000000000007", "2027-01-15", "Investments", "Broker Direct", "Personally funded sale proceeds", transactions.TypeInvestmentWithdrawal, 45000},
+		{"00000000-0000-4000-8000-000000000008", "2026-01-14", "Legacy Subscriptions", "Old Media Co", "Trashed record with archived category", transactions.TypeExpense, 999},
 	} {
 		amt, cp, notes := s.cents, s.cp, s.notes
-		if _, err := svc.CreateTransaction(ctx, transactions.CreateTransactionInput{
+		res, err := svc.CreateTransaction(ctx, transactions.CreateTransactionInput{
 			IdempotencyKey: s.key, Type: s.typ, AmountCents: &amt, Currency: "EUR",
 			TransactionDate: s.date, CategoryID: cats[s.cat], CounterpartyName: &cp, Notes: &notes,
-		}); err != nil {
+		})
+		if err != nil {
 			return err
 		}
+		if s.cat == "Legacy Subscriptions" {
+			trashedID = res.ID
+		}
 	}
-	return nil
+	now = now.Add(24 * time.Hour)
+	if _, err := db.Writer().ExecContext(ctx, "UPDATE categories SET archived_at = ? WHERE id = ?", now.UnixMilli(), cats["Legacy Subscriptions"]); err != nil {
+		return err
+	}
+	now = now.Add(time.Hour)
+	_, err := svc.TrashTransaction(ctx, trashedID, `"1"`)
+	return err
 }

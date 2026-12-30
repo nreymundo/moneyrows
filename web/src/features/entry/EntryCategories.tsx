@@ -126,8 +126,8 @@ export default function EntryCategories(p: Props) {
     queryKey: ["entry-suggestions"],
     enabled: p.csrf !== null,
     retry: false,
-    queryFn: async () => {
-      const r = await api.GET("/entry-suggestions");
+    queryFn: async ({ signal }) => {
+      const r = await api.GET("/entry-suggestions", { signal });
       if (r.response.status === 200 && r.data) return r.data;
       if (r.response.status === 401) {
         p.onSessionExpired();

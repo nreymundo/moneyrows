@@ -484,4 +484,95 @@ func TestListTransactionsOrderingPaginationFiltersAndValidation(t *testing.T) {
 		_, err := svc.ListTransactions(ctx, tc.in)
 		requireFieldError(t, err, transactions.FieldError{Field: tc.f, Code: tc.c})
 	}
+	*now = time.UnixMilli(20_000).UTC()
+	for _, id := range []string{oldID, tieA, tieB, tieC, tieLater} {
+		etag := `"1"`
+		if id == oldID {
+			etag = `"2"`
+		}
+		_, err := svc.TrashTransaction(ctx, id, etag)
+		must(err)
+	}
+	*now = time.UnixMilli(30_000).UTC()
+	_, err = svc.TrashTransaction(ctx, futureID, `"1"`)
+	must(err)
+	wantTrash := append([]string{futureID, tieLater}, append(sameInstant, oldID, trashedID)...)
+	var gotTrash []string
+	for page := 1; page <= 4; page++ {
+		res := list(transactions.ListTransactionsInput{Trash: true, Page: page, PageSize: 2})
+		if res.TotalCount != 7 || res.Page != page || res.PageSize != 2 {
+			t.Fatalf("trash page %d meta = %+v", page, res)
+		}
+		for _, tx := range res.Transactions {
+			if tx.DeletedAt == nil || (tx.ID == oldID && !tx.CategoryArchived) {
+				t.Fatalf("bad trash item = %+v", tx)
+			}
+			gotTrash = append(gotTrash, tx.ID)
+		}
+	}
+	if !slices.Equal(gotTrash, wantTrash) {
+		t.Fatalf("trash order = %v, want %v", gotTrash, wantTrash)
+	}
+}
+
+func TestTrashRaceAndEntryRecency(t *testing.T) {
+	t.Parallel()
+	db, svc, _, now := openTestService(t)
+	ctx := t.Context()
+	must, mkCat := txTestHelpers(t, svc)
+
+	t0 := time.Date(2026, time.January, 15, 10, 0, 0, 0, time.UTC)
+	*now = t0
+	cat := mkCat("Groceries", transactions.GroupExpense)
+	created, err := svc.CreateTransaction(ctx, txIn{
+		IdempotencyKey: uuid.NewString(), Type: transactions.TypeExpense, AmountCents: ip(2450),
+		Currency: "EUR", TransactionDate: "2026-01-15", CategoryID: cat.ID, CounterpartyName: sp("Corner Market"),
+	})
+	must(err)
+
+	t1 := t0.Add(2 * time.Hour)
+	*now = t1
+	var tags [2]string
+	var errs [2]error
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range tags {
+		wg.Go(func() { <-start; tags[i], errs[i] = svc.TrashTransaction(ctx, created.ID, `"1"`) })
+	}
+	close(start)
+	wg.Wait()
+	var okCount, staleCount int
+	var trashedETag string
+	for i := range tags {
+		if errs[i] == nil {
+			okCount++
+			trashedETag = tags[i]
+		} else if errors.Is(errs[i], transactions.ErrPreconditionFailed) {
+			staleCount++
+		}
+	}
+	if okCount != 1 || staleCount != 1 || trashedETag != `"2"` {
+		t.Fatalf("concurrent trash ok=%d stale=%d etag=%q errs=%v", okCount, staleCount, trashedETag, errs)
+	}
+
+	sug, err := svc.EntrySuggestions(ctx)
+	must(err)
+	if len(sug.RecentCounterpartyIDs) != 0 || len(sug.RecentCategoryIDs.Expense) != 0 {
+		t.Fatalf("trashed leaked into recent choices: %+v", sug)
+	}
+	cpID := sug.Counterparties[0].ID
+	_, err = db.Writer().ExecContext(ctx, "UPDATE categories SET archived_at = 1768478400000 WHERE id = ?", cat.ID)
+	must(err)
+
+	*now = t1.Add(3 * time.Hour)
+	restoredTag, err := svc.RestoreTransaction(ctx, created.ID, `"2"`)
+	must(err)
+	if restoredTag != `"3"` {
+		t.Fatalf("restored etag = %q, want \"3\"", restoredTag)
+	}
+	sugAfter, err := svc.EntrySuggestions(ctx)
+	must(err)
+	if !slices.Equal(sugAfter.RecentCounterpartyIDs, []string{cpID}) || len(sugAfter.RecentCategoryIDs.Expense) != 0 {
+		t.Fatalf("suggestions after restore with archived category = %+v", sugAfter)
+	}
 }

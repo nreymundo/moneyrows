@@ -64,6 +64,17 @@ nav a {
 nav a[aria-current="page"] {
   font-weight: 700;
 }
+.tx-subnav {
+  display: flex;
+  align-self: flex-start;
+  border-radius: 6px;
+  padding-bottom: 4px;
+}
+.tx-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
 .archived-tag {
   display: inline-block;
   padding: 1px 6px;
@@ -78,9 +89,15 @@ nav a[aria-current="page"] {
   width: 100%;
   border-collapse: collapse;
 }
-.tx-table th,
-.tx-table td:first-child:not(.tx-detail) {
+.tx-table th {
   white-space: nowrap;
+}
+.tx-table td.tx-nowrap {
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+.tx-table td.tx-word {
+  overflow-wrap: normal;
 }
 .tx-table th,
 .tx-table td {
