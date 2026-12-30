@@ -12,6 +12,30 @@ export const formatEurCents = (cents: number): string => {
   return `${sign}€${text}`;
 };
 
+export const formatOptionalEurCents = (cents: number | null): string =>
+  cents === null ? "—" : formatEurCents(cents);
+
+export const formatAxisEurCents = (value: number): string =>
+  Number.isFinite(value) ? formatEurCents(Math.round(value)) : "";
+
+const COMPACT = new Intl.NumberFormat("en-US", {
+  notation: "compact",
+  maximumFractionDigits: 1,
+});
+
+export const formatAxisTick = (value: number): string =>
+  !Number.isFinite(value) || Math.abs(value) < 100_000
+    ? formatAxisEurCents(value)
+    : `${value < 0 ? "-" : ""}€${COMPACT.format(Math.abs(value) / 100)}`;
+
+const MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ");
+
+export const formatYearMonth = (ym: string): string => {
+  const [y, m] = ym.split("-");
+  const name = MONTHS[Number(m) - 1];
+  return y && name ? `${name} ${y}` : ym;
+};
+
 export const formatAmountInput = (cents: number): string =>
   formatEurCents(cents).replace(/[€,]/g, "");
 

@@ -20,6 +20,16 @@ export function cleanupAppTest() {
 }
 
 export function renderApp(path: string | string[] = "/") {
+  if (typeof globalThis.ResizeObserver === "undefined") {
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe = () => {};
+        unobserve = () => {};
+        disconnect = () => {};
+      },
+    );
+  }
   const qc = new QueryClient();
   const router = createMemoryRouter([{ path: "*", Component: App }], {
     initialEntries: Array.isArray(path) ? path : [path],
@@ -51,6 +61,7 @@ export const emptyDash = (
   history_state = "empty",
   mtd = {},
   ytd = {},
+  monthly: Record<string, unknown> = {},
 ) => {
   const mk = (start: string, o: Record<string, unknown>) => ({
     start_date: start,
@@ -70,6 +81,13 @@ export const emptyDash = (
     history_state,
     month_to_date: mk(`${today.slice(0, 7)}-01`, mtd),
     year_to_date: mk(`${today.slice(0, 4)}-01-01`, ytd),
+    monthly: {
+      complete_month_count: 0,
+      average_income_cents: null,
+      average_net_expenses_cents: null,
+      months: [],
+      ...monthly,
+    },
   };
 };
 

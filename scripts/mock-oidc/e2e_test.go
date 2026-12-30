@@ -336,7 +336,10 @@ func TestIntegration(t *testing.T) {
 		dash.MonthToDate.NetExpensesCents == 1750 && dash.MonthToDate.SavingsCents == -1750 &&
 		dash.MonthToDate.SavingsRateBps == nil && dash.MonthToDate.SavingsRateUnavailableReason != nil &&
 		*dash.MonthToDate.SavingsRateUnavailableReason == generated.ZeroDenominator &&
-		strings.Contains(dashRaw, `"savings_rate_bps":null`), "active dash = %s", dashRaw)
+		dash.Monthly.CompleteMonthCount == 0 && dash.Monthly.AverageIncomeCents == nil && dash.Monthly.AverageNetExpensesCents == nil &&
+		len(dash.Monthly.Months) == 1 && dash.Monthly.Months[0].Month == "2026-01" && !dash.Monthly.Months[0].Complete &&
+		dash.Monthly.Months[0].NetExpensesCents == 1750 && dash.Monthly.Months[0].CumulativeSavingsCents == -1750 &&
+		strings.Contains(dashRaw, `"savings_rate_bps":null`) && strings.Contains(dashRaw, `"average_income_cents":null`), "active dash = %s", dashRaw)
 
 	withMatch := func(etag string) http.Header { h := jsonHeaders.Clone(); h.Set("If-Match", etag); return h }
 	request(http.MethodGet, "/api/v1/transactions/trash", nil, nil, http.StatusUnauthorized)

@@ -21,6 +21,7 @@ test("record expense, recents, searchable category sheet, rotation and 44px cont
 
   const dashOnEntry = trackDashOnEntry(page);
 
+  await page.clock.setFixedTime(new Date(2026, 0, 1, 12, 0, 0));
   await h.startEntry(page, cat, alphaCat);
 
   await f("Amount (EUR)").fill("12,50");
@@ -127,17 +128,25 @@ test("record expense, recents, searchable category sheet, rotation and 44px cont
   ).toBeInViewport();
   expect(dashOnEntry()).toBe(0);
 
-  const [dashRes] = await Promise.all([
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const waitDash = () =>
     page.waitForResponse(
       (r) =>
         r.url().includes("/api/v1/dashboard?today=") &&
         r.request().method() === "GET",
-    ),
+    );
+  const [dashRes] = await Promise.all([
+    waitDash(),
     page.getByRole("link", { name: "Dashboard" }).click(),
   ]);
   expect(dashRes.status()).toBe(200);
-  const mtd = page.locator("section", { hasText: "Month to date" });
-  const ytd = page.locator("section", { hasText: "Year to date" });
+  const sec = (t) => page.locator("section", { hasText: t });
+  const [mtd, ytd, ieChart, cumChart] = [
+    "Month to date",
+    "Year to date",
+    "Monthly income vs net expenses",
+    "Cumulative savings",
+  ].map(sec);
   for (const label of [
     "Income",
     "Net expenses",
@@ -149,6 +158,42 @@ test("record expense, recents, searchable category sheet, rotation and 44px cont
     await expect(mtd.getByText(label, { exact: true })).toBeVisible();
     await expect(ytd.getByText(label, { exact: true })).toBeVisible();
   }
+  const checkAvgLines = async (hasAvg) => {
+    for (const d of ["6 3", "2 2"])
+      await expect(
+        ieChart.locator(
+          `.recharts-reference-line line[stroke-dasharray="${d}"]`,
+        ),
+      ).toHaveCount(hasAvg ? 1 : 0);
+    await expect(
+      cumChart.locator(".recharts-reference-line line[stroke-dasharray]"),
+    ).toHaveCount(0);
+  };
+  await expect(ieChart).toContainText(
+    "Left bar: Income · Right bar: Net expenses.",
+  );
+  await checkAvgLines(false);
+  await expect(ieChart).toContainText("0 complete months");
+  await page.clock.setFixedTime(new Date(2026, 11, 15, 12, 0, 0));
+  await Promise.all([waitDash(), page.reload()]);
+  await checkAvgLines(true);
+  await expect(ieChart).toContainText("11 complete months");
+  for (const chart of [ieChart, cumChart]) {
+    await expect(chart.locator("svg.recharts-surface")).toBeVisible();
+    const toggle = chart.getByRole("button", { name: "Show data table" });
+    await h.expectFits(toggle);
+    await toggle.focus();
+    await page.keyboard.press("Enter");
+    await expect(chart.getByRole("table")).toContainText("Incomplete");
+  }
+  expect(
+    await page.evaluate(
+      () =>
+        document.getAnimations().filter((a) => a.playState === "running")
+          .length,
+    ),
+  ).toBe(0);
+  await page.emulateMedia({ reducedMotion: "no-preference" });
   await expect(page.getByRole("alert")).toHaveCount(0);
   const expectCardLayout = async (stacked) => {
     const m = await mtd.boundingBox();

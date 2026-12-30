@@ -193,7 +193,7 @@ export interface paths {
         };
         /**
          * Return month-to-date and year-to-date financial summaries
-         * @description Browser-only. Returns unfiltered month-to-date and year-to-date financial summaries through the caller-supplied device-local calendar date today (YYYY-MM-DD, 1900-01-01 through 2100-12-31) from one consistent active-data read snapshot. Excludes trashed transactions and transactions dated after today. Returns 422 monetary_overflow when any monetary aggregate exceeds ±9007199254740991 cents; percentage overflow keeps the response available with savings_rate_bps null and savings_rate_unavailable_reason overflow.
+         * @description Browser-only. Returns unfiltered month-to-date and year-to-date financial summaries plus year-to-date monthly actuals, cumulative savings starting at zero and complete-month averages through the caller-supplied device-local calendar date today (YYYY-MM-DD, 1900-01-01 through 2100-12-31) from one consistent active-data read snapshot. Excludes trashed transactions and transactions dated after today. Returns 422 monetary_overflow when any monetary aggregate exceeds ±9007199254740991 cents; percentage overflow keeps the response available with savings_rate_bps null and savings_rate_unavailable_reason overflow.
          */
         get: operations["getDashboard"];
         put?: never;
@@ -448,6 +448,35 @@ export interface components {
             /** Format: int64 */
             net_cash_flow_cents: number;
         };
+        DashboardMonth: {
+            /** @description Calendar month in YYYY-MM. */
+            month: string;
+            /** @description True when the entire calendar month falls within active history and the year-to-date selection and ends before today. */
+            complete: boolean;
+            /** Format: int64 */
+            income_cents: number;
+            /** Format: int64 */
+            net_expenses_cents: number;
+            /** Format: int64 */
+            savings_cents: number;
+            /** Format: int64 */
+            cumulative_savings_cents: number;
+        };
+        DashboardMonthlySeries: {
+            /** @description Count of whole elapsed calendar months within active history included in monthly averages. */
+            complete_month_count: number;
+            /**
+             * Format: int64
+             * @description Rounded average monthly income across complete months in cents, or null when none qualify.
+             */
+            average_income_cents: number | null;
+            /**
+             * Format: int64
+             * @description Rounded average monthly net expenses across complete months in cents, or null when none qualify.
+             */
+            average_net_expenses_cents: number | null;
+            months: components["schemas"]["DashboardMonth"][];
+        };
         DashboardSummary: {
             /** @description Validated device-local calendar date in YYYY-MM-DD. */
             today: string;
@@ -459,6 +488,7 @@ export interface components {
             history_state: components["schemas"]["DashboardHistoryState"];
             month_to_date: components["schemas"]["DashboardPeriodSummary"];
             year_to_date: components["schemas"]["DashboardPeriodSummary"];
+            monthly: components["schemas"]["DashboardMonthlySeries"];
         };
         /** @description Field error codes: name (required, too_long, invalid_name, category_exists, category_archived, counterparty_exists), group (required, invalid_group), type (required, invalid_type), amount_cents (required, out_of_range), currency (required, invalid_currency), transaction_date (required, invalid_date, out_of_range), category_id (required, invalid_category), counterparty_id (required, invalid_counterparty), counterparty_name (required, too_long, invalid_name), notes (too_long, invalid_notes), date_from (invalid_date, out_of_range), date_to (invalid_date, out_of_range, invalid_range), sort_by (invalid_sort_by), sort_dir (invalid_sort_dir), page (out_of_range), page_size (out_of_range), today (required, invalid_date, out_of_range). */
         FieldError: {

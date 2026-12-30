@@ -21,6 +21,21 @@ func toGeneratedPeriod(p reports.PeriodSummary) generated.DashboardPeriodSummary
 	return out
 }
 
+func toGeneratedMonthly(m reports.MonthlySeries) generated.DashboardMonthlySeries {
+	months := make([]generated.DashboardMonth, len(m.Months))
+	for i, pt := range m.Months {
+		months[i] = generated.DashboardMonth{
+			Month: pt.Month, Complete: pt.Complete, IncomeCents: pt.IncomeCents,
+			NetExpensesCents: pt.NetExpensesCents, SavingsCents: pt.SavingsCents,
+			CumulativeSavingsCents: pt.CumulativeSavingsCents,
+		}
+	}
+	return generated.DashboardMonthlySeries{
+		CompleteMonthCount: m.CompleteMonthCount, AverageIncomeCents: m.AverageIncomeCents,
+		AverageNetExpensesCents: m.AverageNetExpensesCents, Months: months,
+	}
+}
+
 func (h *Handler) GetDashboard(w http.ResponseWriter, r *http.Request) {
 	if _, err := h.auth.Session(r); err != nil {
 		writeProblem(w, err)
@@ -48,5 +63,6 @@ func (h *Handler) GetDashboard(w http.ResponseWriter, r *http.Request) {
 		Today: summary.Today, Currency: generated.DashboardSummaryCurrency(summary.Currency),
 		HistoryState: generated.DashboardHistoryState(summary.HistoryState),
 		MonthToDate:  toGeneratedPeriod(summary.MonthToDate), YearToDate: toGeneratedPeriod(summary.YearToDate),
+		Monthly: toGeneratedMonthly(summary.Monthly),
 	})
 }

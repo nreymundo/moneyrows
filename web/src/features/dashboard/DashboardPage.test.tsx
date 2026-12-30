@@ -1,4 +1,4 @@
-import { screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import {
@@ -7,6 +7,7 @@ import {
   localTodayISO,
   msUntilNextLocalMidnight,
 } from "../../shared/formatting/format.ts";
+import { MonthlyTooltip } from "./DashboardPage.tsx";
 import {
   cleanupAppTest,
   emptyDash,
@@ -96,6 +97,9 @@ it("dashboard: exact formatting, states, overflow, return and local midnight ref
   vi.setSystemTime(new Date(2026, 5, 12, 23, 59, 55, 0));
   focusWindow();
   await screen.findByText(/only future-dated transactions/i);
+  expect(screen.getByRole("status").textContent).toMatch(
+    /0 complete months.*Income —.*Net expenses —/s,
+  );
   expect(dashCalls).toHaveLength(2);
 
   dashResponse = () => jsonRes(emptyDash("2026-06-13", "empty"));
@@ -184,4 +188,90 @@ it("dashboard: exact formatting, states, overflow, return and local midnight ref
   expect(screen.queryByText("€999.00")).toBeNull();
   expect(screen.getAllByText("€1,000.00")).toHaveLength(2);
   expect(screen.getAllByText("60.00%")).toHaveLength(2);
+  const mk = (month: string, complete: boolean, ...n: number[]) => ({
+    month,
+    complete,
+    income_cents: n[0] ?? 0,
+    net_expenses_cents: n[1] ?? 0,
+    savings_cents: n[2] ?? 0,
+    cumulative_savings_cents: n[3] ?? 0,
+  });
+  const lim = 9_007_199_254_740_991;
+  dashResponse = () =>
+    jsonRes(
+      emptyDash(
+        "2026-06-12",
+        "active",
+        {},
+        { start_date: "2026-03-17", savings_cents: 29_901 },
+        {
+          complete_month_count: 2,
+          average_income_cents: 50_000,
+          average_net_expenses_cents: -1_001,
+          months: [
+            mk("2026-03", false, 100_000, 80_000, 20_000, 20_000),
+            mk("2026-04", true, 100_000, -2_001, 102_001, 122_001),
+            mk("2026-05", true, 0, 0, 0, 122_001),
+            mk("2026-06", false, 0, 92_100, -92_100, 29_901),
+          ],
+        },
+      ),
+    );
+  focusWindow();
+  const sec = async (name: string) =>
+    (await screen.findByRole("heading", { name })).closest("section")!;
+  const ieSec = await sec("Monthly income vs net expenses");
+  const cumSec = await sec("Cumulative savings");
+  expect(ieSec.textContent).toMatch(
+    /2 complete months.*€500\.00.*-€10\.01.*Dashed line.*Incomplete month/s,
+  );
+  expect(cumSec.textContent).toMatch(
+    /Starts at €0\.00 on 17\/03\/2026.*without an average line/i,
+  );
+  for (const [s, re] of [
+    [ieSec, /Mar 2026.*Incomplete.*Apr 2026.*-€20\.01.*May 2026.*€0\.00/s],
+    [cumSec, /€1,220\.01.*-€921\.00.*€299\.01/s],
+  ] as const) {
+    await user.click(within(s).getByRole("button", { name: /data table/i }));
+    expect(within(s).getByRole("table").textContent).toMatch(re);
+  }
+  expect(within(ieSec).getByRole("table").textContent).not.toMatch(
+    /Jan 2026|Feb 2026/,
+  );
+  const tip = render(
+    <>
+      <MonthlyTooltip
+        active
+        kind="ie"
+        startDate="2026-03-17"
+        payload={[{ payload: { raw: mk("2026-04", false, lim, -lim, 0, 0) } }]}
+      />
+      <MonthlyTooltip
+        active
+        kind="cum"
+        startDate="2026-03-17"
+        payload={[{ payload: { start: true } }]}
+      />
+    </>,
+  );
+  expect(tip.container.textContent).toMatch(
+    /Apr 2026 · Incomplete.*€90,071,992,547,409\.91.*-€90,071,992,547,409\.91.*Start \(17\/03\/2026\).*€0\.00/s,
+  );
+
+  dashResponse = () =>
+    jsonRes(
+      emptyDash(
+        "2026-01-15",
+        "active",
+        {},
+        { start_date: "2026-01-01" },
+        {
+          months: [mk("2026-01", false, 0, 1_500, -1_500, -1_500)],
+        },
+      ),
+    );
+  focusWindow();
+  await within(ieSec).findByText(/average lines omitted/i);
+  expect(ieSec.textContent).toMatch(/0 complete months.*—.*—/s);
+  expect(within(ieSec).getByRole("table").textContent).toMatch(/Jan 2026/);
 });
