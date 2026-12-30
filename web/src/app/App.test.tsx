@@ -1069,12 +1069,6 @@ it("transactions: edit, archived, 412, removal, uncertain and late response", as
   let releasePut: (() => void) | null = null;
   let firstPut = "";
   const okTx = () => jsonRes(tx, 200, { ETag: tx.etag });
-  const page = () =>
-    jsonRes(
-      mode === "404"
-        ? { transactions: [], page: 1, page_size: 25, total_count: 0 }
-        : { transactions: [tx], page: 1, page_size: 25, total_count: 1 },
-    );
   vi.stubGlobal("fetch", async (req: Request) => {
     const p = new URL(req.url).pathname;
     if (p === "/api/v1/session") return jsonRes({ csrf_token: "c-1" });
@@ -1090,16 +1084,20 @@ it("transactions: edit, archived, 412, removal, uncertain and late response", as
         return jsonRes({ id: "x" }, 201);
       }
       counts.list += 1;
-      return page();
+      const rows = mode === "404" ? [] : [tx];
+      return jsonRes({
+        transactions: rows,
+        page: 1,
+        page_size: 25,
+        total_count: rows.length,
+      });
     }
     if (req.method === "GET") {
-      if (get429) {
-        get429 = false;
-        return jsonRes({ code: "too_many_requests" }, 429, {
-          "Retry-After": "2",
-        });
-      }
-      return okTx();
+      if (!get429) return okTx();
+      get429 = false;
+      return jsonRes({ code: "too_many_requests" }, 429, {
+        "Retry-After": "2",
+      });
     }
     counts.put += 1;
     const b = (await req.json()) as Record<string, unknown>;
@@ -1143,10 +1141,8 @@ it("transactions: edit, archived, 412, removal, uncertain and late response", as
   const { list: bList, sug: bSug } = counts;
   await saveAs("ok");
   await closed();
-  expect([document.activeElement, firstPut]).toEqual([
-    roleBtn("Edit"),
-    `"2":refund:${tx.category_id}`,
-  ]);
+  expect(document.activeElement).toBe(roleBtn("Edit"));
+  expect(firstPut).toBe(`"2":refund:${tx.category_id}`);
   await waitFor(() =>
     expect([
       counts.list > bList,
@@ -1180,8 +1176,10 @@ it("transactions: edit, archived, 412, removal, uncertain and late response", as
 
   const amt = q("Amount (EUR)");
   set(amt, "50.00");
+  const before503 = counts.list;
   await saveAs("503");
   const refBtn = await findBtn("Refresh transaction");
+  await waitFor(() => expect(counts.list).toBeGreaterThan(before503));
   expect(amt.disabled).toBe(true);
   await router.navigate(-1);
   await actDialog(user, /abandon/i, "Cancel", abandonRe);
@@ -1202,6 +1200,8 @@ it("transactions: edit, archived, 412, removal, uncertain and late response", as
   await closed();
 
   await openEdit();
+  await user.type(q("Merchant"), "{Backspace}t");
+  expect(unloadPrevented()).toBe(true);
   set(q("Amount (EUR)"), "66.00");
   holdPut = true;
   await saveAs("ok");
@@ -1223,12 +1223,10 @@ it("transactions: edit, archived, 412, removal, uncertain and late response", as
   await waitFor(() => expect(dlgBtn("Save changes").disabled).toBe(false));
   await saveAs("404");
   await within(dlg).findByText(/removed/i);
-  expect([
-    q("Amount (EUR)").value,
+  expect(
     within(dlg).queryByRole("button", { name: "Save changes" }),
-    counts.post,
-    unloadPrevented(),
-  ]).toEqual(["123.00", null, 0, true]);
+  ).toBeNull();
+  expect([counts.post, unloadPrevented()]).toEqual([0, true]);
   await user.click(dlgBtn("Close"));
   await actDialog(user, /discard unsaved changes/i, "Keep editing");
   expect(q("Amount (EUR)").value).toBe("123.00");

@@ -502,7 +502,8 @@ export default function EntryForm(p: {
     (retainedCat?.id === catId ? retainedCat : undefined);
   const selectedArchived = Boolean(selectedCat && selectedCat === retainedCat);
   const editOnDraft = p.edit?.onDraftChange;
-  const editDirty = form.isDirty();
+  const editDirty =
+    form.isDirty() || Boolean(p.edit && selectedCp?.id !== p.edit.initialCp.id);
   const catText = (name: string, archived: boolean) =>
     archived ? (
       <>

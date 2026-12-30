@@ -29,6 +29,14 @@ type Body = S["CreateTransactionRequest"];
 type Phase = "edit" | "uncertain" | "conflict" | "reapply" | "removed";
 type Cfg = Omit<ComponentProps<typeof ConfirmModal>, "opened" | "onCancel">;
 const formatNotes = (v: string) => (v ? `"${v}"` : "Empty");
+const sameCounterparty = (
+  tx: S["Transaction"],
+  id?: string | null,
+  name = "",
+) =>
+  id
+    ? tx.counterparty_id === id
+    : normName(tx.counterparty_name) === normName(name);
 const diffRows = (
   saved: S["Transaction"],
   draft: EditDraft,
@@ -40,14 +48,9 @@ const diffRows = (
   const savedCategory = `${saved.category_name}${saved.category_archived ? " (Archived)" : ""}`;
   const savedNotes = formatNotes(saved.notes);
   const draftNotes = formatNotes(draft.notes);
-  const cpChanged =
-    draft.cpId !== null
-      ? saved.counterparty_id !== draft.cpId
-      : normName(saved.counterparty_name) !== draft.cpName;
+  const cpChanged = !sameCounterparty(saved, draft.cpId, draft.cpName);
   const draftCp =
-    cpChanged &&
-    draft.cpId !== null &&
-    normName(saved.counterparty_name) === normName(draft.cpName)
+    cpChanged && normName(saved.counterparty_name) === normName(draft.cpName)
       ? `${draft.cpName} (different counterparty)`
       : draft.cpName;
   const rows: Array<[string, string, string, boolean?]> = [
@@ -66,9 +69,7 @@ const sameBody = (tx: S["Transaction"], b: Body) =>
   tx.transaction_date === b.transaction_date &&
   tx.category_id === b.category_id &&
   tx.notes === (b.notes ?? "") &&
-  (b.counterparty_id
-    ? tx.counterparty_id === b.counterparty_id
-    : normName(tx.counterparty_name) === normName(b.counterparty_name ?? ""));
+  sameCounterparty(tx, b.counterparty_id, b.counterparty_name);
 
 export default function EditTransactionModal(
   p: EntrySessionProps & {
@@ -99,12 +100,12 @@ export default function EditTransactionModal(
   }, []);
   const valid = p.sessionState === "valid";
   const group = TYPES[txType][1];
+  const targetTx = latestTx ?? baseTx;
   const retainedCat =
-    baseTx.category_archived && baseTx.category_group === group
-      ? { id: baseTx.category_id, name: baseTx.category_name, group }
+    targetTx.category_archived && targetTx.category_group === group
+      ? { id: targetTx.category_id, name: targetTx.category_name, group }
       : null;
   const params = { path: { transaction_id: baseTx.id } };
-  const targetTx = latestTx ?? baseTx;
   const err = (m: string) => setMsg(["err", m]);
   const run = async (fn: () => Promise<void>) => {
     setBusy(true);
@@ -117,7 +118,7 @@ export default function EditTransactionModal(
   };
   const common = (res: Response) => {
     const c = res.status;
-    if (c === 200 || c === 404 || (c === 412 && !mounted.current))
+    if (c === 200 || c === 404 || ((c === 412 || c >= 500) && !mounted.current))
       p.onInvalidate();
     if (!mounted.current) return true;
     if (c === 404) {
@@ -136,6 +137,7 @@ export default function EditTransactionModal(
     return false;
   };
   const markUncertain = (b: Body) => {
+    p.onInvalidate();
     if (!mounted.current) return;
     setLastBody(b);
     setPhase("uncertain");
