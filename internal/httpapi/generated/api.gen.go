@@ -133,6 +133,24 @@ func (e ReferenceKind) Valid() bool {
 	}
 }
 
+// Defines values for ReportCategoryGroup.
+const (
+	ReportCategoryGroupExpense ReportCategoryGroup = "expense"
+	ReportCategoryGroupIncome  ReportCategoryGroup = "income"
+)
+
+// Valid indicates whether the value is a known member of the ReportCategoryGroup enum.
+func (e ReportCategoryGroup) Valid() bool {
+	switch e {
+	case ReportCategoryGroupExpense:
+		return true
+	case ReportCategoryGroupIncome:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ReportPeriod.
 const (
 	AllTime      ReportPeriod = "all_time"
@@ -487,10 +505,13 @@ type ManagedReference struct {
 
 // PeriodReport defines model for PeriodReport.
 type PeriodReport struct {
-	Averages ReportAverages       `json:"averages"`
-	Currency PeriodReportCurrency `json:"currency"`
-	EndDate  *string              `json:"end_date"`
-	Months   []DashboardMonth     `json:"months"`
+	Averages ReportAverages `json:"averages"`
+
+	// Categories Active-in-period categories plus unarchived categories without activity (count zero).
+	Categories []ReportCategory     `json:"categories"`
+	Currency   PeriodReportCurrency `json:"currency"`
+	EndDate    *string              `json:"end_date"`
+	Months     []DashboardMonth     `json:"months"`
 
 	// Period Supported P0 reporting period preset.
 	Period    ReportPeriod `json:"period"`
@@ -548,6 +569,28 @@ type ReportAverages struct {
 	RefundsCents        *int64 `json:"refunds_cents"`
 	SavingsCents        *int64 `json:"savings_cents"`
 }
+
+// ReportCategory defines model for ReportCategory.
+type ReportCategory struct {
+	Archived bool `json:"archived"`
+
+	// AverageCents Monthly average over the same complete months as the report.
+	AverageCents *int64 `json:"average_cents"`
+
+	// Count All contributing active transactions including partial months.
+	Count int64               `json:"count"`
+	Group ReportCategoryGroup `json:"group"`
+	Name  string              `json:"name"`
+
+	// ShareBps Independently rounded share of positive net totals within this group. Null for negative totals or no positive totals.
+	ShareBps *int64 `json:"share_bps"`
+
+	// TotalCents Income or expenses less refunds.
+	TotalCents int64 `json:"total_cents"`
+}
+
+// ReportCategoryGroup defines model for ReportCategory.Group.
+type ReportCategoryGroup string
 
 // ReportPeriod Supported P0 reporting period preset.
 type ReportPeriod string

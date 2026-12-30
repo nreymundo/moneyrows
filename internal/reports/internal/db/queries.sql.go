@@ -7,7 +7,66 @@ package db
 
 import (
 	"context"
+	"database/sql"
 )
+
+const categoryActivity = `-- name: CategoryActivity :many
+SELECT c.id, c.name, c.category_group, c.archived_at,
+  CAST(COALESCE(SUBSTR(t.transaction_date, 1, 7), '') AS TEXT) AS month,
+  CAST(COALESCE(t.transaction_type, '') AS TEXT) AS kind,
+  COUNT(t.id) AS transaction_count,
+  CAST(COALESCE(SUM(t.amount_cents), 0) AS INTEGER) AS total_cents
+FROM categories c
+LEFT JOIN transactions t ON t.category_id = c.id AND t.deleted_at IS NULL
+  AND t.transaction_date BETWEEN ?1 AND ?2
+WHERE c.category_group IN ('income', 'expense')
+  AND (c.archived_at IS NULL OR t.id IS NOT NULL)
+GROUP BY c.id, month, t.transaction_type
+ORDER BY c.category_group, c.normalized_name
+`
+
+type CategoryActivityRow struct {
+	ID               string
+	Name             string
+	CategoryGroup    string
+	ArchivedAt       sql.NullInt64
+	Month            string
+	Kind             string
+	TransactionCount int64
+	TotalCents       int64
+}
+
+func (q *Queries) CategoryActivity(ctx context.Context, startDate string, endDate string) ([]CategoryActivityRow, error) {
+	rows, err := q.db.QueryContext(ctx, categoryActivity, startDate, endDate)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CategoryActivityRow
+	for rows.Next() {
+		var i CategoryActivityRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.CategoryGroup,
+			&i.ArchivedAt,
+			&i.Month,
+			&i.Kind,
+			&i.TransactionCount,
+			&i.TotalCents,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
 
 const getActiveDateBounds = `-- name: GetActiveDateBounds :one
 SELECT

@@ -635,6 +635,32 @@ export interface components {
             /** Format: int64 */
             net_cash_flow_cents: number | null;
         };
+        ReportCategory: {
+            name: string;
+            /** @enum {string} */
+            group: "income" | "expense";
+            archived: boolean;
+            /**
+             * Format: int64
+             * @description Income or expenses less refunds.
+             */
+            total_cents: number;
+            /**
+             * Format: int64
+             * @description Monthly average over the same complete months as the report.
+             */
+            average_cents: number | null;
+            /**
+             * Format: int64
+             * @description Independently rounded share of positive net totals within this group. Null for negative totals or no positive totals.
+             */
+            share_bps: number | null;
+            /**
+             * Format: int64
+             * @description All contributing active transactions including partial months.
+             */
+            count: number;
+        };
         PeriodReport: {
             today: string;
             /** @enum {string} */
@@ -645,6 +671,8 @@ export interface components {
             end_date: string | null;
             totals: components["schemas"]["ReportTotals"];
             averages: components["schemas"]["ReportAverages"];
+            /** @description Active-in-period categories plus unarchived categories without activity (count zero). */
+            categories: components["schemas"]["ReportCategory"][];
             months: components["schemas"]["DashboardMonth"][];
         };
         /** @description Field error codes: name (required, too_long, invalid_name, category_exists, category_archived, counterparty_exists), group (required, invalid_group), type (required, invalid_type), amount_cents (required, out_of_range), currency (required, invalid_currency), transaction_date (required, invalid_date, out_of_range), category_id (required, invalid_category), counterparty_id (required, invalid_counterparty), counterparty_name (required, too_long, invalid_name), notes (too_long, invalid_notes), date_from (invalid_date, out_of_range), date_to (invalid_date, out_of_range, invalid_range), sort_by (invalid_sort_by), sort_dir (invalid_sort_dir), page (out_of_range), page_size (out_of_range), today (required, invalid_date, out_of_range), period (required, invalid_period), start_date (required, invalid_date, out_of_range), end_date (required, invalid_date, out_of_range, invalid_range). */
