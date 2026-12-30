@@ -3,6 +3,7 @@ import { useForm } from "@mantine/form";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   useEffect,
+  useId,
   useRef,
   useState,
   type FormEvent,
@@ -15,6 +16,7 @@ import EntryForm, {
   ACCESS_DENIED_MSG,
   ConfirmModal,
   validateName,
+  type ConfirmedEntry,
   type DraftState,
   type EditAdapter,
 } from "./EntryForm.tsx";
@@ -83,6 +85,8 @@ export type EntrySessionProps = {
 };
 
 type Props = EntrySessionProps & {
+  onConfirmed?: (c: ConfirmedEntry) => void;
+  onNextDraft?: () => void;
   edit?: {
     txType: TransactionType;
     onTypeChange: (next: TransactionType) => void;
@@ -95,6 +99,7 @@ type Props = EntrySessionProps & {
 
 export default function EntryCategories(p: Props) {
   const qc = useQueryClient();
+  const catHeadingId = useId();
   const [localTxType, setLocalTxType] = useState<TransactionType>("expense");
   const txType = p.edit ? p.edit.txType : localTxType;
   const setTxType = p.edit ? p.edit.onTypeChange : setLocalTxType;
@@ -432,13 +437,12 @@ export default function EntryCategories(p: Props) {
         onDraftStateChange={setTxState}
         onSessionRefresh={p.onSessionRefresh}
         onSessionExpired={p.onSessionExpired}
+        onConfirmed={p.edit ? undefined : p.onConfirmed}
+        onNextDraft={p.edit ? undefined : p.onNextDraft}
         edit={p.edit?.adapter}
       />
-      <section
-        hidden={Boolean(p.edit)}
-        aria-labelledby="create-category-heading"
-      >
-        <h2 id="create-category-heading">Create category</h2>
+      <section hidden={Boolean(p.edit)} aria-labelledby={catHeadingId}>
+        <h2 id={catHeadingId}>Create category</h2>
         <form noValidate onSubmit={onSubmit}>
           <Stack gap="sm">
             {valid && uncertain && (

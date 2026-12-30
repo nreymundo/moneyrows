@@ -84,6 +84,35 @@ const rowAction = async (page, isPhone, cpName, label) => {
     await row.getByRole("button", { name: new RegExp(cpName) }).click();
   return btn;
 };
+const editInOtherSession = async (playwright, baseURL, id, cents, notes) => {
+  const other = await playwright.request.newContext({ baseURL });
+  try {
+    await other.get("/auth/login?return_to=/transactions");
+    const [{ csrf_token }, tx] = await Promise.all([
+      other.get("/api/v1/session").then((r) => r.json()),
+      other.get(`/api/v1/transactions/${id}`).then((r) => r.json()),
+    ]);
+    const put = await other.put(`/api/v1/transactions/${id}`, {
+      headers: {
+        "If-Match": tx.etag,
+        "X-CSRF-Token": csrf_token,
+        Origin: new URL(baseURL).origin,
+      },
+      data: {
+        type: tx.type,
+        amount_cents: cents,
+        currency: "EUR",
+        transaction_date: tx.transaction_date,
+        category_id: tx.category_id,
+        counterparty_id: tx.counterparty_id,
+        notes,
+      },
+    });
+    expect(put.status()).toBe(200);
+  } finally {
+    await other.dispose();
+  }
+};
 
 test("sign-in and logout journey", async ({ page, request }, { project }) => {
   const heading = (name) => page.getByRole("heading", { name });
@@ -277,9 +306,15 @@ test("record expense, recents, searchable category sheet, rotation and 44px cont
 
 test("recover from lost save response after commit without duplicating", async ({
   page,
+  playwright,
 }, { project }) => {
   const cat = `Recovery ${project.name}`;
   const cp = `Signal Cafe ${project.name}`;
+  let dashOnEntry = 0;
+  page.on("request", (r) => {
+    if (r.url().includes("/api/v1/dashboard") && page.url().endsWith("/entry"))
+      dashOnEntry += 1;
+  });
   await page.goto("/entry");
   await createCategory(page, cat);
   await field(page, "Amount (EUR)").fill("19.75");
@@ -320,6 +355,15 @@ test("recover from lost save response after commit without duplicating", async (
   await dlg.getByRole("button", { name: "Cancel" }).click();
   await expect(dlg).toHaveCount(0);
 
+  const baseURL = project.use.baseURL;
+  await editInOtherSession(
+    playwright,
+    baseURL,
+    committedId,
+    2400,
+    "Edited elsewhere",
+  );
+
   const [retryRes] = await Promise.all([
     page.waitForResponse(isTxPost),
     btn("Retry").click(),
@@ -335,7 +379,53 @@ test("recover from lost save response after commit without duplicating", async (
       .filter({ hasText: `Saved €19.75 at ${cp} in ${cat}.` }),
   ).toBeInViewport();
   await expect(field(page, "Amount (EUR)")).toHaveValue("");
+  await expectFits(btn("Edit original"));
+  await expectFits(btn("Delete to trash"));
   await shot(page, project, "entry-retry-confirmed");
+
+  const dbtn = (d, n) => d.getByRole("button", { name: n });
+  await btn("Edit original").click();
+  const revDlg = page.getByRole("dialog", {
+    name: "Review changes before editing",
+  });
+  for (const t of [/Current: €24\.00 · Submitted: €19\.75/, /Edited elsewhere/])
+    await expect(revDlg.getByText(t)).toBeVisible();
+  await expectNoHorizontalOverflow(page);
+  await shot(page, project, "entry-correction-review");
+  await dbtn(revDlg, "Continue to edit").click();
+
+  const editDlg = page.getByRole("dialog", { name: "Edit transaction" });
+  await editInOtherSession(
+    playwright,
+    baseURL,
+    committedId,
+    2550,
+    "After review edit",
+  );
+  await field(editDlg, "Amount (EUR)").fill("26.50");
+  await dbtn(editDlg, "Save changes").click();
+  await expect(editDlg.getByText(/€25\.50/)).toBeVisible();
+  await expect(field(editDlg, "Amount (EUR)")).toHaveValue("26.50");
+  for (const n of ["Review my changes", "Apply my changes"])
+    await dbtn(editDlg, n).click();
+  await btn("Confirm reapply").click();
+  await expect(editDlg).toHaveCount(0);
+  await expect(page).toHaveURL(/\/entry$/);
+  await expect(
+    page.getByRole("status").filter({ hasText: "€26.50" }),
+  ).toBeVisible();
+  await expect(btn("Edit original")).toBeFocused();
+
+  await btn("Delete to trash").click();
+  await dbtn(
+    page.getByRole("dialog", { name: "Move transaction to trash?" }),
+    "Confirm delete to trash",
+  ).click();
+  await expect(
+    page.getByRole("status").filter({ hasText: "Transaction moved to trash." }),
+  ).toBeVisible();
+  await expect(btn("Edit original")).toHaveCount(0);
+  expect(dashOnEntry).toBe(0);
 });
 
 test("browse transactions: inclusive range, clear, empty, responsive sort/expand and resize", async ({
@@ -572,31 +662,13 @@ test("journey 4: create, edit with conflict, trash, restore, trash and permanent
   await shot(page, project, "transactions-edit");
   await field(dlg, "Amount (EUR)").fill("60.00");
   await field(dlg, "Notes").fill("Session A edit");
-  const baseURL = project.use.baseURL;
-  const other = await playwright.request.newContext({ baseURL });
-  await other.get("/auth/login?return_to=/transactions");
-  const [{ csrf_token }, tx] = await Promise.all([
-    other.get("/api/v1/session").then((r) => r.json()),
-    other.get(`/api/v1/transactions/${id}`).then((r) => r.json()),
-  ]);
-  const putB = await other.put(`/api/v1/transactions/${id}`, {
-    headers: {
-      "If-Match": tx.etag,
-      "X-CSRF-Token": csrf_token,
-      Origin: new URL(baseURL).origin,
-    },
-    data: {
-      type: tx.type,
-      amount_cents: 5100,
-      currency: "EUR",
-      transaction_date: tx.transaction_date,
-      category_id: tx.category_id,
-      counterparty_id: tx.counterparty_id,
-      notes: "Session B edit",
-    },
-  });
-  expect(putB.status()).toBe(200);
-  await other.dispose();
+  await editInOtherSession(
+    playwright,
+    project.use.baseURL,
+    id,
+    5100,
+    "Session B edit",
+  );
   await dbtn("Save changes").click();
   for (const t of [/changed in another session/i, /€51\.00/, /Session B edit/])
     await expect(dlg.getByText(t)).toBeVisible();

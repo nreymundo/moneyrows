@@ -18,6 +18,7 @@ import { TYPES, type EntrySessionProps } from "../entry/EntryCategories.tsx";
 import {
   ACCESS_DENIED_MSG,
   ConfirmModal,
+  invalidateTransactionViews,
   parseDate,
   validateDate,
   withTimeout,
@@ -190,17 +191,7 @@ export default function TransactionsPage(p: TransactionsPageProps) {
     },
   });
 
-  const invalidateAffected = () => {
-    for (const queryKey of [
-      ["transactions"],
-      ["entry-suggestions"],
-      ["dashboard"],
-      ["references"],
-    ])
-      void qc
-        .cancelQueries({ queryKey })
-        .then(() => qc.invalidateQueries({ queryKey }));
-  };
+  const invalidateAffected = () => invalidateTransactionViews(qc);
 
   const mut = useMutation({
     networkMode: "always",

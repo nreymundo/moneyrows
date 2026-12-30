@@ -114,6 +114,12 @@ func TestCreateTransactionAtomicityReplayAndBounds(t *testing.T) {
 	}
 	etag1, err := svc.TrashTransaction(ctx, res1.ID, `"1"`)
 	must(err)
+	if r, err := svc.CreateTransaction(ctx, mk(withKey(key1))); err != nil || !r.Replayed || r.ID != res1.ID || scalar("SELECT count(*) FROM transactions WHERE id=? AND deleted_at IS NOT NULL", res1.ID) != 1 {
+		t.Fatalf("replay after trash = %+v, %v", r, err)
+	}
+	if _, err := svc.GetTransaction(ctx, res1.ID); !errors.Is(err, transactions.ErrNotFound) {
+		t.Fatalf("replay resurrected trashed transaction: %v", err)
+	}
 	must(svc.DeleteTransaction(ctx, res1.ID, etag1))
 	if r, err := svc.CreateTransaction(ctx, mk(withKey(key1))); err != nil || !r.Replayed || r.ID != res1.ID || scalar("SELECT count(*) FROM transactions WHERE id=?", res1.ID) != 0 {
 		t.Fatalf("replay after delete = %+v, %v", r, err)

@@ -5,9 +5,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { NavLink, useBlocker, useLocation, useNavigate } from "react-router";
 import { api } from "../api/client.ts";
 import DashboardPage from "../features/dashboard/DashboardPage.tsx";
-import EntryCategories, {
-  type EntrySessionProps,
-} from "../features/entry/EntryCategories.tsx";
+import { type EntrySessionProps } from "../features/entry/EntryCategories.tsx";
+import EntryPage from "../features/entry/EntryPage.tsx";
 import ReferencesView from "../features/references/ReferencesView.tsx";
 import {
   ConfirmModal,
@@ -250,7 +249,7 @@ export default function App() {
           (csrf || hasDraft) && (
             <fieldset disabled={loggingOut} style={RESET_FIELDSET}>
               {path === "/entry" ? (
-                <EntryCategories {...sessionProps} />
+                <EntryPage {...sessionProps} isPhone={Boolean(isPhone)} />
               ) : path === "/references" ? (
                 <ReferencesView {...sessionProps} />
               ) : (
