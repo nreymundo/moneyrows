@@ -99,6 +99,7 @@ it("reports: periods, bookmark, invalid input, overflow, midnight, expiry and pr
   reply = () => rep({ state: "no_overlap" });
   await user.selectOptions(sel(), "last_year");
   await screen.findByText(/fall within the selected period/i);
+  expect(sel()).toBe(document.activeElement);
   await user.selectOptions(sel(), "custom");
   h.set(sIn(), "02/02/2026");
   await router.navigate(-1);

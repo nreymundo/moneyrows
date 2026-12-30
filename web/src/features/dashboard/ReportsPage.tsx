@@ -34,39 +34,46 @@ const ROWS: ReadonlyArray<readonly [string, MK]> = [
 ];
 const fd = f.formatCalendarDate;
 const iso = (v: string | null) => (v && val.parseDate(fd(v)) === v ? v : "");
-const validSearch = (search: string): string => {
-  const sp = new URLSearchParams(search);
-  const p = PERIODS.find((x) => x.value === sp.get("period"))?.value;
-  if (p !== "custom") return p ? `?period=${p}` : "";
-  const [s, e] = [iso(sp.get("start_date")), iso(sp.get("end_date"))];
-  return s && e && s <= e ? `?period=custom&start_date=${s}&end_date=${e}` : "";
+const parseSelection = (input: string | URLSearchParams) => {
+  const sp = typeof input === "string" ? new URLSearchParams(input) : input;
+  const hit = PERIODS.find((x) => x.value === sp.get("period"));
+  const period: Period = hit ? hit.value : "year_to_date";
+  const [start, end] =
+    period === "custom"
+      ? [iso(sp.get("start_date")), iso(sp.get("end_date"))]
+      : ["", ""];
+  const ready = period !== "custom" || Boolean(start && end && start <= end);
+  const query =
+    !hit || !ready
+      ? ""
+      : period === "custom"
+        ? `?period=custom&start_date=${start}&end_date=${end}`
+        : `?period=${period}`;
+  return { hit, period, start, end, ready, query };
 };
 export const pendingReport = (write?: string): string => {
   try {
     const s = sessionStorage;
     if (write !== undefined) {
-      const q = validSearch(write);
+      const q = parseSelection(write).query;
       if (q) s.setItem(PENDING_KEY, JSON.stringify([q, Date.now() + 6e5]));
       else s.removeItem(PENDING_KEY);
       return "";
     }
     const [q, exp] = JSON.parse(s.getItem(PENDING_KEY) ?? "[]") as unknown[];
     const ok = typeof exp === "number" && Date.now() <= exp;
-    const v = ok && typeof q === "string" ? validSearch(q) : "";
+    const v = ok && typeof q === "string" ? parseSelection(q).query : "";
     if (!v) s.removeItem(PENDING_KEY);
     return v;
   } catch {
     return "";
   }
 };
-function ReportFilters(p: {
-  period: Period;
+function CustomRangeForm(p: {
   start: string;
   end: string;
-  hidden: boolean;
   onApply: (next: Record<string, string>) => void;
 }) {
-  const [selected, setSelected] = useState(p.period);
   const refs = [useRef<HTMLInputElement>(null), useRef<HTMLInputElement>(null)];
   const form = useForm({
     mode: "controlled",
@@ -81,43 +88,22 @@ function ReportFilters(p: {
     ev.preventDefault();
     const r = form.validate();
     if (r.hasErrors) return refs[r.errors["start"] ? 0 : 1]?.current?.focus();
-    const { start: sv, end: evl } = form.values;
-    const [s, e] = [val.parseDate(sv), val.parseDate(evl)];
+    const [s, e] = [form.values.start, form.values.end].map(val.parseDate);
     if (s && e) p.onApply({ period: "custom", start_date: s, end_date: e });
   };
   return (
-    <form
-      id="report-filters"
-      className="dash-card"
-      hidden={p.hidden}
-      onSubmit={onSubmit}
-      noValidate
-    >
+    <form onSubmit={onSubmit} noValidate>
       <M.Group align="flex-end">
-        <M.NativeSelect
-          label="Reporting period"
-          data={PERIODS}
-          value={selected}
-          onChange={(e) => {
-            const next = e.currentTarget.value as Period;
-            setSelected(next);
-            if (next !== "custom") p.onApply({ period: next });
-          }}
-        />
-        {selected === "custom" && (
-          <>
-            {(["start", "end"] as const).map((k, i) => (
-              <M.TextInput
-                key={k}
-                ref={refs[i]}
-                label={i ? "End date" : "Start date"}
-                placeholder="DD/MM/YYYY"
-                {...form.getInputProps(k)}
-              />
-            ))}
-            <M.Button type="submit">Apply</M.Button>
-          </>
-        )}
+        {(["start", "end"] as const).map((k, i) => (
+          <M.TextInput
+            key={k}
+            ref={refs[i]}
+            label={i ? "End date" : "Start date"}
+            placeholder="DD/MM/YYYY"
+            {...form.getInputProps(k)}
+          />
+        ))}
+        <M.Button type="submit">Apply</M.Button>
       </M.Group>
     </form>
   );
@@ -130,13 +116,10 @@ export default function ReportsPage(p: {
   const [today, setToday] = useState(() => f.localTodayISO());
   const [pending] = useState(() => (params.toString() ? "" : pendingReport()));
   const restoring = Boolean(pending && !params.toString());
-  const hit = PERIODS.find((x) => x.value === params.get("period"));
-  const period: Period = hit ? hit.value : "year_to_date";
-  const [start, end] =
-    period === "custom"
-      ? [iso(params.get("start_date")), iso(params.get("end_date"))]
-      : ["", ""];
-  const ready = period !== "custom" || Boolean(start && end && start <= end);
+  const { hit, period, start, end, ready } = parseSelection(params);
+  const appliedKey = `${period}:${start}:${end}`;
+  const [sel, setSel] = useState({ key: appliedKey, period });
+  if (sel.key !== appliedKey) setSel({ key: appliedKey, period });
   const [open, setOpen] = useState(false);
   const show = !p.isPhone || open || !ready;
   useEffect(() => {
@@ -167,24 +150,40 @@ export default function ReportsPage(p: {
       {p.isPhone && (
         <M.Group justify="space-between">
           <p className="dash-as-of">{`Period: ${title}`}</p>
-          <M.Button
-            variant="default"
-            aria-expanded={show}
-            aria-controls="report-filters"
-            onClick={() => setOpen((o) => !o)}
-          >
-            {show ? "Hide filters" : "Filters"}
-          </M.Button>
+          {ready && (
+            <M.Button
+              variant="default"
+              aria-expanded={show}
+              aria-controls="report-filters"
+              onClick={() => setOpen((o) => !o)}
+            >
+              {show ? "Hide filters" : "Filters"}
+            </M.Button>
+          )}
         </M.Group>
       )}
-      <ReportFilters
-        key={`${period}:${start}:${end}`}
-        period={period}
-        start={start}
-        end={end}
-        hidden={!show}
-        onApply={setParams}
-      />
+      <div id="report-filters" className="dash-card" hidden={!show}>
+        <M.Group align="flex-end">
+          <M.NativeSelect
+            label="Reporting period"
+            data={PERIODS}
+            value={sel.period}
+            onChange={(e) => {
+              const next = e.currentTarget.value as Period;
+              setSel({ key: appliedKey, period: next });
+              if (next !== "custom") setParams({ period: next });
+            }}
+          />
+          {sel.period === "custom" && (
+            <CustomRangeForm
+              key={appliedKey}
+              start={start}
+              end={end}
+              onApply={setParams}
+            />
+          )}
+        </M.Group>
+      </div>
       {!ready || rep.isLoading || restoring ? (
         <p role="status">
           {!ready
