@@ -670,8 +670,6 @@ func TestEmptyTrashAtomicityActiveProtectionAndAssociations(t *testing.T) {
 	must, mkCat := txTestHelpers(t, svc)
 	exec := func(q string, args ...any) { _, err := db.Writer().ExecContext(ctx, q, args...); must(err) }
 
-	must(svc.EmptyTrash(ctx))
-
 	sharedCat := mkCat("Groceries", transactions.GroupExpense)
 	trashOnlyCat := mkCat("Old Dining", transactions.GroupExpense)
 	mk := func(key, catID, cp string, cents int64) txIn {

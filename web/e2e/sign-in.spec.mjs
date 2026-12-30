@@ -73,6 +73,17 @@ const submitTx = async (page) => {
   expect(res.status()).toBe(201);
   return res;
 };
+const txRow = (page, isPhone, cpName) =>
+  isPhone
+    ? page.locator("li.tx-card", { hasText: cpName })
+    : page.getByRole("table").locator("tr", { hasText: cpName });
+const rowAction = async (page, isPhone, cpName, label) => {
+  const row = txRow(page, isPhone, cpName);
+  const btn = row.getByRole("button", { name: label, exact: true });
+  if (isPhone && (await btn.count()) === 0)
+    await row.getByRole("button", { name: new RegExp(cpName) }).click();
+  return btn;
+};
 
 test("sign-in and logout journey", async ({ page, request }, { project }) => {
   const heading = (name) => page.getByRole("heading", { name });
@@ -433,20 +444,7 @@ test("browse transactions: inclusive range, clear, empty, responsive sort/expand
   await expect(page.getByText(newCp)).toBeVisible();
   await expectNoHorizontalOverflow(page);
 
-  const rowAction = async (cpName, label) => {
-    if (isPhone) {
-      const card = page.locator("li.tx-card", { hasText: cpName });
-      const btn = card.getByRole("button", { name: label, exact: true });
-      if ((await btn.count()) === 0)
-        await card.getByRole("button", { name: new RegExp(cpName) }).click();
-      return btn;
-    }
-    return page
-      .getByRole("table")
-      .locator("tr", { hasText: cpName })
-      .getByRole("button", { name: label, exact: true });
-  };
-  const trashBtn = await rowAction(oldCp, "Move to trash");
+  const trashBtn = await rowAction(page, isPhone, oldCp, "Move to trash");
   await expectFits(trashBtn);
   await trashBtn.click();
   await expect(page.getByText("Transaction moved to trash.")).toBeVisible();
@@ -457,7 +455,7 @@ test("browse transactions: inclusive range, clear, empty, responsive sort/expand
   await expect(page.getByRole("heading", { name: "Trash" })).toBeVisible();
   await expect(page.getByText(oldCp)).toBeVisible();
   await expect(page.getByRole("button", { name: /edit/i })).toHaveCount(0);
-  const restoreBtn = await rowAction(oldCp, "Restore");
+  const restoreBtn = await rowAction(page, isPhone, oldCp, "Restore");
   await expectFits(restoreBtn);
   await expectNoHorizontalOverflow(page);
   await shot(page, project, "transactions-trash");
@@ -495,7 +493,7 @@ test("browse transactions: inclusive range, clear, empty, responsive sort/expand
   );
   expect(bgTrash.status()).toBe(204);
 
-  const staleBtn = await rowAction(oldCp, "Move to trash");
+  const staleBtn = await rowAction(page, isPhone, oldCp, "Move to trash");
   await staleBtn.click();
   await expect(page.getByRole("alert")).toContainText(/changed/i);
   await expect(page.getByText(oldCp)).toHaveCount(0);
@@ -557,15 +555,8 @@ test("journey 4: create, edit with conflict, trash, restore, trash and permanent
   await pickCategory(page, cat);
   const { id } = await (await submitTx(page)).json();
   await page.getByRole("link", { name: "Transactions" }).click();
-  const row = isPhone
-    ? page.locator("li.tx-card", { hasText: cp })
-    : page.getByRole("table").locator("tr", { hasText: cp });
-  const rowBtn = async (label) => {
-    const b = row.getByRole("button", { name: label, exact: true });
-    if (isPhone && (await b.count()) === 0)
-      await row.getByRole("button", { name: new RegExp(cp) }).click();
-    return b;
-  };
+  const row = txRow(page, isPhone, cp);
+  const rowBtn = (label) => rowAction(page, isPhone, cp, label);
   const editBtn = await rowBtn("Edit");
   await editBtn.click();
   const dlg = page.getByRole("dialog", { name: "Edit transaction" });

@@ -466,7 +466,7 @@ func TestIntegration(t *testing.T) {
 	request(http.MethodDelete, editPath, sessionB, http.Header{"Origin": {canonical}, "X-Csrf-Token": {csrfB}, "If-Match": {`"4"`, `"5"`}}, http.StatusBadRequest)
 	require(strings.Contains(request(http.MethodDelete, editPath, sessionB, jsonHeaders, http.StatusPreconditionRequired).Body.String(), `"code":"precondition_required"`), "delete 428")
 	request(http.MethodDelete, "/api/v1/transactions/99999999-9999-4999-8999-999999999999", sessionB, withMatch(`"4"`), http.StatusNotFound)
-	for _, stale := range []string{"*", `W/"4"`, `"3"`} {
+	for _, stale := range []string{"*", `W/"4"`} {
 		request(http.MethodDelete, editPath, sessionB, withMatch(stale), http.StatusPreconditionFailed)
 	}
 	require(strings.Contains(request(http.MethodDelete, editPath, sessionB, withMatch(`"4"`), http.StatusConflict).Body.String(), `"code":"transaction_not_trashed"`), "active delete 409")

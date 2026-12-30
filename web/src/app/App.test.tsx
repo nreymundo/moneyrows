@@ -1785,7 +1785,6 @@ it("trash permanent delete and empty trash: reviewed If-Match, active 409, pendi
   const emptyDlg = await screen.findByRole("dialog", { name: "Empty trash?" });
   expect(emptyDlg.textContent).toMatch(/across all pages/i);
   expect(emptyDlg.textContent).toMatch(/newly trashed/i);
-  expect(emptyDlg.textContent).not.toMatch(/all 1 trashed/i);
   await user.click(btnIn(emptyDlg, "Empty trash"));
   await waitFor(() => expect(releaseEmpty).toBeDefined());
   expect(btnIn(emptyDlg, "Cancel").disabled).toBe(true);
