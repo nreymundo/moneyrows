@@ -10,13 +10,15 @@ import (
 	"database/sql"
 )
 
-const countActiveTransactions = `-- name: CountActiveTransactions :one
+const countTransactions = `-- name: CountTransactions :one
 SELECT COUNT(*) AS total_count FROM transactions t
-WHERE t.deleted_at IS NULL AND (?1 = '' OR t.transaction_date >= ?1) AND (?2 = '' OR t.transaction_date <= ?2)
+WHERE ((?1 = 0 AND t.deleted_at IS NULL) OR (?1 = 1 AND t.deleted_at IS NOT NULL))
+  AND (?2 = '' OR t.transaction_date >= ?2)
+  AND (?3 = '' OR t.transaction_date <= ?3)
 `
 
-func (q *Queries) CountActiveTransactions(ctx context.Context, dateFrom any, dateTo any) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countActiveTransactions, dateFrom, dateTo)
+func (q *Queries) CountTransactions(ctx context.Context, trash any, dateFrom any, dateTo any) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countTransactions, trash, dateFrom, dateTo)
 	var total_count int64
 	err := row.Scan(&total_count)
 	return total_count, err
@@ -200,6 +202,22 @@ func (q *Queries) GetSubmission(ctx context.Context, submissionKey string) (GetS
 	return i, err
 }
 
+const getTransactionState = `-- name: GetTransactionState :one
+SELECT revision, deleted_at FROM transactions WHERE id = ?
+`
+
+type GetTransactionStateRow struct {
+	Revision  int64
+	DeletedAt sql.NullInt64
+}
+
+func (q *Queries) GetTransactionState(ctx context.Context, id string) (GetTransactionStateRow, error) {
+	row := q.db.QueryRowContext(ctx, getTransactionState, id)
+	var i GetTransactionStateRow
+	err := row.Scan(&i.Revision, &i.DeletedAt)
+	return i, err
+}
+
 const listActiveCategories = `-- name: ListActiveCategories :many
 SELECT id, name, category_group
 FROM categories
@@ -223,89 +241,6 @@ func (q *Queries) ListActiveCategories(ctx context.Context) ([]ListActiveCategor
 	for rows.Next() {
 		var i ListActiveCategoriesRow
 		if err := rows.Scan(&i.ID, &i.Name, &i.CategoryGroup); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listActiveTransactions = `-- name: ListActiveTransactions :many
-SELECT t.id, t.transaction_type, t.amount_cents, t.currency, t.transaction_date, t.counterparty_id, cp.name AS counterparty_name, t.category_id, cat.name AS category_name, cat.category_group, cat.archived_at AS category_archived_at, t.notes, t.revision, t.created_at, t.updated_at
-FROM transactions t JOIN counterparties cp ON cp.id = t.counterparty_id JOIN categories cat ON cat.id = t.category_id
-WHERE t.deleted_at IS NULL AND (?1 = '' OR t.transaction_date >= ?1) AND (?2 = '' OR t.transaction_date <= ?2)
-ORDER BY
-  CASE WHEN ?3 = 'transaction_date' AND ?4 = 'asc'  THEN t.transaction_date END ASC,
-  CASE WHEN ?3 = 'amount_cents'     AND ?4 = 'desc' THEN t.amount_cents END DESC,
-  CASE WHEN ?3 = 'amount_cents'     AND ?4 = 'asc'  THEN t.amount_cents END ASC,
-  CASE WHEN ?3 = 'type'             AND ?4 = 'desc' THEN t.transaction_type END DESC,
-  CASE WHEN ?3 = 'type'             AND ?4 = 'asc'  THEN t.transaction_type END ASC,
-  CASE WHEN ?3 = 'counterparty'     AND ?4 = 'desc' THEN cp.normalized_name END DESC,
-  CASE WHEN ?3 = 'counterparty'     AND ?4 = 'asc'  THEN cp.normalized_name END ASC,
-  CASE WHEN ?3 = 'category'         AND ?4 = 'desc' THEN cat.normalized_name END DESC,
-  CASE WHEN ?3 = 'category'         AND ?4 = 'asc'  THEN cat.normalized_name END ASC,
-  CASE WHEN ?3 = 'transaction_date' AND ?4 = 'asc'  THEN t.created_at END ASC,
-  t.transaction_date DESC, t.created_at DESC, t.id ASC
-LIMIT ?5 OFFSET ?6
-`
-
-type ListActiveTransactionsRow struct {
-	ID                 string
-	TransactionType    string
-	AmountCents        int64
-	Currency           string
-	TransactionDate    string
-	CounterpartyID     string
-	CounterpartyName   string
-	CategoryID         string
-	CategoryName       string
-	CategoryGroup      string
-	CategoryArchivedAt sql.NullInt64
-	Notes              string
-	Revision           int64
-	CreatedAt          int64
-	UpdatedAt          int64
-}
-
-func (q *Queries) ListActiveTransactions(ctx context.Context, dateFrom any, dateTo any, sortBy any, sortDir any, pageLimit int64, pageOffset int64) ([]ListActiveTransactionsRow, error) {
-	rows, err := q.db.QueryContext(ctx, listActiveTransactions,
-		dateFrom,
-		dateTo,
-		sortBy,
-		sortDir,
-		pageLimit,
-		pageOffset,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListActiveTransactionsRow
-	for rows.Next() {
-		var i ListActiveTransactionsRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.TransactionType,
-			&i.AmountCents,
-			&i.Currency,
-			&i.TransactionDate,
-			&i.CounterpartyID,
-			&i.CounterpartyName,
-			&i.CategoryID,
-			&i.CategoryName,
-			&i.CategoryGroup,
-			&i.CategoryArchivedAt,
-			&i.Notes,
-			&i.Revision,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -475,6 +410,116 @@ func (q *Queries) ListRecentCounterparties(ctx context.Context) ([]string, error
 		return nil, err
 	}
 	return items, nil
+}
+
+const listTransactions = `-- name: ListTransactions :many
+SELECT t.id, t.transaction_type, t.amount_cents, t.currency, t.transaction_date, t.counterparty_id, cp.name AS counterparty_name, t.category_id, cat.name AS category_name, cat.category_group, cat.archived_at AS category_archived_at, t.notes, t.revision, t.created_at, t.updated_at, t.deleted_at
+FROM transactions t JOIN counterparties cp ON cp.id = t.counterparty_id JOIN categories cat ON cat.id = t.category_id
+WHERE ((?1 = 0 AND t.deleted_at IS NULL) OR (?1 = 1 AND t.deleted_at IS NOT NULL))
+  AND (?2 = '' OR t.transaction_date >= ?2)
+  AND (?3 = '' OR t.transaction_date <= ?3)
+ORDER BY
+  CASE WHEN ?1 = 1 THEN t.deleted_at END DESC,
+  CASE WHEN ?4 = 'transaction_date' AND ?5 = 'asc'  THEN t.transaction_date END ASC,
+  CASE WHEN ?4 = 'amount_cents'     AND ?5 = 'desc' THEN t.amount_cents END DESC,
+  CASE WHEN ?4 = 'amount_cents'     AND ?5 = 'asc'  THEN t.amount_cents END ASC,
+  CASE WHEN ?4 = 'type'             AND ?5 = 'desc' THEN t.transaction_type END DESC,
+  CASE WHEN ?4 = 'type'             AND ?5 = 'asc'  THEN t.transaction_type END ASC,
+  CASE WHEN ?4 = 'counterparty'     AND ?5 = 'desc' THEN cp.normalized_name END DESC,
+  CASE WHEN ?4 = 'counterparty'     AND ?5 = 'asc'  THEN cp.normalized_name END ASC,
+  CASE WHEN ?4 = 'category'         AND ?5 = 'desc' THEN cat.normalized_name END DESC,
+  CASE WHEN ?4 = 'category'         AND ?5 = 'asc'  THEN cat.normalized_name END ASC,
+  CASE WHEN ?4 = 'transaction_date' AND ?5 = 'asc'  THEN t.created_at END ASC,
+  t.transaction_date DESC, t.created_at DESC, t.id ASC
+LIMIT ?6 OFFSET ?7
+`
+
+type ListTransactionsParams struct {
+	Trash      any
+	DateFrom   any
+	DateTo     any
+	SortBy     any
+	SortDir    any
+	PageLimit  int64
+	PageOffset int64
+}
+
+type ListTransactionsRow struct {
+	ID                 string
+	TransactionType    string
+	AmountCents        int64
+	Currency           string
+	TransactionDate    string
+	CounterpartyID     string
+	CounterpartyName   string
+	CategoryID         string
+	CategoryName       string
+	CategoryGroup      string
+	CategoryArchivedAt sql.NullInt64
+	Notes              string
+	Revision           int64
+	CreatedAt          int64
+	UpdatedAt          int64
+	DeletedAt          sql.NullInt64
+}
+
+func (q *Queries) ListTransactions(ctx context.Context, arg ListTransactionsParams) ([]ListTransactionsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listTransactions,
+		arg.Trash,
+		arg.DateFrom,
+		arg.DateTo,
+		arg.SortBy,
+		arg.SortDir,
+		arg.PageLimit,
+		arg.PageOffset,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListTransactionsRow
+	for rows.Next() {
+		var i ListTransactionsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.TransactionType,
+			&i.AmountCents,
+			&i.Currency,
+			&i.TransactionDate,
+			&i.CounterpartyID,
+			&i.CounterpartyName,
+			&i.CategoryID,
+			&i.CategoryName,
+			&i.CategoryGroup,
+			&i.CategoryArchivedAt,
+			&i.Notes,
+			&i.Revision,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.DeletedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const setTransactionDeletedAt = `-- name: SetTransactionDeletedAt :exec
+UPDATE transactions
+SET deleted_at = ?, revision = revision + 1
+WHERE id = ?
+`
+
+func (q *Queries) SetTransactionDeletedAt(ctx context.Context, deletedAt sql.NullInt64, iD string) error {
+	_, err := q.db.ExecContext(ctx, setTransactionDeletedAt, deletedAt, iD)
+	return err
 }
 
 const updateCategory = `-- name: UpdateCategory :exec

@@ -92,6 +92,66 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/transactions/trash": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List trashed transactions
+         * @description Browser-only. Returns read-only trashed transactions in paginated, deterministically ordered result sets: newest deleted_at first with transaction_date descending, created_at descending, and id ascending ties. Each item includes deleted_at, its opaque reviewed revision etag (independent of updated_at), and whether its category is archived.
+         */
+        get: operations["listTrashedTransactions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/transactions/{id}/trash": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Move a transaction to trash
+         * @description Browser-only. Moves an active transaction into indefinitely retained read-only trash, advancing its opaque revision ETag and setting deleted_at without changing created_at or updated_at. Requires If-Match with the reviewed strong revision ETag (missing returns 428 precondition_required, stale returns 412 precondition_failed, already trashed with current ETag returns 409 transaction_trashed).
+         */
+        post: operations["trashTransaction"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/transactions/{id}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Restore a transaction from trash
+         * @description Browser-only. Restores a trashed transaction back to active status with its original associations (including archived categories), advancing its opaque revision ETag and clearing deleted_at without changing created_at or updated_at. Requires If-Match with the reviewed strong revision ETag (missing returns 428 precondition_required, stale returns 412 precondition_failed, already active with current ETag returns 409 transaction_not_trashed).
+         */
+        post: operations["restoreTransaction"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/entry-suggestions": {
         parameters: {
             query?: never;
@@ -273,6 +333,11 @@ export interface components {
              * @description UTC RFC 3339 last modification timestamp ending in Z.
              */
             updated_at: string;
+            /**
+             * Format: date-time
+             * @description UTC RFC 3339 deletion timestamp ending in Z; present only on trashed transactions and omitted on active transactions.
+             */
+            deleted_at?: string;
         };
         TransactionList: {
             transactions: components["schemas"]["Transaction"][];
@@ -304,7 +369,7 @@ export interface components {
             field: string;
             code: string;
         };
-        /** @description RFC 9457 problem details. Status/code: 400 invalid_request, 401 unauthorized, 403 forbidden, 404 not_found, 409 category_exists, category_archived, category_in_use, counterparty_exists, counterparty_in_use, or idempotency_conflict, 412 precondition_failed, 413 payload_too_large, 415 unsupported_media_type, 422 validation_failed, 428 precondition_required, 503 service_unavailable. */
+        /** @description RFC 9457 problem details. Status/code: 400 invalid_request, 401 unauthorized, 403 forbidden, 404 not_found, 409 category_exists, category_archived, category_in_use, counterparty_exists, counterparty_in_use, idempotency_conflict, transaction_trashed or transaction_not_trashed, 412 precondition_failed, 413 payload_too_large, 415 unsupported_media_type, 422 validation_failed, 428 precondition_required, 503 service_unavailable. */
         Problem: {
             /** Format: uri */
             type: string;
@@ -508,6 +573,103 @@ export interface operations {
             413: components["responses"]["ProblemResponse"];
             415: components["responses"]["ProblemResponse"];
             422: components["responses"]["ProblemResponse"];
+            default: components["responses"]["ProblemResponse"];
+        };
+    };
+    listTrashedTransactions: {
+        parameters: {
+            query?: {
+                /** @description 1-indexed page number; defaults to 1. */
+                page?: number;
+                /** @description Page size (1 through 100); defaults to 25. */
+                page_size?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Paginated read-only trashed transactions. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransactionList"];
+                };
+            };
+            400: components["responses"]["ProblemResponse"];
+            401: components["responses"]["ProblemResponse"];
+            422: components["responses"]["ProblemResponse"];
+            default: components["responses"]["ProblemResponse"];
+        };
+    };
+    trashTransaction: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Reviewed strong revision ETag from the transaction being trashed. */
+                "If-Match": string;
+            };
+            path: {
+                /** @description Canonical lowercase UUIDv4 transaction identifier. */
+                id: components["schemas"]["UUIDv4"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Transaction moved to trash. */
+            204: {
+                headers: {
+                    /** @description Updated strong revision ETag. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["ProblemResponse"];
+            401: components["responses"]["ProblemResponse"];
+            403: components["responses"]["ProblemResponse"];
+            404: components["responses"]["ProblemResponse"];
+            409: components["responses"]["ProblemResponse"];
+            412: components["responses"]["ProblemResponse"];
+            428: components["responses"]["ProblemResponse"];
+            default: components["responses"]["ProblemResponse"];
+        };
+    };
+    restoreTransaction: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Reviewed strong revision ETag from the trashed transaction being restored. */
+                "If-Match": string;
+            };
+            path: {
+                /** @description Canonical lowercase UUIDv4 transaction identifier. */
+                id: components["schemas"]["UUIDv4"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Transaction restored to active status. */
+            204: {
+                headers: {
+                    /** @description Updated strong revision ETag. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["ProblemResponse"];
+            401: components["responses"]["ProblemResponse"];
+            403: components["responses"]["ProblemResponse"];
+            404: components["responses"]["ProblemResponse"];
+            409: components["responses"]["ProblemResponse"];
+            412: components["responses"]["ProblemResponse"];
+            428: components["responses"]["ProblemResponse"];
             default: components["responses"]["ProblemResponse"];
         };
     };

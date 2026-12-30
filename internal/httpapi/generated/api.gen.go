@@ -252,7 +252,7 @@ type ManagedReference struct {
 	Name  string `json:"name"`
 }
 
-// Problem RFC 9457 problem details. Status/code: 400 invalid_request, 401 unauthorized, 403 forbidden, 404 not_found, 409 category_exists, category_archived, category_in_use, counterparty_exists, counterparty_in_use, or idempotency_conflict, 412 precondition_failed, 413 payload_too_large, 415 unsupported_media_type, 422 validation_failed, 428 precondition_required, 503 service_unavailable.
+// Problem RFC 9457 problem details. Status/code: 400 invalid_request, 401 unauthorized, 403 forbidden, 404 not_found, 409 category_exists, category_archived, category_in_use, counterparty_exists, counterparty_in_use, idempotency_conflict, transaction_trashed or transaction_not_trashed, 412 precondition_failed, 413 payload_too_large, 415 unsupported_media_type, 422 validation_failed, 428 precondition_required, 503 service_unavailable.
 type Problem struct {
 	// CategoryId Stable canonical lowercase UUIDv4 identifier.
 	CategoryId *UUIDv4 `json:"category_id,omitempty"`
@@ -315,6 +315,9 @@ type Transaction struct {
 	// Currency Supported ISO 4217 currency code.
 	Currency TransactionCurrency `json:"currency"`
 
+	// DeletedAt UTC RFC 3339 deletion timestamp ending in Z; present only on trashed transactions and omitted on active transactions.
+	DeletedAt *time.Time `json:"deleted_at,omitempty"`
+
 	// Etag Opaque strong HTTP ETag representing the reviewed integer revision, independent of updated_at.
 	Etag string `json:"etag"`
 
@@ -358,7 +361,7 @@ type UpdateReferenceRequest struct {
 	Name     *string `json:"name,omitempty"`
 }
 
-// ProblemResponse RFC 9457 problem details. Status/code: 400 invalid_request, 401 unauthorized, 403 forbidden, 404 not_found, 409 category_exists, category_archived, category_in_use, counterparty_exists, counterparty_in_use, or idempotency_conflict, 412 precondition_failed, 413 payload_too_large, 415 unsupported_media_type, 422 validation_failed, 428 precondition_required, 503 service_unavailable.
+// ProblemResponse RFC 9457 problem details. Status/code: 400 invalid_request, 401 unauthorized, 403 forbidden, 404 not_found, 409 category_exists, category_archived, category_in_use, counterparty_exists, counterparty_in_use, idempotency_conflict, transaction_trashed or transaction_not_trashed, 412 precondition_failed, 413 payload_too_large, 415 unsupported_media_type, 422 validation_failed, 428 precondition_required, 503 service_unavailable.
 type ProblemResponse = Problem
 
 // DeleteReferenceParams defines parameters for DeleteReference.
@@ -398,6 +401,27 @@ type CreateTransactionParams struct {
 	IdempotencyKey string `json:"Idempotency-Key"`
 }
 
+// ListTrashedTransactionsParams defines parameters for ListTrashedTransactions.
+type ListTrashedTransactionsParams struct {
+	// Page 1-indexed page number; defaults to 1.
+	Page *int `form:"page,omitempty" json:"page,omitempty"`
+
+	// PageSize Page size (1 through 100); defaults to 25.
+	PageSize *int `form:"page_size,omitempty" json:"page_size,omitempty"`
+}
+
+// RestoreTransactionParams defines parameters for RestoreTransaction.
+type RestoreTransactionParams struct {
+	// IfMatch Reviewed strong revision ETag from the trashed transaction being restored.
+	IfMatch string `json:"If-Match"`
+}
+
+// TrashTransactionParams defines parameters for TrashTransaction.
+type TrashTransactionParams struct {
+	// IfMatch Reviewed strong revision ETag from the transaction being trashed.
+	IfMatch string `json:"If-Match"`
+}
+
 // CreateCategoryJSONRequestBody defines body for CreateCategory for application/json ContentType.
 type CreateCategoryJSONRequestBody = CreateCategoryRequest
 
@@ -418,6 +442,9 @@ type ServerInterface interface {
 	GetSession(w http.ResponseWriter, r *http.Request)
 	ListTransactions(w http.ResponseWriter, r *http.Request)
 	CreateTransaction(w http.ResponseWriter, r *http.Request)
+	ListTrashedTransactions(w http.ResponseWriter, r *http.Request)
+	RestoreTransaction(w http.ResponseWriter, r *http.Request)
+	TrashTransaction(w http.ResponseWriter, r *http.Request)
 }
 
 func Register(m *http.ServeMux, baseURL string, server ServerInterface) {
@@ -427,6 +454,9 @@ func Register(m *http.ServeMux, baseURL string, server ServerInterface) {
 	m.HandleFunc(http.MethodPost+" "+baseURL+"/categories", server.CreateCategory)
 	m.HandleFunc(http.MethodGet+" "+baseURL+"/transactions", server.ListTransactions)
 	m.HandleFunc(http.MethodPost+" "+baseURL+"/transactions", server.CreateTransaction)
+	m.HandleFunc(http.MethodGet+" "+baseURL+"/transactions/trash", server.ListTrashedTransactions)
+	m.HandleFunc(http.MethodPost+" "+baseURL+"/transactions/{id}/trash", server.TrashTransaction)
+	m.HandleFunc(http.MethodPost+" "+baseURL+"/transactions/{id}/restore", server.RestoreTransaction)
 	m.HandleFunc(http.MethodGet+" "+baseURL+"/entry-suggestions", server.GetEntrySuggestions)
 	m.HandleFunc(http.MethodGet+" "+baseURL+"/references", server.ListReferences)
 	m.HandleFunc(http.MethodDelete+" "+baseURL+"/references/{kind}/{id}", server.DeleteReference)
