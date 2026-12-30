@@ -489,6 +489,7 @@ it.each([
   ["https://evil.example", "/auth/login?return_to=/"],
   ["/entry", "/auth/login?return_to=/entry"],
   ["/transactions", "/auth/login?return_to=/transactions"],
+  ["/transactions/trash", "/auth/login?return_to=/transactions/trash"],
 ])("sanitizes retry link for %s", (returnTo, expected) => {
   renderApp(`/sign-in-failed?return_to=${encodeURIComponent(returnTo)}`);
   const link = screen.getByRole("link", { name: "Retry" });
@@ -978,31 +979,30 @@ it("entry: recent counterparties, autocomplete, category sheet and stable ID tra
   expect("counterparty_id" in posts[3]).toBe(false);
 });
 
+const sampleTx1 = {
+  id: "11111111-1111-4111-8111-111111111111",
+  type: "expense" as const,
+  amount_cents: 4250,
+  currency: "EUR" as const,
+  transaction_date: "1999-12-31",
+  counterparty_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+  counterparty_name: "Corner Market",
+  category_id: "22222222-2222-4222-8222-222222222222",
+  category_name: "Old Groceries",
+  category_group: "expense" as const,
+  category_archived: true,
+  notes: "Receipt #42",
+  etag: '"2"',
+  created_at: new Date(2026, 0, 15, 23, 30, 0).toISOString(),
+  updated_at: new Date(2026, 0, 16, 8, 5, 0).toISOString(),
+};
+const sampleTx2 = {
+  ...sampleTx1,
+  id: "33333333-3333-4333-8333-333333333333",
+  counterparty_name: "Northwind GmbH",
+};
+
 it("transactions: fixed dates, local instants, archived badge, pagination and invalid focus", async () => {
-  const localCreated = new Date(2026, 0, 15, 23, 30, 0).toISOString();
-  const localUpdated = new Date(2026, 0, 16, 8, 5, 0).toISOString();
-  const tx1 = {
-    id: "11111111-1111-4111-8111-111111111111",
-    type: "expense" as const,
-    amount_cents: 4250,
-    currency: "EUR" as const,
-    transaction_date: "1999-12-31",
-    counterparty_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-    counterparty_name: "Corner Market",
-    category_id: "22222222-2222-4222-8222-222222222222",
-    category_name: "Old Groceries",
-    category_group: "expense" as const,
-    category_archived: true,
-    notes: "Receipt #42",
-    etag: '"2"',
-    created_at: localCreated,
-    updated_at: localUpdated,
-  };
-  const tx2 = {
-    ...tx1,
-    id: "33333333-3333-4333-8333-333333333333",
-    counterparty_name: "Northwind GmbH",
-  };
   vi.stubGlobal("fetch", (req: Request) => {
     const u = new URL(req.url);
     if (u.pathname === "/api/v1/session")
@@ -1012,7 +1012,7 @@ it("transactions: fixed dates, local instants, archived badge, pagination and in
     const page = Number(u.searchParams.get("page") ?? "1");
     return Promise.resolve(
       jsonRes({
-        transactions: page === 2 ? [tx2] : [tx1],
+        transactions: page === 2 ? [sampleTx2] : [sampleTx1],
         page,
         page_size: 25,
         total_count: 26,
@@ -1202,6 +1202,151 @@ it("references: entry review, uncertain gate, conflicts, restore and 401 in moda
     window.dispatchEvent(new Event("online"));
   }
   await expectAlert(/deleted elsewhere/i);
+});
+
+it("trash: uncertain gate, cooldown across routes, truthful refresh, page clamp and delayed Entry race", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  let total = 26;
+  let failActiveGets = 0;
+  let failTrashGets = 0;
+  const pageGets: number[] = [];
+  const posts: Array<string | null> = [];
+  let nextPost: "429" | "412" | "503" | "delay" = "429";
+  let finishTrash: (() => void) | undefined;
+  let finishStaleSug: (() => void) | undefined;
+  let sugCalls = 0;
+  const staleSug = {
+    recent_counterparty_ids: [sampleTx1.counterparty_id],
+    counterparties: [{ id: sampleTx1.counterparty_id, name: "Corner Market" }],
+    recent_category_ids: { income: [], expense: [], investment: [] },
+  };
+
+  vi.stubGlobal("fetch", (req: Request) => {
+    const u = new URL(req.url);
+    if (u.pathname === "/api/v1/session")
+      return Promise.resolve(jsonRes({ csrf_token: "csrf-1" }));
+    if (u.pathname === "/api/v1/categories")
+      return Promise.resolve(jsonRes({ categories: [groceriesCat] }));
+    if (u.pathname === "/api/v1/entry-suggestions") {
+      sugCalls += 1;
+      if (sugCalls === 1)
+        return new Promise<Response>((r) => {
+          finishStaleSug = () => r(jsonRes(staleSug));
+        });
+      return Promise.resolve(jsonRes(emptySuggestions));
+    }
+    if (u.pathname === "/api/v1/transactions") {
+      const page = Number(u.searchParams.get("page") ?? "1");
+      pageGets.push(page);
+      if (failActiveGets > 0) {
+        failActiveGets -= 1;
+        return Promise.resolve(jsonRes({ code: "service_unavailable" }, 503));
+      }
+      const list = page === 2 ? (total > 25 ? [sampleTx2] : []) : [sampleTx1];
+      return Promise.resolve(
+        jsonRes({
+          transactions: list,
+          page,
+          page_size: 25,
+          total_count: total,
+        }),
+      );
+    }
+    if (u.pathname === "/api/v1/transactions/trash") {
+      if (failTrashGets > 0) {
+        failTrashGets -= 1;
+        return Promise.resolve(jsonRes({ code: "service_unavailable" }, 503));
+      }
+      return Promise.resolve(
+        jsonRes({
+          transactions: [{ ...sampleTx1, deleted_at: "2026-01-16T10:00:00Z" }],
+          page: 1,
+          page_size: 25,
+          total_count: 1,
+        }),
+      );
+    }
+    posts.push(req.headers.get("if-match"));
+    if (nextPost === "429") {
+      nextPost = "412";
+      return Promise.resolve(
+        jsonRes({ code: "too_many_requests" }, 429, { "Retry-After": "2" }),
+      );
+    }
+    if (nextPost === "412") {
+      nextPost = "503";
+      total = 25;
+      failActiveGets = 1;
+      return Promise.resolve(jsonRes({ code: "precondition_failed" }, 412));
+    }
+    if (nextPost === "503") {
+      nextPost = "delay";
+      failActiveGets = 2;
+      failTrashGets = 1;
+      return Promise.resolve(jsonRes({ code: "service_unavailable" }, 503));
+    }
+    return new Promise<Response>((r) => {
+      finishTrash = () =>
+        r(new Response(null, { status: 204, headers: { ETag: '"3"' } }));
+    });
+  });
+
+  const user = userEvent.setup();
+  const { qc } = renderApp("/transactions");
+  await screen.findByText("Corner Market");
+  await user.click(roleBtn("Next"));
+  await screen.findByText("Northwind GmbH");
+
+  await user.click(roleBtn("Move to trash"));
+  await screen.findByText(/wait 2s/i);
+  expect(roleBtn("Move to trash").disabled).toBe(true);
+  await user.click(screen.getByRole("link", { name: "Trash" }));
+  await screen.findByRole("heading", { name: "Trash" });
+  expect(roleBtn("Restore").disabled).toBe(true);
+  await user.click(screen.getByRole("link", { name: "Active" }));
+  await user.click(roleBtn("Next"));
+  await screen.findByText("Northwind GmbH");
+  await vi.advanceTimersByTimeAsync(2_000);
+  await waitFor(() => expect(roleBtn("Move to trash").disabled).toBe(false));
+
+  const getsBefore412 = pageGets.length;
+  await user.click(roleBtn("Move to trash"));
+  await screen.findByText(/could not refresh the list/i);
+  expect(screen.queryByText(/has been refreshed/i)).toBeNull();
+  expect(roleBtn("Move to trash").disabled).toBe(true);
+  expect(pageGets.slice(getsBefore412)).toEqual([2]);
+
+  await user.click(roleBtn("Retry"));
+  expect(await screen.findByText("Corner Market")).toBeTruthy();
+  expect(roleBtn("Move to trash").disabled).toBe(false);
+
+  await user.click(roleBtn("Move to trash"));
+  await screen.findByRole("button", { name: "Refresh list" });
+  expect(roleBtn("Move to trash").disabled).toBe(true);
+  await user.click(screen.getByRole("link", { name: "Trash" }));
+  await screen.findByRole("button", { name: "Refresh list" });
+  await user.click(screen.getByRole("link", { name: "Active" }));
+  await screen.findByRole("button", { name: "Refresh list" });
+  expect(roleBtn("Move to trash").disabled).toBe(true);
+
+  await user.click(roleBtn("Refresh list"));
+  await screen.findByText(/review the refreshed list/i);
+  await waitFor(() => expect(roleBtn("Move to trash").disabled).toBe(false));
+
+  await user.click(roleBtn("Move to trash"));
+  await waitFor(() => expect(finishTrash).toBeDefined());
+  await user.click(screen.getByRole("link", { name: "Entry" }));
+  await screen.findByRole("heading", { name: "New transaction" });
+  await waitFor(() => expect(finishStaleSug).toBeDefined());
+
+  finishTrash!();
+  await waitFor(() => expect(sugCalls).toBe(2));
+  finishStaleSug!();
+  await waitFor(() =>
+    expect(qc.getQueryData(["entry-suggestions"])).toEqual(emptySuggestions),
+  );
+  expect(screen.queryByRole("button", { name: "Corner Market" })).toBeNull();
+  expect(posts).toEqual(['"2"', '"2"', '"2"', '"2"']);
 });
 
 it("dashboard: exact formatting, states, overflow, return and local midnight refresh, privacy and invalidation", async () => {

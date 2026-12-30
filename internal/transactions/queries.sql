@@ -65,15 +65,20 @@ GROUP BY c.id, c.normalized_name
 ORDER BY MAX(t.created_at) DESC, c.normalized_name ASC, c.id ASC
 LIMIT 5;
 
--- name: CountActiveTransactions :one
+-- name: CountTransactions :one
 SELECT COUNT(*) AS total_count FROM transactions t
-WHERE t.deleted_at IS NULL AND (sqlc.arg(date_from) = '' OR t.transaction_date >= sqlc.arg(date_from)) AND (sqlc.arg(date_to) = '' OR t.transaction_date <= sqlc.arg(date_to));
+WHERE ((sqlc.arg(trash) = 0 AND t.deleted_at IS NULL) OR (sqlc.arg(trash) = 1 AND t.deleted_at IS NOT NULL))
+  AND (sqlc.arg(date_from) = '' OR t.transaction_date >= sqlc.arg(date_from))
+  AND (sqlc.arg(date_to) = '' OR t.transaction_date <= sqlc.arg(date_to));
 
--- name: ListActiveTransactions :many
-SELECT t.id, t.transaction_type, t.amount_cents, t.currency, t.transaction_date, t.counterparty_id, cp.name AS counterparty_name, t.category_id, cat.name AS category_name, cat.category_group, cat.archived_at AS category_archived_at, t.notes, t.revision, t.created_at, t.updated_at
+-- name: ListTransactions :many
+SELECT t.id, t.transaction_type, t.amount_cents, t.currency, t.transaction_date, t.counterparty_id, cp.name AS counterparty_name, t.category_id, cat.name AS category_name, cat.category_group, cat.archived_at AS category_archived_at, t.notes, t.revision, t.created_at, t.updated_at, t.deleted_at
 FROM transactions t JOIN counterparties cp ON cp.id = t.counterparty_id JOIN categories cat ON cat.id = t.category_id
-WHERE t.deleted_at IS NULL AND (sqlc.arg(date_from) = '' OR t.transaction_date >= sqlc.arg(date_from)) AND (sqlc.arg(date_to) = '' OR t.transaction_date <= sqlc.arg(date_to))
+WHERE ((sqlc.arg(trash) = 0 AND t.deleted_at IS NULL) OR (sqlc.arg(trash) = 1 AND t.deleted_at IS NOT NULL))
+  AND (sqlc.arg(date_from) = '' OR t.transaction_date >= sqlc.arg(date_from))
+  AND (sqlc.arg(date_to) = '' OR t.transaction_date <= sqlc.arg(date_to))
 ORDER BY
+  CASE WHEN sqlc.arg(trash) = 1 THEN t.deleted_at END DESC,
   CASE WHEN sqlc.arg(sort_by) = 'transaction_date' AND sqlc.arg(sort_dir) = 'asc'  THEN t.transaction_date END ASC,
   CASE WHEN sqlc.arg(sort_by) = 'amount_cents'     AND sqlc.arg(sort_dir) = 'desc' THEN t.amount_cents END DESC,
   CASE WHEN sqlc.arg(sort_by) = 'amount_cents'     AND sqlc.arg(sort_dir) = 'asc'  THEN t.amount_cents END ASC,
@@ -113,3 +118,11 @@ UPDATE counterparties SET name = ?, normalized_name = ?, revision = revision + 1
 
 -- name: DeleteCounterparty :exec
 DELETE FROM counterparties WHERE id = ?;
+
+-- name: GetTransactionState :one
+SELECT revision, deleted_at FROM transactions WHERE id = ?;
+
+-- name: SetTransactionDeletedAt :exec
+UPDATE transactions
+SET deleted_at = ?, revision = revision + 1
+WHERE id = ?;

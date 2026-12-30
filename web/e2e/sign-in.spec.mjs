@@ -31,6 +31,21 @@ const expectNoHorizontalOverflow = async (page) =>
         document.documentElement.clientWidth,
     ),
   ).toBe(false);
+const expectFits = async (locator) => {
+  const m = await locator.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    return {
+      w: r.width,
+      h: r.height,
+      clipped: el.scrollWidth > el.clientWidth + 1,
+      right: r.right,
+      vw: document.documentElement.clientWidth,
+    };
+  });
+  expect(m.w >= 44 && m.h >= 44 && !m.clipped && m.right <= m.vw + 1).toBe(
+    true,
+  );
+};
 const isPost = (path) => (r) =>
   r.url().endsWith(path) && r.request().method() === "POST";
 const isTxPost = isPost("/api/v1/transactions");
@@ -90,21 +105,6 @@ test("record expense, recents, searchable category sheet, rotation and 44px cont
   const alphaCat = pad200(`Alpha ${project.name}`);
   const cp = pad200(`Corner Bakery ${project.name}`);
   const f = (l) => field(page, l);
-  const expectFits = async (locator) => {
-    const m = await locator.evaluate((el) => {
-      const r = el.getBoundingClientRect();
-      return {
-        w: r.width,
-        h: r.height,
-        clipped: el.scrollWidth > el.clientWidth + 1,
-        right: r.right,
-        vw: document.documentElement.clientWidth,
-      };
-    });
-    expect(m.w >= 44 && m.h >= 44 && !m.clipped && m.right <= m.vw + 1).toBe(
-      true,
-    );
-  };
 
   let dashOnEntry = 0;
   page.on("request", (r) => {
@@ -432,6 +432,73 @@ test("browse transactions: inclusive range, clear, empty, responsive sort/expand
   await expect(field(page, "From date")).toHaveValue("");
   await expect(page.getByText(newCp)).toBeVisible();
   await expectNoHorizontalOverflow(page);
+
+  const rowAction = async (cpName, label) => {
+    if (isPhone) {
+      const card = page.locator("li.tx-card", { hasText: cpName });
+      const btn = card.getByRole("button", { name: label, exact: true });
+      if ((await btn.count()) === 0)
+        await card.getByRole("button", { name: new RegExp(cpName) }).click();
+      return btn;
+    }
+    return page
+      .getByRole("table")
+      .locator("tr", { hasText: cpName })
+      .getByRole("button", { name: label, exact: true });
+  };
+  const trashBtn = await rowAction(oldCp, "Move to trash");
+  await expectFits(trashBtn);
+  await trashBtn.click();
+  await expect(page.getByText("Transaction moved to trash.")).toBeVisible();
+  await expect(page.getByText(oldCp)).toHaveCount(0);
+
+  await page.getByRole("link", { name: "Trash", exact: true }).click();
+  await expect(page).toHaveURL(/\/transactions\/trash$/);
+  await expect(page.getByRole("heading", { name: "Trash" })).toBeVisible();
+  await expect(page.getByText(oldCp)).toBeVisible();
+  await expect(page.getByRole("button", { name: /edit/i })).toHaveCount(0);
+  const restoreBtn = await rowAction(oldCp, "Restore");
+  await expectFits(restoreBtn);
+  await expectNoHorizontalOverflow(page);
+  await shot(page, project, "transactions-trash");
+
+  await restoreBtn.click();
+  await expect(page.getByText("Transaction restored.")).toBeVisible();
+  await expect(page.getByText(oldCp)).toHaveCount(0);
+
+  await page.getByRole("link", { name: "Active", exact: true }).click();
+  await expect(page).toHaveURL(/\/transactions$/);
+  await expect(page.getByText(oldCp)).toBeVisible();
+
+  const origin = new URL(page.url()).origin;
+  const { csrf_token: csrf } = await (
+    await page.request.get("/api/v1/session")
+  ).json();
+  const list = await (
+    await page.request.get(
+      `/api/v1/transactions?date_from=${yr}-06-15&date_to=${yr}-06-15`,
+    )
+  ).json();
+  const staleTarget = list.transactions.find(
+    (t) => t.counterparty_name === oldCp,
+  );
+  expect(staleTarget).toBeTruthy();
+  const bgTrash = await page.request.post(
+    `/api/v1/transactions/${staleTarget.id}/trash`,
+    {
+      headers: {
+        Origin: origin,
+        "X-CSRF-Token": csrf,
+        "If-Match": staleTarget.etag,
+      },
+    },
+  );
+  expect(bgTrash.status()).toBe(204);
+
+  const staleBtn = await rowAction(oldCp, "Move to trash");
+  await staleBtn.click();
+  await expect(page.getByRole("alert")).toContainText(/changed/i);
+  await expect(page.getByText(oldCp)).toHaveCount(0);
 });
 
 test("journey 6: manage references", async ({ page }, { project }) => {

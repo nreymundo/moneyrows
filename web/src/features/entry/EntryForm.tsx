@@ -13,7 +13,13 @@ import {
 } from "@mantine/core";
 import { useForm } from "@mantine/form";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 import { api } from "../../api/client.ts";
 import type { components } from "../../api/generated/types.ts";
 import { formatEurCents, localToday } from "../../shared/formatting/format.ts";
@@ -77,6 +83,35 @@ type Submission = {
 const SAVE_TIMEOUT_MS = 15_000;
 const UNCERTAIN_MSG =
   "Save outcome is uncertain. This transaction may have been saved; reloading or closing loses this retry. Retry sends the exact same entry safely.";
+
+export async function withTimeout<T>(
+  fn: (signal: AbortSignal) => Promise<T>,
+  ms = SAVE_TIMEOUT_MS,
+): Promise<T> {
+  const c = new AbortController();
+  const t = window.setTimeout(() => c.abort(), ms);
+  try {
+    return await fn(c.signal);
+  } finally {
+    window.clearTimeout(t);
+  }
+}
+
+export function useRetryCooldown() {
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    if (seconds <= 0) return;
+    const t = window.setTimeout(() => setSeconds(0), seconds * 1000);
+    return () => window.clearTimeout(t);
+  }, [seconds]);
+  const start = useCallback((header: string | null) => {
+    const w = parseRetryAfter(header) ?? 0;
+    setSeconds(w);
+    return w;
+  }, []);
+  const clear = useCallback(() => setSeconds(0), []);
+  return { seconds, start, clear };
+}
 
 const ORDER: F[] = ["amt", "date", "cp", "cat", "notes"];
 const FMAP: Record<string, F> = {
@@ -177,7 +212,7 @@ export default function EntryForm(p: {
   const [selectedCp, setSelectedCp] = useState<S["Counterparty"] | null>(null);
   const [uncertainSub, setUncertainSub] = useState<Submission | null>(null);
   const [conflict, setConflict] = useState(false);
-  const [retryAfter, setRetryAfter] = useState(0);
+  const cooldown = useRetryCooldown();
   const [abandonOpen, setAbandonOpen] = useState(false);
   const [notice, setNotice] = useState<Notice>(["", ""]);
   const [focusField, setFocusField] = useState<F | null>(null);
@@ -212,12 +247,6 @@ export default function EntryForm(p: {
 
   const uncertain = uncertainSub !== null;
 
-  useEffect(() => {
-    if (retryAfter <= 0) return;
-    const t = window.setTimeout(() => setRetryAfter(0), retryAfter * 1000);
-    return () => window.clearTimeout(t);
-  }, [retryAfter]);
-
   const catId = p.categories.some((c) => c.id === form.values.cat)
     ? form.values.cat
     : "";
@@ -230,7 +259,7 @@ export default function EntryForm(p: {
     keyRef.current = null;
     setUncertainSub(null);
     setConflict(false);
-    setRetryAfter(0);
+    cooldown.clear();
     setAbandonOpen(false);
     setNotesOpen(false);
     setSheet(false);
@@ -250,20 +279,15 @@ export default function EntryForm(p: {
   const save = useMutation({
     networkMode: "always",
     retry: false,
-    mutationFn: async (v: Submission) => {
-      const c = new AbortController();
-      const t = window.setTimeout(() => c.abort(), SAVE_TIMEOUT_MS);
-      try {
-        return await api.POST("/transactions", {
+    mutationFn: (v: Submission) =>
+      withTimeout((signal) =>
+        api.POST("/transactions", {
           params: { header: { "Idempotency-Key": v.key } },
           headers: { "X-CSRF-Token": p.csrf ?? "" },
           body: v.body,
-          signal: c.signal,
-        });
-      } finally {
-        window.clearTimeout(t);
-      }
-    },
+          signal,
+        }),
+      ),
     onSuccess: (r, v) => {
       const code = r.response.status;
       if ((code === 201 || code === 200) && r.data?.id) {
@@ -280,8 +304,7 @@ export default function EntryForm(p: {
         return setNotice(["err", ACCESS_DENIED_MSG]);
       }
       if (code === 429) {
-        const w = parseRetryAfter(r.response.headers.get("Retry-After")) ?? 0;
-        setRetryAfter(w);
+        const w = cooldown.start(r.response.headers.get("Retry-After"));
         const msg = w
           ? `Too many requests. Wait ${w}s before retrying.`
           : "Too many requests. Wait a moment and try again.";
@@ -334,7 +357,7 @@ export default function EntryForm(p: {
 
   const locked = !p.valid || uncertain || save.isPending;
   const canSubmit =
-    p.valid && p.csrf !== null && !save.isPending && retryAfter === 0;
+    p.valid && p.csrf !== null && !save.isPending && cooldown.seconds === 0;
   const canSave = !uncertain && canSubmit && p.categoriesReady;
   const canRetry = uncertain && canSubmit;
   const errMsg = notice[0] === "err" ? notice[1] : "";

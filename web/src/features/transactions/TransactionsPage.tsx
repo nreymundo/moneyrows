@@ -1,23 +1,33 @@
 import { Button, Group, Stack, TextInput } from "@mantine/core";
 import { useForm } from "@mantine/form";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Fragment,
   useEffect,
   useRef,
   useState,
+  type Dispatch,
   type FormEvent,
   type ReactNode,
+  type SetStateAction,
 } from "react";
+import { NavLink } from "react-router";
 import { api } from "../../api/client.ts";
 import type { components } from "../../api/generated/types.ts";
 import { TYPES } from "../entry/EntryCategories.tsx";
-import { parseDate, validateDate } from "../entry/EntryForm.tsx";
+import {
+  ACCESS_DENIED_MSG,
+  parseDate,
+  validateDate,
+  withTimeout,
+} from "../entry/EntryForm.tsx";
 import {
   formatCalendarDate,
   formatEurCents,
   localToday,
 } from "../../shared/formatting/format.ts";
+
+export type TxUncertainState = "none" | "needs_refresh" | "refreshed";
 
 type S = components["schemas"];
 type SortBy = S["TransactionSortBy"];
@@ -72,9 +82,18 @@ function TxDetails({ tx }: { tx: S["Transaction"] }) {
 }
 
 export default function TransactionsPage(p: {
+  mode: "active" | "trash";
+  csrf: string;
   isPhone: boolean;
+  uncertain: TxUncertainState;
+  onUncertain: Dispatch<SetStateAction<TxUncertainState>>;
+  cooldown: number;
+  onCooldown: (header: string | null) => number;
+  onSessionRefresh: () => void;
   onSessionExpired: () => void;
 }) {
+  const qc = useQueryClient();
+  const isTrash = p.mode === "trash";
   const [range, setRange] = useState({ from: "", to: "" });
   const [sort, setSort] = useState<{ by: SortBy; dir: SortDir }>({
     by: "transaction_date",
@@ -82,6 +101,9 @@ export default function TransactionsPage(p: {
   });
   const [page, setPage] = useState(1);
   const [openMap, setOpenMap] = useState<Record<string, boolean>>({});
+  const [statusMsg, setStatusMsg] = useState("");
+  const [alertMsg, setAlertMsg] = useState("");
+  const [conflictMsg, setConflictMsg] = useState("");
   const fromRef = useRef<HTMLInputElement>(null);
   const toRef = useRef<HTMLInputElement>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
@@ -117,12 +139,40 @@ export default function TransactionsPage(p: {
     page_size: PAGE_SIZE,
   };
 
+  const txQueryKey = isTrash
+    ? (["transactions", "trash", page, PAGE_SIZE] as const)
+    : (["transactions", query] as const);
+  const keyId = JSON.stringify(txQueryKey);
+  const activeKeyRef = useRef("");
+  useEffect(() => {
+    activeKeyRef.current = keyId;
+    return () => {
+      activeKeyRef.current = "";
+    };
+  }, [keyId]);
+
   const txQuery = useQuery({
-    queryKey: ["transactions", query],
+    queryKey: txQueryKey,
     retry: false,
-    queryFn: async () => {
-      const r = await api.GET("/transactions", { params: { query } });
-      if (r.response.status === 200 && r.data) return r.data;
+    queryFn: async ({ signal }) => {
+      const r = isTrash
+        ? await api.GET("/transactions/trash", {
+            params: { query: { page, page_size: PAGE_SIZE } },
+            signal,
+          })
+        : await api.GET("/transactions", { params: { query }, signal });
+      if (signal.aborted) throw new DOMException("Aborted", "AbortError");
+      if (r.response.status === 200 && r.data) {
+        if (activeKeyRef.current === keyId) {
+          p.onUncertain((u) => (u === "needs_refresh" ? "refreshed" : u));
+          const maxPage = Math.max(
+            1,
+            Math.ceil(r.data.total_count / r.data.page_size),
+          );
+          if (page > maxPage) setPage(maxPage);
+        }
+        return r.data;
+      }
       if (r.response.status === 401) {
         p.onSessionExpired();
         throw new Error("Session expired.");
@@ -130,6 +180,90 @@ export default function TransactionsPage(p: {
       throw new Error("Could not load transactions.");
     },
   });
+
+  const invalidateAffected = () => {
+    for (const queryKey of [
+      ["transactions"],
+      ["entry-suggestions"],
+      ["dashboard"],
+    ])
+      void qc
+        .cancelQueries({ queryKey })
+        .then(() => qc.invalidateQueries({ queryKey }));
+  };
+
+  const mut = useMutation({
+    networkMode: "always",
+    retry: false,
+    mutationFn: async (tx: S["Transaction"]) => {
+      try {
+        const r = await withTimeout((signal) => {
+          const opts = {
+            params: { path: { id: tx.id }, header: { "If-Match": tx.etag } },
+            headers: { "X-CSRF-Token": p.csrf },
+            signal,
+          };
+          return isTrash
+            ? api.POST("/transactions/{id}/restore", opts)
+            : api.POST("/transactions/{id}/trash", opts);
+        });
+        const code = r.response.status;
+        if (code === 204 || [404, 409, 412, 428].includes(code)) {
+          p.onUncertain("none");
+          invalidateAffected();
+        } else if (code >= 500) {
+          p.onUncertain("needs_refresh");
+          invalidateAffected();
+        }
+        return r;
+      } catch (e) {
+        p.onUncertain("needs_refresh");
+        invalidateAffected();
+        throw e;
+      }
+    },
+    onMutate: () => {
+      setStatusMsg("");
+      setAlertMsg("");
+      setConflictMsg("");
+    },
+    onSuccess: (r, tx) => {
+      const code = r.response.status;
+      if (code === 204) {
+        focusAfterRef.current = "status";
+        setStatusMsg(
+          isTrash ? "Transaction restored." : "Transaction moved to trash.",
+        );
+        setOpenMap((m) => ({ ...m, [tx.id]: false }));
+        return;
+      }
+      if (code >= 500) return;
+      if (code === 401) return p.onSessionExpired();
+      if (code === 403) {
+        p.onSessionRefresh();
+        return setAlertMsg(ACCESS_DENIED_MSG);
+      }
+      if (code === 429) {
+        if (!p.onCooldown(r.response.headers.get("retry-after")))
+          setAlertMsg("Too many requests. Wait before trying again.");
+        return;
+      }
+      const msgs: Record<number, string> = {
+        404: "This transaction no longer exists.",
+        409: `This transaction is already ${isTrash ? "active" : "in trash"}.`,
+        412: "This transaction changed since you loaded it.",
+        428: "Missing transaction revision.",
+      };
+      if (code in msgs) setConflictMsg(msgs[code]);
+      else setAlertMsg("Could not update transaction. Try again.");
+    },
+  });
+
+  const data = txQuery.data;
+  const rows = data?.transactions ?? [];
+  const total = data?.total_count ?? 0;
+  const ps = data?.page_size ?? PAGE_SIZE;
+  const pages = Math.max(1, Math.ceil(total / ps));
 
   useEffect(() => {
     const target = focusAfterRef.current;
@@ -168,19 +302,46 @@ export default function TransactionsPage(p: {
     setPage(1);
   };
   const goPage = (next: number) => {
+    setStatusMsg("");
     focusAfterRef.current = "status";
     setPage(next);
   };
   const toggleRow = (id: string) => setOpenMap((m) => ({ ...m, [id]: !m[id] }));
 
   const hasFilter = Boolean(range.from || range.to);
-  const data = txQuery.data;
-  const rows = data?.transactions ?? [];
-  const total = data?.total_count ?? 0;
-  const ps = data?.page_size ?? PAGE_SIZE;
-  const pages = Math.max(1, Math.ceil(total / ps));
   const start = total === 0 ? 0 : (page - 1) * ps + 1;
   const end = Math.min(total, start + rows.length - 1);
+  const actionsDisabled =
+    mut.isPending ||
+    p.cooldown > 0 ||
+    p.uncertain === "needs_refresh" ||
+    !txQuery.isSuccess ||
+    txQuery.isFetching;
+  const actionLabel = isTrash ? "Restore" : "Move to trash";
+  const actionBtn = (tx: S["Transaction"]) => (
+    <Button
+      type="button"
+      variant={isTrash ? "filled" : "default"}
+      size="xs"
+      disabled={actionsDisabled}
+      onClick={() => mut.mutate(tx)}
+    >
+      {actionLabel}
+    </Button>
+  );
+  const uncertainMsg =
+    p.uncertain === "needs_refresh"
+      ? txQuery.isFetching
+        ? "Could not confirm the change. Refreshing list to check current state…"
+        : "Could not confirm the change. Refresh the list to verify current state before trying again."
+      : "Could not confirm the previous change. Review the refreshed list before trying again.";
+  const conflictFull = !conflictMsg
+    ? ""
+    : txQuery.isFetching
+      ? `${conflictMsg} Refreshing list…`
+      : txQuery.isError
+        ? `${conflictMsg} Could not refresh the list.`
+        : `${conflictMsg} Review the latest list before trying again.`;
   const dateField = (k: "from" | "to", label: string, ref: typeof fromRef) => (
     <TextInput
       ref={ref}
@@ -192,25 +353,58 @@ export default function TransactionsPage(p: {
 
   return (
     <Stack gap="md" w="100%">
-      <form
-        role="search"
-        aria-label="Filter transactions by date"
-        noValidate
-        onSubmit={applyRange}
-      >
-        <Group gap="sm" align="flex-end" wrap="wrap">
-          {dateField("from", "From date", fromRef)}
-          {dateField("to", "To date", toRef)}
-          <Button type="submit">Apply</Button>
-          {(form.values.from || form.values.to || hasFilter) && (
-            <Button type="button" variant="default" onClick={clearRange}>
-              Clear range
-            </Button>
-          )}
-        </Group>
-      </form>
+      <nav aria-label="Transaction views" className="tx-subnav">
+        <NavLink to="/transactions" end>
+          Active
+        </NavLink>
+        <NavLink to="/transactions/trash">Trash</NavLink>
+      </nav>
+      {isTrash && (
+        <p>
+          Deleted transactions are read-only and excluded from active history
+          and suggestions.
+        </p>
+      )}
+      {!isTrash && (
+        <form
+          role="search"
+          aria-label="Filter transactions by date"
+          noValidate
+          onSubmit={applyRange}
+        >
+          <Group gap="sm" align="flex-end" wrap="wrap">
+            {dateField("from", "From date", fromRef)}
+            {dateField("to", "To date", toRef)}
+            <Button type="submit">Apply</Button>
+            {(form.values.from || form.values.to || hasFilter) && (
+              <Button type="button" variant="default" onClick={clearRange}>
+                Clear range
+              </Button>
+            )}
+          </Group>
+        </form>
+      )}
+      {p.uncertain !== "none" &&
+        (p.uncertain === "needs_refresh" || !txQuery.isError) && (
+          <div role="alert">
+            <p>{uncertainMsg}</p>
+            {p.uncertain === "needs_refresh" && !txQuery.isFetching && (
+              <Button onClick={() => void txQuery.refetch()}>
+                Refresh list
+              </Button>
+            )}
+          </div>
+        )}
+      {p.cooldown > 0 && (
+        <p role="alert">
+          Too many requests. Wait {p.cooldown}s before trying again.
+        </p>
+      )}
+      {conflictFull && <p role="alert">{conflictFull}</p>}
+      {alertMsg && <p role="alert">{alertMsg}</p>}
+      {statusMsg && <p role="status">{statusMsg}</p>}
       {txQuery.isLoading && <p role="status">Loading transactions…</p>}
-      {txQuery.isError && (
+      {txQuery.isError && p.uncertain !== "needs_refresh" && (
         <div role="alert">
           <p>Could not load transactions.</p>
           <Button onClick={() => void txQuery.refetch()}>Retry</Button>
@@ -218,9 +412,11 @@ export default function TransactionsPage(p: {
       )}
       {data && total === 0 && (
         <p ref={statusRef} tabIndex={-1} role="status">
-          {hasFilter
-            ? "No transactions in this date range."
-            : "No active transactions yet."}
+          {isTrash
+            ? "Trash is empty."
+            : hasFilter
+              ? "No transactions in this date range."
+              : "No active transactions yet."}
         </p>
       )}
       {data && total > 0 && (
@@ -251,11 +447,17 @@ export default function TransactionsPage(p: {
                       </span>
                       <span className="tx-row-sub">
                         {tx.counterparty_name} · <Cat tx={tx} />
+                        {isTrash && tx.deleted_at && (
+                          <> · Deleted {formatLocalInstant(tx.deleted_at)}</>
+                        )}
                       </span>
                     </Button>
                     {open && (
                       <div id={id} className="tx-detail">
                         <TxDetails tx={tx} />
+                        <Group gap="xs" mt="sm">
+                          {actionBtn(tx)}
+                        </Group>
                       </div>
                     )}
                   </li>
@@ -266,7 +468,14 @@ export default function TransactionsPage(p: {
             <table className="tx-table">
               <thead>
                 <tr>
+                  {isTrash && <th scope="col">Deleted</th>}
                   {COLS.map(([k, lbl, def]) => {
+                    if (isTrash)
+                      return (
+                        <th key={k} scope="col">
+                          {lbl}
+                        </th>
+                      );
                     const active = sort.by === k;
                     const aria = active
                       ? sort.dir === "asc"
@@ -293,7 +502,7 @@ export default function TransactionsPage(p: {
                       </th>
                     );
                   })}
-                  <th scope="col">Details</th>
+                  <th scope="col">Actions</th>
                 </tr>
               </thead>
               <tbody>
@@ -303,18 +512,29 @@ export default function TransactionsPage(p: {
                   return (
                     <Fragment key={tx.id}>
                       <tr>
-                        <td>
+                        {isTrash && (
+                          <td className="tx-word">
+                            {tx.deleted_at && (
+                              <time dateTime={tx.deleted_at}>
+                                {formatLocalInstant(tx.deleted_at)}
+                              </time>
+                            )}
+                          </td>
+                        )}
+                        <td className="tx-nowrap">
                           <time dateTime={tx.transaction_date}>
                             {formatCalendarDate(tx.transaction_date)}
                           </time>
                         </td>
-                        <td>{TYPES[tx.type][0]}</td>
+                        <td className="tx-word">{TYPES[tx.type][0]}</td>
                         <td>{tx.counterparty_name}</td>
                         <td>
                           <Cat tx={tx} />
                         </td>
-                        <td>{formatEurCents(tx.amount_cents)}</td>
-                        <td>
+                        <td className="tx-nowrap">
+                          {formatEurCents(tx.amount_cents)}
+                        </td>
+                        <td className="tx-actions">
                           <Button
                             type="button"
                             variant="default"
@@ -325,11 +545,12 @@ export default function TransactionsPage(p: {
                           >
                             {open ? "Hide" : "Details"}
                           </Button>
+                          {actionBtn(tx)}
                         </td>
                       </tr>
                       {open && (
                         <tr id={id}>
-                          <td colSpan={6} className="tx-detail">
+                          <td colSpan={isTrash ? 7 : 6} className="tx-detail">
                             <TxDetails tx={tx} />
                           </td>
                         </tr>
