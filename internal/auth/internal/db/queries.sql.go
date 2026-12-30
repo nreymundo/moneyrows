@@ -7,6 +7,7 @@ package db
 
 import (
 	"context"
+	"database/sql"
 )
 
 const consumeLoginAttempt = `-- name: ConsumeLoginAttempt :one
@@ -32,6 +33,23 @@ func (q *Queries) ConsumeLoginAttempt(ctx context.Context, stateHash string, bro
 		&i.ExpiresAt,
 	)
 	return i, err
+}
+
+const createAutomationToken = `-- name: CreateAutomationToken :exec
+INSERT INTO automation_tokens (id, name, secret_hash, issuer, subject, created_at)
+VALUES (?, ?, ?, ?, ?, ?)
+`
+
+func (q *Queries) CreateAutomationToken(ctx context.Context, iD string, name string, secretHash sql.NullString, issuer string, subject string, createdAt int64) error {
+	_, err := q.db.ExecContext(ctx, createAutomationToken,
+		iD,
+		name,
+		secretHash,
+		issuer,
+		subject,
+		createdAt,
+	)
+	return err
 }
 
 const createLoginAttempt = `-- name: CreateLoginAttempt :exec
@@ -97,19 +115,94 @@ func (q *Queries) DeleteSession(ctx context.Context, idHash string) error {
 	return err
 }
 
+const getActiveAutomationTokenByHash = `-- name: GetActiveAutomationTokenByHash :one
+SELECT id
+FROM automation_tokens
+WHERE secret_hash = ? AND revoked_at IS NULL
+`
+
+func (q *Queries) GetActiveAutomationTokenByHash(ctx context.Context, secretHash sql.NullString) (string, error) {
+	row := q.db.QueryRowContext(ctx, getActiveAutomationTokenByHash, secretHash)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
 const getSession = `-- name: GetSession :one
-SELECT csrf_token
+SELECT csrf_token, issuer, subject
 FROM browser_sessions
 WHERE id_hash = ?
   AND last_activity_at > ?
   AND created_at > ?
 `
 
-func (q *Queries) GetSession(ctx context.Context, iDHash string, idleCutoff int64, absoluteCutoff int64) (string, error) {
+type GetSessionRow struct {
+	CsrfToken string
+	Issuer    string
+	Subject   string
+}
+
+func (q *Queries) GetSession(ctx context.Context, iDHash string, idleCutoff int64, absoluteCutoff int64) (GetSessionRow, error) {
 	row := q.db.QueryRowContext(ctx, getSession, iDHash, idleCutoff, absoluteCutoff)
-	var csrf_token string
-	err := row.Scan(&csrf_token)
-	return csrf_token, err
+	var i GetSessionRow
+	err := row.Scan(&i.CsrfToken, &i.Issuer, &i.Subject)
+	return i, err
+}
+
+const listAutomationTokens = `-- name: ListAutomationTokens :many
+SELECT id, name, created_at, revoked_at
+FROM automation_tokens
+ORDER BY created_at DESC, id ASC
+`
+
+type ListAutomationTokensRow struct {
+	ID        string
+	Name      string
+	CreatedAt int64
+	RevokedAt sql.NullInt64
+}
+
+func (q *Queries) ListAutomationTokens(ctx context.Context) ([]ListAutomationTokensRow, error) {
+	rows, err := q.db.QueryContext(ctx, listAutomationTokens)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAutomationTokensRow
+	for rows.Next() {
+		var i ListAutomationTokensRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.CreatedAt,
+			&i.RevokedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const revokeAutomationToken = `-- name: RevokeAutomationToken :execrows
+UPDATE automation_tokens
+SET secret_hash = NULL,
+    revoked_at = COALESCE(revoked_at, CASE WHEN ?1 >= created_at THEN ?1 ELSE created_at END)
+WHERE id = ?2
+`
+
+func (q *Queries) RevokeAutomationToken(ctx context.Context, revokedAt int64, iD string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, revokeAutomationToken, revokedAt, iD)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const updateSessionActivity = `-- name: UpdateSessionActivity :exec

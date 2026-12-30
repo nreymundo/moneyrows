@@ -53,6 +53,12 @@ export const localTodayISO = (d = new Date()): string =>
 export const localToday = (d = new Date()): string =>
   `${pad2(d.getDate())}/${pad2(d.getMonth() + 1)}/${d.getFullYear()}`;
 
+export const formatLocalInstant = (iso: string): string => {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return `${localToday(d)} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+};
+
 export const formatCalendarDate = (iso: string): string => {
   const [y, m, d] = iso.split("-");
   return y && m && d ? `${d}/${m}/${y}` : iso;

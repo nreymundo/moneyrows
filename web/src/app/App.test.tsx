@@ -88,6 +88,7 @@ it.each([
   ["/entry", "/auth/login?return_to=/entry"],
   ["/transactions", "/auth/login?return_to=/transactions"],
   ["/transactions/trash", "/auth/login?return_to=/transactions/trash"],
+  ["/tokens", "/auth/login?return_to=/tokens"],
 ])("sanitizes retry link for %s", (returnTo, expected) => {
   renderApp(`/sign-in-failed?return_to=${encodeURIComponent(returnTo)}`);
   const link = screen.getByRole("link", { name: "Retry" });

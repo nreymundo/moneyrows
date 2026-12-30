@@ -22,13 +22,54 @@ paths:
         "204": {description: Session revoked.}
         "401": {$ref: "#/components/responses/ProblemResponse"}
         default: {$ref: "#/components/responses/ProblemResponse"}
+  /tokens:
+    get:
+      operationId: listTokens
+      summary: List integration tokens
+      description: "Browser-only. Lists integration token metadata (ID, name, creation time, and optional revocation time) without secrets, hashes, or OIDC identity claims."
+      security: [{cookieAuth: []}]
+      responses:
+        "200": {description: Integration tokens., content: {application/json: {schema: {$ref: "#/components/schemas/AutomationTokenList"}}}}
+        "401": {$ref: "#/components/responses/ProblemResponse"}
+        "403": {$ref: "#/components/responses/ProblemResponse"}
+        default: {$ref: "#/components/responses/ProblemResponse"}
+    post:
+      operationId: createToken
+      summary: Create an integration token
+      description: "Browser-only. Issues a named high-entropy bearer token whose secret is returned once and never stored or retrievable again. Tokens have no automatic expiry and survive browser logout and identity-provider group removal until individually revoked. Request JSON bodies are limited to 65536 bytes."
+      security: [{cookieAuth: [], csrfHeader: []}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/CreateAutomationTokenRequest"}}}}
+      responses:
+        "201": {description: Created integration token with one-time secret., content: {application/json: {schema: {$ref: "#/components/schemas/CreatedAutomationToken"}}}}
+        "400": {$ref: "#/components/responses/ProblemResponse"}
+        "401": {$ref: "#/components/responses/ProblemResponse"}
+        "403": {$ref: "#/components/responses/ProblemResponse"}
+        "413": {$ref: "#/components/responses/ProblemResponse"}
+        "415": {$ref: "#/components/responses/ProblemResponse"}
+        "422": {$ref: "#/components/responses/ProblemResponse"}
+        default: {$ref: "#/components/responses/ProblemResponse"}
+  /tokens/{id}/revoke:
+    post:
+      operationId: revokeToken
+      summary: Revoke an integration token
+      description: "Browser-only. Immediately revokes one integration token by removing its secret hash while retaining name and timestamp metadata; idempotent on already-revoked tokens, preserving the original revocation timestamp."
+      security: [{cookieAuth: [], csrfHeader: []}]
+      parameters:
+        - {name: id, in: path, required: true, description: "Canonical lowercase UUIDv4 integration token identifier.", schema: {$ref: "#/components/schemas/UUIDv4"}}
+      responses:
+        "204": {description: Integration token revoked.}
+        "400": {$ref: "#/components/responses/ProblemResponse"}
+        "401": {$ref: "#/components/responses/ProblemResponse"}
+        "403": {$ref: "#/components/responses/ProblemResponse"}
+        "404": {$ref: "#/components/responses/ProblemResponse"}
+        default: {$ref: "#/components/responses/ProblemResponse"}
   /categories:
     get:
       operationId: listCategories
       summary: List active categories
-      description: "Returns active categories with only ID, name, and group in deterministic group and normalized-name order without usage ordering, recency, archived records, or management metadata. External v1 compatibility operation; bearer credentials arrive separately."
+      description: "Returns active categories with only ID, name, and group in deterministic group and normalized-name order without usage ordering, recency, archived records, or management metadata. External v1 compatibility operation accepting browser sessions or automation bearer tokens."
       x-moneyrows-automation: true
-      security: [{cookieAuth: []}]
+      security: [{cookieAuth: []}, {bearerAuth: []}]
       responses:
         "200": {description: Active categories., content: {application/json: {schema: {$ref: "#/components/schemas/ActiveCategoryList"}}}}
         "401": {$ref: "#/components/responses/ProblemResponse"}
@@ -283,8 +324,13 @@ components:
   securitySchemes:
     cookieAuth: {type: apiKey, in: cookie, name: __Host-moneyrows_session, description: "Opaque session ID in a Secure, HttpOnly, SameSite=Lax, Path=/ __Host- cookie without Domain; only its SHA-256 hash is stored."}
     csrfHeader: {type: apiKey, in: header, name: X-CSRF-Token, description: Session-bound token required on browser writes with the matching Origin.}
+    bearerAuth: {type: http, scheme: bearer, description: "Individually revocable application-issued bearer token stored only as a SHA-256 hash. Denied by default except on operations accepting bearerAuth."}
   schemas:
     Session: {type: object, additionalProperties: false, required: [csrf_token], properties: {csrf_token: {type: string, description: "Session-bound CSRF token for X-CSRF-Token on browser writes."}}}
+    CreateAutomationTokenRequest: {type: object, additionalProperties: false, required: [name], properties: {name: {type: string, minLength: 1, description: "Raw token name; limited to 200 Unicode code points after display normalization."}}}
+    AutomationToken: {type: object, additionalProperties: false, required: [id, name, created_at], properties: {id: {$ref: "#/components/schemas/UUIDv4"}, name: {type: string, minLength: 1, maxLength: 200}, created_at: {type: string, format: date-time, description: "UTC RFC 3339 creation timestamp ending in Z."}, revoked_at: {type: string, format: date-time, description: "UTC RFC 3339 revocation timestamp ending in Z; omitted while active."}}}
+    AutomationTokenList: {type: object, additionalProperties: false, required: [tokens], properties: {tokens: {type: array, items: {$ref: "#/components/schemas/AutomationToken"}}}}
+    CreatedAutomationToken: {type: object, additionalProperties: false, required: [id, name, created_at, secret], properties: {id: {$ref: "#/components/schemas/UUIDv4"}, name: {type: string, minLength: 1, maxLength: 200}, created_at: {type: string, format: date-time, description: "UTC RFC 3339 creation timestamp ending in Z."}, secret: {type: string, minLength: 1, description: "One-time high-entropy bearer secret; never returned again."}}}
     CategoryGroup: {type: string, enum: [income, expense, investment], description: Immutable category group determining compatible transaction types.}
     TransactionType: {type: string, enum: [income, expense, refund, investment_contribution, investment_withdrawal], description: Transaction type determining financial direction and eligible category group.}
     ActiveCategory:

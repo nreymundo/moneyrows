@@ -5,6 +5,7 @@ import { api } from "../../api/client.ts";
 import {
   ACCESS_DENIED_MSG,
   onAuth,
+  SessionAlert,
   type EntrySessionProps,
 } from "../../shared/interactions.tsx";
 import {
@@ -144,17 +145,7 @@ export default function ReferencesView(
   const delOff = Boolean(saved?.in_use && del);
   const showName = Boolean(dialog?.op === "rename" && (!cfl || cfl.reviewing));
   const close = () => !pending && setDialog(null);
-  const sessionAlert = !valid && (
-    <div role="alert">
-      Session unavailable.{" "}
-      {props.sessionState === "expired" && (
-        <a href={props.loginHref} target="_blank" rel="noopener noreferrer">
-          Sign in in a new tab
-        </a>
-      )}{" "}
-      {btn("Check session", props.onSessionRefresh)}
-    </div>
-  );
+  const sessionAlert = <SessionAlert {...props} />;
   const dir = (kind: RefKind, items: ManagedRef[]) => (
     <section aria-labelledby={`${kind}-heading`}>
       <h2 id={`${kind}-heading`}>{cap(kind)}</h2>

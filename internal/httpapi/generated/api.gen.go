@@ -222,6 +222,24 @@ type ActiveCategoryList struct {
 	Categories []ActiveCategory `json:"categories"`
 }
 
+// AutomationToken defines model for AutomationToken.
+type AutomationToken struct {
+	// CreatedAt UTC RFC 3339 creation timestamp ending in Z.
+	CreatedAt time.Time `json:"created_at"`
+
+	// Id Stable canonical lowercase UUIDv4 identifier.
+	Id   UUIDv4 `json:"id"`
+	Name string `json:"name"`
+
+	// RevokedAt UTC RFC 3339 revocation timestamp ending in Z; omitted while active.
+	RevokedAt *time.Time `json:"revoked_at,omitempty"`
+}
+
+// AutomationTokenList defines model for AutomationTokenList.
+type AutomationTokenList struct {
+	Tokens []AutomationToken `json:"tokens"`
+}
+
 // CategoryGroup Immutable category group determining compatible transaction types.
 type CategoryGroup string
 
@@ -231,6 +249,12 @@ type Counterparty struct {
 	Id UUIDv4 `json:"id"`
 
 	// Name Display name after trimming, collapsing whitespace, and NFC normalization.
+	Name string `json:"name"`
+}
+
+// CreateAutomationTokenRequest defines model for CreateAutomationTokenRequest.
+type CreateAutomationTokenRequest struct {
+	// Name Raw token name; limited to 200 Unicode code points after display normalization.
 	Name string `json:"name"`
 }
 
@@ -272,6 +296,19 @@ type CreateTransactionRequest struct {
 
 // CreateTransactionRequestCurrency Supported ISO 4217 currency code.
 type CreateTransactionRequestCurrency string
+
+// CreatedAutomationToken defines model for CreatedAutomationToken.
+type CreatedAutomationToken struct {
+	// CreatedAt UTC RFC 3339 creation timestamp ending in Z.
+	CreatedAt time.Time `json:"created_at"`
+
+	// Id Stable canonical lowercase UUIDv4 identifier.
+	Id   UUIDv4 `json:"id"`
+	Name string `json:"name"`
+
+	// Secret One-time high-entropy bearer secret; never returned again.
+	Secret string `json:"secret"`
+}
 
 // CreatedTransaction defines model for CreatedTransaction.
 type CreatedTransaction struct {
@@ -570,6 +607,9 @@ type CreateCategoryJSONRequestBody = CreateCategoryRequest
 // UpdateReferenceJSONRequestBody defines body for UpdateReference for application/json ContentType.
 type UpdateReferenceJSONRequestBody = UpdateReferenceRequest
 
+// CreateTokenJSONRequestBody defines body for CreateToken for application/json ContentType.
+type CreateTokenJSONRequestBody = CreateAutomationTokenRequest
+
 // CreateTransactionJSONRequestBody defines body for CreateTransaction for application/json ContentType.
 type CreateTransactionJSONRequestBody = CreateTransactionRequest
 
@@ -586,6 +626,9 @@ type ServerInterface interface {
 	DeleteReference(w http.ResponseWriter, r *http.Request)
 	UpdateReference(w http.ResponseWriter, r *http.Request)
 	GetSession(w http.ResponseWriter, r *http.Request)
+	ListTokens(w http.ResponseWriter, r *http.Request)
+	CreateToken(w http.ResponseWriter, r *http.Request)
+	RevokeToken(w http.ResponseWriter, r *http.Request)
 	ListTransactions(w http.ResponseWriter, r *http.Request)
 	CreateTransaction(w http.ResponseWriter, r *http.Request)
 	EmptyTrash(w http.ResponseWriter, r *http.Request)
@@ -600,6 +643,9 @@ type ServerInterface interface {
 func Register(m *http.ServeMux, baseURL string, server ServerInterface) {
 	m.HandleFunc(http.MethodGet+" "+baseURL+"/session", server.GetSession)
 	m.HandleFunc(http.MethodPost+" "+baseURL+"/logout", server.Logout)
+	m.HandleFunc(http.MethodGet+" "+baseURL+"/tokens", server.ListTokens)
+	m.HandleFunc(http.MethodPost+" "+baseURL+"/tokens", server.CreateToken)
+	m.HandleFunc(http.MethodPost+" "+baseURL+"/tokens/{id}/revoke", server.RevokeToken)
 	m.HandleFunc(http.MethodGet+" "+baseURL+"/categories", server.ListCategories)
 	m.HandleFunc(http.MethodPost+" "+baseURL+"/categories", server.CreateCategory)
 	m.HandleFunc(http.MethodGet+" "+baseURL+"/transactions", server.ListTransactions)
