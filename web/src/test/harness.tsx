@@ -96,7 +96,7 @@ export async function pickCategory(
   await waitCategorySheetClosed();
 }
 
-export type User = ReturnType<typeof userEvent.setup>;
+type User = ReturnType<typeof userEvent.setup>;
 export const roleBtn = (name: string) =>
   screen.getByRole<HTMLButtonElement>("button", { name });
 export const jsonRes = (b: unknown, s = 200, h?: HeadersInit) =>
@@ -104,6 +104,10 @@ export const jsonRes = (b: unknown, s = 200, h?: HeadersInit) =>
 export const focusWindow = () => window.dispatchEvent(new Event("focus"));
 export const expectAlert = async (re: RegExp) =>
   expect((await screen.findByRole("alert")).textContent).toMatch(re);
+export const clickLogout = async (u: User) => {
+  await u.click(roleBtn("More"));
+  await u.click(await screen.findByText("Log out"));
+};
 export const unloadPrevented = () => {
   const ev = new Event("beforeunload", { cancelable: true });
   window.dispatchEvent(ev);
