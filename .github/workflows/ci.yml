@@ -46,14 +46,23 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Build the pinned development image
-        run: docker build --target dev --tag "$DEV_IMAGE" .
-      - name: Export the image for the parallel jobs
-        run: docker save "$DEV_IMAGE" | gzip > "$RUNNER_TEMP/dev-image.tar.gz"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: dev-image-cache
+        with:
+          path: ${{ runner.temp }}/dev-image.tar.gz
+          key: ci-dev-image-${{ runner.os }}-${{ runner.arch }}-${{ env.DEV_IMAGE }}-${{ hashFiles('Dockerfile', 'Dockerfile.dockerignore', '.dockerignore', 'go.mod', 'go.sum', 'scripts/dev-services.sh') }}
+      - name: Build and export the pinned development image
+        if: steps.dev-image-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          docker build --target dev --tag "$DEV_IMAGE" .
+          docker save "$DEV_IMAGE" | gzip > "$RUNNER_TEMP/dev-image.tar.gz"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dev-image
           path: ${{ runner.temp }}/dev-image.tar.gz
+          compression-level: 0
+          if-no-files-found: error
           retention-days: 1
 
   quality:
