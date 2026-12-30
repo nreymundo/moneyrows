@@ -547,7 +547,7 @@ export interface components {
         DashboardMonth: {
             /** @description Calendar month in YYYY-MM. */
             month: string;
-            /** @description True when the entire calendar month falls within active history and the year-to-date selection and ends before today. */
+            /** @description True when the entire calendar month falls within active history and the effective reporting period and ends before today. */
             complete: boolean;
             /** Format: int64 */
             income_cents: number;

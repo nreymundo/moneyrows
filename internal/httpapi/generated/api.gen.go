@@ -396,7 +396,7 @@ type DashboardHistoryState string
 
 // DashboardMonth defines model for DashboardMonth.
 type DashboardMonth struct {
-	// Complete True when the entire calendar month falls within active history and the year-to-date selection and ends before today.
+	// Complete True when the entire calendar month falls within active history and the effective reporting period and ends before today.
 	Complete               bool  `json:"complete"`
 	CumulativeSavingsCents int64 `json:"cumulative_savings_cents"`
 	IncomeCents            int64 `json:"income_cents"`
