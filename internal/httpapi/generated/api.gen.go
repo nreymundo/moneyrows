@@ -282,6 +282,32 @@ type CreatedTransaction struct {
 // DashboardHistoryState Whether active history overlaps today, no active transactions exist, or all active transactions are dated after today.
 type DashboardHistoryState string
 
+// DashboardMonth defines model for DashboardMonth.
+type DashboardMonth struct {
+	// Complete True when the entire calendar month falls within active history and the year-to-date selection and ends before today.
+	Complete               bool  `json:"complete"`
+	CumulativeSavingsCents int64 `json:"cumulative_savings_cents"`
+	IncomeCents            int64 `json:"income_cents"`
+
+	// Month Calendar month in YYYY-MM.
+	Month            string `json:"month"`
+	NetExpensesCents int64  `json:"net_expenses_cents"`
+	SavingsCents     int64  `json:"savings_cents"`
+}
+
+// DashboardMonthlySeries defines model for DashboardMonthlySeries.
+type DashboardMonthlySeries struct {
+	// AverageIncomeCents Rounded average monthly income across complete months in cents, or null when none qualify.
+	AverageIncomeCents *int64 `json:"average_income_cents"`
+
+	// AverageNetExpensesCents Rounded average monthly net expenses across complete months in cents, or null when none qualify.
+	AverageNetExpensesCents *int64 `json:"average_net_expenses_cents"`
+
+	// CompleteMonthCount Count of whole elapsed calendar months within active history included in monthly averages.
+	CompleteMonthCount int              `json:"complete_month_count"`
+	Months             []DashboardMonth `json:"months"`
+}
+
 // DashboardPeriodSummary defines model for DashboardPeriodSummary.
 type DashboardPeriodSummary struct {
 	// EndDate Inclusive period end date (today) in YYYY-MM-DD.
@@ -310,6 +336,7 @@ type DashboardSummary struct {
 	// HistoryState Whether active history overlaps today, no active transactions exist, or all active transactions are dated after today.
 	HistoryState DashboardHistoryState  `json:"history_state"`
 	MonthToDate  DashboardPeriodSummary `json:"month_to_date"`
+	Monthly      DashboardMonthlySeries `json:"monthly"`
 
 	// Today Validated device-local calendar date in YYYY-MM-DD.
 	Today      string                 `json:"today"`

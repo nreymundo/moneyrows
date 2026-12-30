@@ -22,34 +22,35 @@ func (q *Queries) GetEarliestActiveDate(ctx context.Context) (string, error) {
 	return earliest_date, err
 }
 
-const sumDashboardByType = `-- name: SumDashboardByType :many
+const sumYearToDateByMonthAndType = `-- name: SumYearToDateByMonthAndType :many
 SELECT
+  CAST(SUBSTR(transaction_date, 1, 7) AS TEXT) AS month,
   transaction_type,
-  CAST(COALESCE(SUM(CASE WHEN transaction_date >= ?1 THEN amount_cents ELSE 0 END), 0) AS INTEGER) AS mtd_cents,
-  CAST(COALESCE(SUM(amount_cents), 0) AS INTEGER) AS ytd_cents
+  CAST(COALESCE(SUM(amount_cents), 0) AS INTEGER) AS total_cents
 FROM transactions
 WHERE deleted_at IS NULL
-  AND transaction_date >= ?2
-  AND transaction_date <= ?3
-GROUP BY transaction_type
+  AND transaction_date >= ?1
+  AND transaction_date <= ?2
+GROUP BY SUBSTR(transaction_date, 1, 7), transaction_type
+ORDER BY month ASC, transaction_type ASC
 `
 
-type SumDashboardByTypeRow struct {
+type SumYearToDateByMonthAndTypeRow struct {
+	Month           string
 	TransactionType string
-	MtdCents        int64
-	YtdCents        int64
+	TotalCents      int64
 }
 
-func (q *Queries) SumDashboardByType(ctx context.Context, monthStart string, yearStart string, today string) ([]SumDashboardByTypeRow, error) {
-	rows, err := q.db.QueryContext(ctx, sumDashboardByType, monthStart, yearStart, today)
+func (q *Queries) SumYearToDateByMonthAndType(ctx context.Context, yearStart string, today string) ([]SumYearToDateByMonthAndTypeRow, error) {
+	rows, err := q.db.QueryContext(ctx, sumYearToDateByMonthAndType, yearStart, today)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []SumDashboardByTypeRow
+	var items []SumYearToDateByMonthAndTypeRow
 	for rows.Next() {
-		var i SumDashboardByTypeRow
-		if err := rows.Scan(&i.TransactionType, &i.MtdCents, &i.YtdCents); err != nil {
+		var i SumYearToDateByMonthAndTypeRow
+		if err := rows.Scan(&i.Month, &i.TransactionType, &i.TotalCents); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
