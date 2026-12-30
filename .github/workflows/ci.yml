@@ -55,7 +55,6 @@ jobs:
         if: steps.dev-image-cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
-          set -euo pipefail
           docker build --target dev --tag "$DEV_IMAGE" .
           docker save "$DEV_IMAGE" | gzip > "$RUNNER_TEMP/dev-image.tar.gz"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
