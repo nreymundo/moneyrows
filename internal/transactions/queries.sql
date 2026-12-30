@@ -136,3 +136,11 @@ SELECT revision, deleted_at FROM transactions WHERE id = ?;
 UPDATE transactions
 SET deleted_at = ?, revision = revision + 1
 WHERE id = ?;
+
+-- name: DeleteTrashedTransaction :exec
+DELETE FROM transactions
+WHERE id = ? AND deleted_at IS NOT NULL;
+
+-- name: EmptyTrash :exec
+DELETE FROM transactions
+WHERE deleted_at IS NOT NULL;

@@ -542,7 +542,7 @@ test("journey 6: manage references", async ({ page }, { project }) => {
   await pickCategory(page, renamed);
 });
 
-test("edit transaction: second-session stale conflict, reapply and responsive accessibility", async ({
+test("journey 4: create, edit with conflict, trash, restore, trash and permanent delete", async ({
   page,
   playwright,
 }, { project }) => {
@@ -558,10 +558,15 @@ test("edit transaction: second-session stale conflict, reapply and responsive ac
   const { id } = await (await submitTx(page)).json();
   await page.getByRole("link", { name: "Transactions" }).click();
   const row = isPhone
-    ? page.locator("li", { hasText: cp })
+    ? page.locator("li.tx-card", { hasText: cp })
     : page.getByRole("table").locator("tr", { hasText: cp });
-  if (isPhone) await row.getByRole("button", { name: new RegExp(cp) }).click();
-  const editBtn = row.getByRole("button", { name: "Edit", exact: true });
+  const rowBtn = async (label) => {
+    const b = row.getByRole("button", { name: label, exact: true });
+    if (isPhone && (await b.count()) === 0)
+      await row.getByRole("button", { name: new RegExp(cp) }).click();
+    return b;
+  };
+  const editBtn = await rowBtn("Edit");
   await editBtn.click();
   const dlg = page.getByRole("dialog", { name: "Edit transaction" });
   const dbtn = (n) => dlg.getByRole("button", { name: n });
@@ -614,4 +619,58 @@ test("edit transaction: second-session stale conflict, reapply and responsive ac
   await expect(dlg).toHaveCount(0);
   await expect(editBtn).toBeFocused();
   await expect(row).toContainText("€60.00");
+
+  await (await rowBtn("Move to trash")).click();
+  await expect(page.getByText("Transaction moved to trash.")).toBeVisible();
+  await page.getByRole("link", { name: "Trash", exact: true }).click();
+  await expect(row).toContainText("€60.00");
+  await (await rowBtn("Restore")).click();
+  await expect(page.getByText("Transaction restored.")).toBeVisible();
+  await page.getByRole("link", { name: "Active", exact: true }).click();
+  await expect(row).toContainText("€60.00");
+  await (await rowBtn("Move to trash")).click();
+  await expect(page.getByText("Transaction moved to trash.")).toBeVisible();
+  await page.getByRole("link", { name: "Trash", exact: true }).click();
+  await expect(row).toContainText("€60.00");
+
+  const emptyBtn = page.getByRole("button", {
+    name: "Empty trash",
+    exact: true,
+  });
+  await expectFits(emptyBtn);
+  await emptyBtn.click();
+  const emptyDlg = page.getByRole("dialog", { name: "Empty trash?" });
+  await expect(emptyDlg).toBeVisible();
+  await expectFits(emptyDlg.getByRole("button", { name: "Empty trash" }));
+  await expectNoHorizontalOverflow(page);
+  await emptyDlg.getByRole("button", { name: "Cancel" }).click();
+  await expect(emptyDlg).toHaveCount(0);
+  await expect(row).toContainText("€60.00");
+
+  const delBtn = await rowBtn("Delete permanently");
+  await expectFits(delBtn);
+  await delBtn.click();
+  const delDlg = page.getByRole("dialog", {
+    name: "Delete transaction permanently?",
+  });
+  await expect(delDlg).toBeVisible();
+  await expectFits(delDlg.getByRole("button", { name: "Delete permanently" }));
+  await expectNoHorizontalOverflow(page);
+  await shot(page, project, "transactions-delete-confirm");
+  await delDlg.getByRole("button", { name: "Cancel" }).click();
+  await expect(delDlg).toHaveCount(0);
+  await expect(row).toContainText("€60.00");
+
+  await (await rowBtn("Delete permanently")).click();
+  await delDlg.getByRole("button", { name: "Delete permanently" }).click();
+  await expect(
+    page.getByText("Transaction permanently deleted."),
+  ).toBeVisible();
+  await expect(page.getByText(cp)).toHaveCount(0);
+
+  await page.getByRole("link", { name: "Active", exact: true }).click();
+  await expect(page.getByText(cp)).toHaveCount(0);
+  await page.getByRole("link", { name: "References" }).click();
+  await expect(page.locator("li", { hasText: cat })).toContainText("Unused");
+  await expect(page.locator("li", { hasText: cp })).toContainText("Unused");
 });

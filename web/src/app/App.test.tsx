@@ -1691,3 +1691,114 @@ it("dashboard: exact formatting, states, overflow, return and local midnight ref
   expect(screen.getAllByText("€1,000.00")).toHaveLength(2);
   expect(screen.getAllByText("60.00%")).toHaveLength(2);
 });
+
+it("trash permanent delete and empty trash: reviewed If-Match, active 409, pending lock, bulk warning and references invalidation", async () => {
+  const longCp = `LongCounterparty ${"w".repeat(180)}`;
+  const trashed1 = {
+    ...sampleTx1,
+    counterparty_name: longCp,
+    etag: '"4"',
+    deleted_at: "2026-01-16T10:00:00Z",
+  };
+  const trashed2 = {
+    ...sampleTx2,
+    etag: '"5"',
+    deleted_at: "2026-01-15T09:00:00Z",
+  };
+  let items = [trashed1, trashed2];
+  let firstActive = true;
+  const calls: string[] = [];
+  let releaseEmpty: (() => void) | undefined;
+
+  vi.stubGlobal("fetch", (req: Request) => {
+    const u = new URL(req.url);
+    if (u.pathname === "/api/v1/session")
+      return Promise.resolve(jsonRes({ csrf_token: "csrf-1" }));
+    if (u.pathname === "/api/v1/transactions/trash" && req.method === "GET")
+      return Promise.resolve(
+        jsonRes({
+          transactions: items,
+          page: 1,
+          page_size: 25,
+          total_count: items.length,
+        }),
+      );
+    if (
+      u.pathname === `/api/v1/transactions/${trashed1.id}` &&
+      req.method === "DELETE"
+    ) {
+      calls.push(`${req.method} ${u.pathname} ${req.headers.get("if-match")}`);
+      if (firstActive) {
+        firstActive = false;
+        return Promise.resolve(
+          jsonRes({ code: "transaction_not_trashed" }, 409),
+        );
+      }
+      items = [trashed2];
+      return Promise.resolve(new Response(null, { status: 204 }));
+    }
+    if (
+      u.pathname === "/api/v1/transactions/trash" &&
+      req.method === "DELETE"
+    ) {
+      calls.push(`${req.method} ${u.pathname} ${req.headers.get("if-match")}`);
+      return new Promise<Response>((r) => {
+        releaseEmpty = () => {
+          items = [];
+          r(new Response(null, { status: 204 }));
+        };
+      });
+    }
+    return Promise.resolve(jsonRes({ code: "not_found" }, 404));
+  });
+
+  const user = userEvent.setup();
+  const { qc } = renderApp("/transactions/trash");
+  qc.setQueryData(["references"], { categories: [], counterparties: [] });
+  await screen.findByText(longCp);
+
+  const btnIn = (d: HTMLElement, name: string) =>
+    within(d).getByRole<HTMLButtonElement>("button", { name });
+  const firstDel = () =>
+    screen.getAllByRole<HTMLButtonElement>("button", {
+      name: "Delete permanently",
+    })[0];
+  const confirmDel = async () => {
+    await user.click(firstDel());
+    const d = await screen.findByRole("dialog", {
+      name: "Delete transaction permanently?",
+    });
+    expect(d.textContent).toContain(longCp);
+    await user.click(btnIn(d, "Delete permanently"));
+  };
+
+  await confirmDel();
+  await expectAlert(/active and cannot be permanently deleted/i);
+  await waitFor(() => expect(firstDel().disabled).toBe(false));
+
+  await confirmDel();
+  await screen.findByText("Transaction permanently deleted.");
+  await waitFor(() => expect(screen.queryByText(longCp)).toBeNull());
+  expect(qc.getQueryState(["references"])?.isInvalidated).toBe(true);
+
+  await user.click(roleBtn("Empty trash"));
+  const emptyDlg = await screen.findByRole("dialog", { name: "Empty trash?" });
+  expect(emptyDlg.textContent).toMatch(/across all pages/i);
+  expect(emptyDlg.textContent).toMatch(/newly trashed/i);
+  expect(emptyDlg.textContent).not.toMatch(/all 1 trashed/i);
+  await user.click(btnIn(emptyDlg, "Empty trash"));
+  await waitFor(() => expect(releaseEmpty).toBeDefined());
+  expect(btnIn(emptyDlg, "Cancel").disabled).toBe(true);
+  await user.keyboard("{Escape}");
+  expect(screen.getByRole("dialog", { name: "Empty trash?" })).toBeTruthy();
+
+  releaseEmpty!();
+  await screen.findByText("Trash emptied.");
+  await screen.findByText("Trash is empty.");
+  expect(screen.queryByRole("button", { name: "Empty trash" })).toBeNull();
+  expect(calls).toEqual([
+    `DELETE /api/v1/transactions/${trashed1.id} "4"`,
+    `DELETE /api/v1/transactions/${trashed1.id} "4"`,
+    "DELETE /api/v1/transactions/trash null",
+  ]);
+});

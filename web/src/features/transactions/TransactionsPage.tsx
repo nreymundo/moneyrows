@@ -17,6 +17,7 @@ import type { components } from "../../api/generated/types.ts";
 import { TYPES, type EntrySessionProps } from "../entry/EntryCategories.tsx";
 import {
   ACCESS_DENIED_MSG,
+  ConfirmModal,
   parseDate,
   validateDate,
   withTimeout,
@@ -33,6 +34,10 @@ export type TxUncertainState = "none" | "needs_refresh" | "refreshed";
 type S = components["schemas"];
 type SortBy = S["TransactionSortBy"];
 type SortDir = S["SortDirection"];
+type ConfirmAction =
+  { kind: "delete"; tx: S["Transaction"] } | { kind: "empty_trash" };
+type TxAction =
+  ConfirmAction | { kind: "trash" | "restore"; tx: S["Transaction"] };
 
 const PAGE_SIZE = 25;
 const COLS: Array<readonly [SortBy, string, SortDir]> = [
@@ -102,6 +107,7 @@ export default function TransactionsPage(p: TransactionsPageProps) {
   const [page, setPage] = useState(1);
   const [openMap, setOpenMap] = useState<Record<string, boolean>>({});
   const [editingTx, setEditingTx] = useState<S["Transaction"] | null>(null);
+  const [confirmAct, setConfirmAct] = useState<ConfirmAction | null>(null);
   const [statusMsg, setStatusMsg] = useState("");
   const [alertMsg, setAlertMsg] = useState("");
   const [conflictMsg, setConflictMsg] = useState("");
@@ -189,6 +195,7 @@ export default function TransactionsPage(p: TransactionsPageProps) {
       ["transactions"],
       ["entry-suggestions"],
       ["dashboard"],
+      ["references"],
     ])
       void qc
         .cancelQueries({ queryKey })
@@ -198,15 +205,30 @@ export default function TransactionsPage(p: TransactionsPageProps) {
   const mut = useMutation({
     networkMode: "always",
     retry: false,
-    mutationFn: async (tx: S["Transaction"]) => {
+    mutationFn: async (act: TxAction) => {
       try {
         const r = await withTimeout((signal) => {
+          const headers = { "X-CSRF-Token": p.csrf ?? "" };
+          if (act.kind === "empty_trash")
+            return api.DELETE("/transactions/trash", { headers, signal });
+          if (act.kind === "delete")
+            return api.DELETE("/transactions/{transaction_id}", {
+              params: {
+                path: { transaction_id: act.tx.id },
+                header: { "If-Match": act.tx.etag },
+              },
+              headers,
+              signal,
+            });
           const opts = {
-            params: { path: { id: tx.id }, header: { "If-Match": tx.etag } },
-            headers: { "X-CSRF-Token": p.csrf ?? "" },
+            params: {
+              path: { id: act.tx.id },
+              header: { "If-Match": act.tx.etag },
+            },
+            headers,
             signal,
           };
-          return isTrash
+          return act.kind === "restore"
             ? api.POST("/transactions/{id}/restore", opts)
             : api.POST("/transactions/{id}/trash", opts);
         });
@@ -230,14 +252,19 @@ export default function TransactionsPage(p: TransactionsPageProps) {
       setAlertMsg("");
       setConflictMsg("");
     },
-    onSuccess: (r, tx) => {
+    onSuccess: (r, act) => {
       const code = r.response.status;
       if (code === 204) {
         focusAfterRef.current = "status";
-        setStatusMsg(
-          isTrash ? "Transaction restored." : "Transaction moved to trash.",
-        );
-        setOpenMap((m) => ({ ...m, [tx.id]: false }));
+        const okMsgs: Record<TxAction["kind"], string> = {
+          trash: "Transaction moved to trash.",
+          restore: "Transaction restored.",
+          delete: "Transaction permanently deleted.",
+          empty_trash: "Trash emptied.",
+        };
+        setStatusMsg(okMsgs[act.kind]);
+        if (act.kind === "empty_trash") setOpenMap({});
+        else setOpenMap((m) => ({ ...m, [act.tx.id]: false }));
         return;
       }
       if (code >= 500) return;
@@ -253,13 +280,17 @@ export default function TransactionsPage(p: TransactionsPageProps) {
       }
       const msgs: Record<number, string> = {
         404: "This transaction no longer exists.",
-        409: `This transaction is already ${isTrash ? "active" : "in trash"}.`,
+        409:
+          act.kind === "delete"
+            ? "This transaction is active and cannot be permanently deleted from trash."
+            : `This transaction is already ${isTrash ? "active" : "in trash"}.`,
         412: "This transaction changed since you loaded it.",
         428: "Missing transaction revision.",
       };
       if (code in msgs) setConflictMsg(msgs[code]);
       else setAlertMsg("Could not update transaction. Try again.");
     },
+    onSettled: () => setConfirmAct(null),
   });
 
   const data = txQuery.data;
@@ -352,11 +383,24 @@ export default function TransactionsPage(p: TransactionsPageProps) {
       variant={isTrash ? "filled" : "default"}
       size="xs"
       disabled={actionsDisabled}
-      onClick={() => mut.mutate(tx)}
+      onClick={() => mut.mutate({ kind: isTrash ? "restore" : "trash", tx })}
     >
       {actionLabel}
     </Button>
   );
+  const deleteBtn = (tx: S["Transaction"]) =>
+    isTrash && (
+      <Button
+        type="button"
+        variant="default"
+        color="red"
+        size="xs"
+        disabled={actionsDisabled}
+        onClick={() => setConfirmAct({ kind: "delete", tx })}
+      >
+        Delete permanently
+      </Button>
+    );
   const uncertainMsg =
     p.uncertain === "needs_refresh"
       ? txQuery.isFetching
@@ -388,10 +432,23 @@ export default function TransactionsPage(p: TransactionsPageProps) {
         <NavLink to="/transactions/trash">Trash</NavLink>
       </nav>
       {isTrash && (
-        <p>
-          Deleted transactions are read-only and excluded from active history
-          and suggestions.
-        </p>
+        <Group justify="space-between" align="center" wrap="wrap" gap="sm">
+          <p>
+            Deleted transactions are read-only and excluded from active history
+            and suggestions.
+          </p>
+          {data && total > 0 && (
+            <Button
+              type="button"
+              variant="default"
+              color="red"
+              disabled={actionsDisabled}
+              onClick={() => setConfirmAct({ kind: "empty_trash" })}
+            >
+              Empty trash
+            </Button>
+          )}
+        </Group>
       )}
       {!isTrash && (
         <form
@@ -486,6 +543,7 @@ export default function TransactionsPage(p: TransactionsPageProps) {
                         <Group gap="xs" mt="sm">
                           {editBtn(tx)}
                           {actionBtn(tx)}
+                          {deleteBtn(tx)}
                         </Group>
                       </div>
                     )}
@@ -576,6 +634,7 @@ export default function TransactionsPage(p: TransactionsPageProps) {
                           </Button>
                           {editBtn(tx)}
                           {actionBtn(tx)}
+                          {deleteBtn(tx)}
                         </td>
                       </tr>
                       {open && (
@@ -628,6 +687,31 @@ export default function TransactionsPage(p: TransactionsPageProps) {
             setEditingTx(null);
             setStatusMsg(msg);
           }}
+        />
+      )}
+      {isTrash && (
+        <ConfirmModal
+          opened={confirmAct !== null}
+          title={
+            confirmAct?.kind === "delete"
+              ? "Delete transaction permanently?"
+              : "Empty trash?"
+          }
+          body={
+            confirmAct?.kind === "delete"
+              ? `Permanently delete ${formatEurCents(confirmAct.tx.amount_cents)} (${TYPES[confirmAct.tx.type][0]}, ${formatCalendarDate(confirmAct.tx.transaction_date)}) at ${confirmAct.tx.counterparty_name} in ${confirmAct.tx.category_name}? This cannot be undone. Categories and counterparties are not removed.`
+              : "Permanently delete all transactions in trash at the time of deletion across all pages, including any newly trashed items? This cannot be undone. Active transactions, categories, and counterparties are not removed."
+          }
+          confirmLabel={
+            confirmAct?.kind === "delete" ? "Delete permanently" : "Empty trash"
+          }
+          danger
+          busy={mut.isPending}
+          confirmDisabled={actionsDisabled}
+          onCancel={() => setConfirmAct(null)}
+          onConfirm={() =>
+            confirmAct && !actionsDisabled && mut.mutate(confirmAct)
+          }
         />
       )}
     </Stack>

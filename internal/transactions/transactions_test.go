@@ -108,10 +108,13 @@ func TestCreateTransactionAtomicityReplayAndBounds(t *testing.T) {
 		t.Fatalf("distinct purchase mismatch: %+v", res2)
 	}
 
-	for _, s := range [][2]string{{"UPDATE categories SET name='Food',normalized_name='food',archived_at=1700000000000 WHERE id=?", expCat.ID}, {"UPDATE counterparties SET name='Renamed',normalized_name='renamed' WHERE id=?", cpID}, {"DELETE FROM transactions WHERE id=?", res1.ID}} {
+	for _, s := range [][2]string{{"UPDATE categories SET name='Food',normalized_name='food',archived_at=1700000000000 WHERE id=?", expCat.ID}, {"UPDATE counterparties SET name='Renamed',normalized_name='renamed' WHERE id=?", cpID}} {
 		_, err = db.Writer().ExecContext(ctx, s[0], s[1])
 		must(err)
 	}
+	etag1, err := svc.TrashTransaction(ctx, res1.ID, `"1"`)
+	must(err)
+	must(svc.DeleteTransaction(ctx, res1.ID, etag1))
 	if r, err := svc.CreateTransaction(ctx, mk(withKey(key1))); err != nil || !r.Replayed || r.ID != res1.ID || scalar("SELECT count(*) FROM transactions WHERE id=?", res1.ID) != 0 {
 		t.Fatalf("replay after delete = %+v, %v", r, err)
 	}
@@ -288,8 +291,9 @@ func TestCreateTransactionAtomicityReplayAndBounds(t *testing.T) {
 			t.Fatalf("name replay %q against id commit err = %v", name, err)
 		}
 	}
-	_, err = db.Writer().ExecContext(ctx, "DELETE FROM transactions WHERE id=?", idRes.ID)
+	idTrashTag, err := svc.TrashTransaction(ctx, idRes.ID, `"1"`)
 	must(err)
+	must(svc.DeleteTransaction(ctx, idRes.ID, idTrashTag))
 	if r, err := svc.CreateTransaction(ctx, byID(euroID, withKey(idKey))); err != nil || !r.Replayed || r.ID != idRes.ID {
 		t.Fatalf("id replay after rename+delete = %+v, %v", r, err)
 	}
@@ -575,6 +579,25 @@ func TestTrashRaceAndEntryRecency(t *testing.T) {
 	if !slices.Equal(sugAfter.RecentCounterpartyIDs, []string{cpID}) || len(sugAfter.RecentCategoryIDs.Expense) != 0 {
 		t.Fatalf("suggestions after restore with archived category = %+v", sugAfter)
 	}
+
+	trashTag2, err := svc.TrashTransaction(ctx, created.ID, `"3"`)
+	must(err)
+	var delErrs [2]error
+	delStart := make(chan struct{})
+	var delWg sync.WaitGroup
+	for i := range delErrs {
+		delWg.Go(func() { <-delStart; delErrs[i] = svc.DeleteTransaction(ctx, created.ID, trashTag2) })
+	}
+	close(delStart)
+	delWg.Wait()
+	if (delErrs[0] == nil) == (delErrs[1] == nil) || (!errors.Is(delErrs[0], transactions.ErrNotFound) && !errors.Is(delErrs[1], transactions.ErrNotFound)) {
+		t.Fatalf("concurrent delete errs = %v", delErrs)
+	}
+	refs, err := svc.ListReferences(ctx)
+	must(err)
+	if len(refs.Categories) != 1 || refs.Categories[0].ID != cat.ID || refs.Categories[0].InUse || len(refs.Counterparties) != 1 || refs.Counterparties[0].ID != cpID || refs.Counterparties[0].InUse {
+		t.Fatalf("refs after permanent delete = %+v", refs)
+	}
 }
 
 func TestUpdateTransactionAtomicityAndLifecycle(t *testing.T) {
@@ -637,5 +660,65 @@ func TestUpdateTransactionAtomicityAndLifecycle(t *testing.T) {
 	}
 	if other, err := svc.GetTransaction(ctx, created2.ID); err != nil || other.CounterpartyName != "Café One" || other.ETag != `"1"` {
 		t.Fatalf("sibling mutated: %+v, %v", other, err)
+	}
+}
+
+func TestEmptyTrashAtomicityActiveProtectionAndAssociations(t *testing.T) {
+	t.Parallel()
+	db, svc, _, _ := openTestService(t)
+	ctx := t.Context()
+	must, mkCat := txTestHelpers(t, svc)
+	exec := func(q string, args ...any) { _, err := db.Writer().ExecContext(ctx, q, args...); must(err) }
+
+	must(svc.EmptyTrash(ctx))
+
+	sharedCat := mkCat("Groceries", transactions.GroupExpense)
+	trashOnlyCat := mkCat("Old Dining", transactions.GroupExpense)
+	mk := func(key, catID, cp string, cents int64) txIn {
+		return txIn{IdempotencyKey: key, Type: transactions.TypeExpense, AmountCents: ip(cents), Currency: "EUR", TransactionDate: "2026-01-15", CategoryID: catID, CounterpartyName: sp(cp)}
+	}
+	actRes, err := svc.CreateTransaction(ctx, mk(uuid.NewString(), sharedCat.ID, "Shared Shop", 1000))
+	must(err)
+	k1, k2 := uuid.NewString(), uuid.NewString()
+	in1, in2 := mk(k1, sharedCat.ID, "Shared Shop", 2000), mk(k2, trashOnlyCat.ID, "Trash Only Shop", 3000)
+	t1, err := svc.CreateTransaction(ctx, in1)
+	must(err)
+	t2, err := svc.CreateTransaction(ctx, in2)
+	must(err)
+	exec("UPDATE categories SET archived_at = 1700000000000 WHERE id = ?", trashOnlyCat.ID)
+	_, err = svc.TrashTransaction(ctx, t1.ID, `"1"`)
+	must(err)
+	_, err = svc.TrashTransaction(ctx, t2.ID, `"1"`)
+	must(err)
+
+	exec("CREATE TRIGGER fail_empty_trash BEFORE DELETE ON transactions WHEN (SELECT count(*) FROM transactions WHERE deleted_at IS NOT NULL) = 1 BEGIN SELECT RAISE(ABORT, 'inject_fail'); END")
+	if err := svc.EmptyTrash(ctx); err == nil {
+		t.Fatal("expected injected empty-trash failure")
+	}
+	exec("DROP TRIGGER fail_empty_trash")
+	if before, err := svc.ListTransactions(ctx, transactions.ListTransactionsInput{Trash: true}); err != nil || before.TotalCount != 2 {
+		t.Fatalf("failed empty-trash did not roll back: %+v, %v", before, err)
+	}
+	must(svc.EmptyTrash(ctx))
+	if after, err := svc.ListTransactions(ctx, transactions.ListTransactionsInput{Trash: true}); err != nil || after.TotalCount != 0 {
+		t.Fatalf("trash not empty: %+v, %v", after, err)
+	}
+	if actGot, err := svc.GetTransaction(ctx, actRes.ID); err != nil || actGot.CategoryID != sharedCat.ID || actGot.CounterpartyName != "Shared Shop" || actGot.ETag != `"1"` {
+		t.Fatalf("active transaction damaged: %+v, %v", actGot, err)
+	}
+	in2.AmountCents = ip(3500)
+	if _, err := svc.CreateTransaction(ctx, in2); !errors.Is(err, transactions.ErrIdempotencyConflict) {
+		t.Fatalf("conflict after empty trash err = %v", err)
+	}
+	refs, err := svc.ListReferences(ctx)
+	must(err)
+	if len(refs.Categories) != 2 || len(refs.Counterparties) != 2 {
+		t.Fatalf("empty trash cleaned up references automatically: %+v", refs)
+	}
+	for _, r := range append(refs.Categories, refs.Counterparties...) {
+		want := r.ID == sharedCat.ID || r.Name == "Shared Shop"
+		if r.InUse != want {
+			t.Fatalf("ref %s in_use = %v, want %v", r.Name, r.InUse, want)
+		}
 	}
 }

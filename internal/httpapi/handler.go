@@ -499,6 +499,26 @@ func (h *Handler) RestoreTransaction(w http.ResponseWriter, r *http.Request) {
 	h.transitionTransaction(w, r, h.transactions.RestoreTransaction)
 }
 
+func (h *Handler) DeleteTransaction(w http.ResponseWriter, r *http.Request) {
+	if ifMatch, err := h.authIfMatch(r); err != nil {
+		writeProblem(w, err)
+	} else if err := h.transactions.DeleteTransaction(r.Context(), r.PathValue("transaction_id"), ifMatch); err != nil {
+		writeProblem(w, err)
+	} else {
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+func (h *Handler) EmptyTrash(w http.ResponseWriter, r *http.Request) {
+	if err := h.auth.AuthorizeBrowserWrite(r); err != nil {
+		writeProblem(w, err)
+	} else if err := h.transactions.EmptyTrash(r.Context()); err != nil {
+		writeProblem(w, err)
+	} else {
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
 func decodeTransactionInput(w http.ResponseWriter, r *http.Request) (transactions.CreateTransactionInput, error) {
 	fields, err := decodeStrictJSON(w, r, transactionFields)
 	if err != nil {
