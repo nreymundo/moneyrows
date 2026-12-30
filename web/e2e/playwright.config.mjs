@@ -1,9 +1,13 @@
 import { defineConfig, devices } from "@playwright/test";
-const baseURL = process.env.MONEYROWS_E2E_BASE_URL;
+const baseURLs = (process.env.MONEYROWS_E2E_BASE_URLS ?? "")
+  .split(",")
+  .filter(Boolean);
 export default defineConfig({
+  workers: baseURLs.length || 1,
+  metadata: { baseURLs },
   outputDir: "/work/artifacts",
   expect: { timeout: 15_000 },
-  use: { baseURL, ignoreHTTPSErrors: false, trace: "retain-on-failure" },
+  use: { ignoreHTTPSErrors: false, trace: "retain-on-failure" },
   projects: [
     {
       name: "firefox-desktop",
