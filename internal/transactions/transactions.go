@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	sqlcdb "github.com/nreymundo/moneyrows/internal/transactions/internal/db"
+	"github.com/nreymundo/moneyrows/internal/validate"
 )
 
 const (
@@ -109,14 +110,6 @@ type (
 	}
 )
 
-func parseUUIDv4(raw string, allowUpper bool) (string, bool) {
-	if len(raw) != 36 {
-		return "", false
-	}
-	id, err := uuid.Parse(raw)
-	return id.String(), err == nil && id.Version() == 4 && id.Variant() == uuid.RFC4122 && (allowUpper || raw == id.String())
-}
-
 func ValidateCalendarDate(raw string) string {
 	if _, err := time.Parse("2006-01-02", raw); err != nil {
 		return "invalid_date"
@@ -128,7 +121,7 @@ func ValidateCalendarDate(raw string) string {
 }
 
 func validateTransactionInput(in CreateTransactionInput, requireKey bool) (normalizedTransaction, error) {
-	key, ok := parseUUIDv4(in.IdempotencyKey, true)
+	key, ok := validate.ParseUUIDv4(in.IdempotencyKey, true)
 	if requireKey && !ok {
 		return normalizedTransaction{}, ErrInvalidIdempotencyKey
 	}
@@ -155,11 +148,11 @@ func validateTransactionInput(in CreateTransactionInput, requireKey bool) (norma
 	req(in.Currency == "", in.Currency != "EUR", "currency", "invalid_currency")
 	dateCode := ValidateCalendarDate(in.TransactionDate)
 	req(in.TransactionDate == "", dateCode != "", "transaction_date", dateCode)
-	_, validCat := parseUUIDv4(in.CategoryID, false)
+	_, validCat := validate.ParseUUIDv4(in.CategoryID, false)
 	req(in.CategoryID == "", !validCat, "category_id", "invalid_category")
 	switch {
 	case in.CounterpartyID != nil:
-		_, validCP := parseUUIDv4(*in.CounterpartyID, false)
+		_, validCP := validate.ParseUUIDv4(*in.CounterpartyID, false)
 		if req(*in.CounterpartyID == "", !validCP, "counterparty_id", "invalid_counterparty") {
 			out.cpID = *in.CounterpartyID
 		}
@@ -455,7 +448,7 @@ func (s *Service) ListTransactions(ctx context.Context, input ListTransactionsIn
 }
 
 func (s *Service) GetTransaction(ctx context.Context, id string) (Transaction, error) {
-	if _, ok := parseUUIDv4(id, false); !ok {
+	if _, ok := validate.ParseUUIDv4(id, false); !ok {
 		return Transaction{}, ErrInvalidRequest
 	}
 	qCtx, cancel := context.WithTimeout(ctx, dbTimeout)
@@ -473,7 +466,7 @@ func (s *Service) GetTransaction(ctx context.Context, id string) (Transaction, e
 }
 
 func (s *Service) UpdateTransaction(ctx context.Context, input UpdateTransactionInput) (Transaction, error) {
-	if _, ok := parseUUIDv4(input.ID, false); !ok {
+	if _, ok := validate.ParseUUIDv4(input.ID, false); !ok {
 		return Transaction{}, ErrInvalidRequest
 	}
 	normTx, err := validateTransactionInput(input.CreateTransactionInput, false)
@@ -566,7 +559,7 @@ func (s *Service) DeleteTransaction(ctx context.Context, id, ifMatch string) err
 }
 
 func (s *Service) transitionTransaction(ctx context.Context, id, ifMatch string, opKind txTransition) (string, error) {
-	if _, ok := parseUUIDv4(id, false); !ok {
+	if _, ok := validate.ParseUUIDv4(id, false); !ok {
 		return "", ErrInvalidRequest
 	}
 	txCtx, cancel := context.WithTimeout(ctx, dbTimeout)

@@ -47,6 +47,27 @@ export const onAuth = (st: number, s: AuthSession, forbid?: () => void) => {
   return true;
 };
 
+export function SessionAlert(p: {
+  sessionState: EntrySessionProps["sessionState"];
+  loginHref: string;
+  onSessionRefresh: () => void;
+}) {
+  if (p.sessionState === "valid") return null;
+  return (
+    <div role="alert">
+      Session unavailable.{" "}
+      {p.sessionState === "expired" && (
+        <a href={p.loginHref} target="_blank" rel="noopener noreferrer">
+          Sign in in a new tab
+        </a>
+      )}{" "}
+      <Button type="button" variant="default" onClick={p.onSessionRefresh}>
+        Check session
+      </Button>
+    </div>
+  );
+}
+
 export function ConfirmModal(p: {
   opened: boolean;
   title: string;

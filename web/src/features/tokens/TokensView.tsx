@@ -9,6 +9,7 @@ import {
   ConfirmModal,
   onAuth,
   retryAfterMsg,
+  SessionAlert,
   useRetryCooldown,
   withTimeout,
   type EntrySessionProps,
@@ -26,6 +27,7 @@ const ERR: Record<string, string> = {
 };
 const UNC_CREATE =
   "Outcome uncertain. Refreshing tokens; check the list and revoke any unintended token before retrying.";
+const shortId = (id: string) => id.slice(0, 8);
 
 export default function TokensView(
   props: Omit<EntrySessionProps, "onSamePageSignIn">,
@@ -33,12 +35,15 @@ export default function TokensView(
   const qc = useQueryClient();
   const cooldown = useRetryCooldown();
   const uncertainEpoch = useRef(0);
+  const nameRef = useRef<HTMLInputElement>(null);
   const [name, setName] = useState("");
   const [fieldError, setFieldError] = useState<string | null>(null);
   const [banner, setBanner] = useState<[string, string]>(["", ""]);
-  const [issued, setIssued] = useState<{ name: string; secret: string } | null>(
-    null,
-  );
+  const [issued, setIssued] = useState<{
+    id: string;
+    name: string;
+    secret: string;
+  } | null>(null);
   const [revokeTarget, setRevokeTarget] = useState<Token | null>(null);
   const [revokeError, setRevokeError] = useState<string | null>(null);
   const [stale, setStale] = useState(false);
@@ -96,7 +101,11 @@ export default function TokensView(
             signal,
           });
           if (r.response.status === 201 && r.data)
-            setIssued({ name: r.data.name, secret: r.data.secret });
+            setIssued({
+              id: r.data.id,
+              name: r.data.name,
+              secret: r.data.secret,
+            });
           const p = r.error as Problem | undefined;
           return {
             st: r.response.status,
@@ -135,9 +144,10 @@ export default function TokensView(
         await qc.invalidateQueries({ queryKey: ["tokens"] });
       } else if (onAuth(st, props, () => showErr(ACCESS_DENIED_MSG))) {
         if (st === 401) setRevokeError(null);
-      } else if (act.kind === "create" && st === 422)
+      } else if (act.kind === "create" && st === 422) {
         setFieldError(ERR[code] ?? "Check this token name.");
-      else if (st === 429) showErr(retryAfterMsg(cooldown.start(retryAfter)));
+        nameRef.current?.focus();
+      } else if (st === 429) showErr(retryAfterMsg(cooldown.start(retryAfter)));
       else markUncertain(act.kind);
     },
     onError: (_, act) => markUncertain(act.kind),
@@ -152,26 +162,16 @@ export default function TokensView(
     e.preventDefault();
     if (off) return;
     const err = validateName(name, "Token name");
-    if (err) setFieldError(err);
-    else {
+    if (err) {
+      setFieldError(err);
+      nameRef.current?.focus();
+    } else {
       setFieldError(null);
       mut.mutate({ kind: "create", name });
     }
   };
 
-  const sessionAlert = !valid && (
-    <div role="alert">
-      Session unavailable.{" "}
-      {sessionState === "expired" && (
-        <a href={props.loginHref} target="_blank" rel="noopener noreferrer">
-          Sign in in a new tab
-        </a>
-      )}{" "}
-      <Button type="button" variant="default" onClick={props.onSessionRefresh}>
-        Check session
-      </Button>
-    </div>
-  );
+  const sessionAlert = <SessionAlert {...props} />;
 
   return (
     <Stack gap="lg" maw={680} w="100%">
@@ -200,9 +200,11 @@ export default function TokensView(
       <form noValidate onSubmit={onSubmit}>
         <Group align="flex-end" wrap="wrap" gap="sm">
           <TextInput
+            ref={nameRef}
             label="Token name"
             value={name}
             error={fieldError}
+            errorProps={{ role: "alert" }}
             disabled={pending || !valid}
             onChange={(e) => {
               setName(e.currentTarget.value);
@@ -214,7 +216,6 @@ export default function TokensView(
             type="submit"
             disabled={off}
             loading={pending && mut.variables?.kind === "create"}
-            mih={44}
           >
             Create token
           </Button>
@@ -222,7 +223,7 @@ export default function TokensView(
       </form>
       <section aria-labelledby="tokens-list-heading">
         <h2 id="tokens-list-heading">Issued tokens</h2>
-        {tokens.isPending ? (
+        {tokens.isLoading ? (
           <p role="status">Loading integration tokens…</p>
         ) : tokens.data?.length ? (
           <ul style={{ listStyle: "none", margin: 0, padding: 0 }}>
@@ -231,7 +232,7 @@ export default function TokensView(
                 <Group justify="space-between" wrap="wrap" gap="xs">
                   <div>
                     <strong>{tok.name}</strong>
-                    <div>{`Created ${formatLocalInstant(tok.created_at)} · ${tok.revoked_at ? `Revoked ${formatLocalInstant(tok.revoked_at)}` : "Active"}`}</div>
+                    <div>{`ID ${shortId(tok.id)} · Created ${formatLocalInstant(tok.created_at)} · ${tok.revoked_at ? `Revoked ${formatLocalInstant(tok.revoked_at)}` : "Active"}`}</div>
                   </div>
                   {!tok.revoked_at && (
                     <Button
@@ -239,7 +240,6 @@ export default function TokensView(
                       variant="default"
                       color="red"
                       disabled={off}
-                      mih={44}
                       onClick={() => {
                         setRevokeError(null);
                         setRevokeTarget(tok);
@@ -268,8 +268,8 @@ export default function TokensView(
         {issued && (
           <Stack gap="sm" style={{ overflowWrap: "anywhere" }}>
             <p>
-              <strong>{issued.name}</strong>: Copy this token now. It will not
-              be shown again.
+              <strong>{issued.name}</strong> (ID {shortId(issued.id)}): Copy
+              this token now. It will not be shown again.
             </p>
             <code style={{ wordBreak: "break-all" }}>{issued.secret}</code>
             <Group gap="sm" justify="flex-end">
@@ -285,7 +285,7 @@ export default function TokensView(
         title="Revoke integration token?"
         body={
           revokeTarget
-            ? `Revoke "${revokeTarget.name}"? Any integration using it will lose access immediately. Its name and timestamps remain listed as revoked.`
+            ? `Revoke "${revokeTarget.name}" (ID ${shortId(revokeTarget.id)})? Any integration using it will lose access immediately. Its name and timestamps remain listed as revoked.`
             : ""
         }
         confirmLabel="Revoke"

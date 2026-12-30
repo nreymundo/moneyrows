@@ -68,20 +68,22 @@ it("tokens: issue once without caching, revoke with modal alerts, stale read gua
   );
   expect(
     (await screen.findByText("Old Importer")).closest("li")!.textContent,
-  ).toMatch(/Revoked/);
+  ).toMatch(/ID 11111111.*Revoked/);
   expect(
     within(row("Old Importer")).queryByRole("button", { name: "Revoke" }),
   ).toBeNull();
 
-  await user.click(roleBtn("Create token"));
-  await screen.findByText(/enter a token name/i);
-
   const input = screen.getByLabelText<HTMLInputElement>("Token name");
+  await user.click(roleBtn("Create token"));
+  await expectAlert(/enter a token name/i);
+  expect(document.activeElement).toBe(input);
+
   set(input, "  Home Script  ");
   await user.click(roleBtn("Create token"));
   const secretDlg = await screen.findByRole("dialog", {
     name: /integration token created/i,
   });
+  expect(secretDlg.textContent).toContain("ID 22222222");
   expect(secretDlg.textContent).toContain(secret);
   expect(secretDlg.textContent).toMatch(/not be shown again/i);
   expect(input.value).toBe("");
@@ -99,7 +101,7 @@ it("tokens: issue once without caching, revoke with modal alerts, stale read gua
   expect(document.body.textContent).not.toContain(secret);
 
   const activeRow = (await screen.findByText("Home Script")).closest("li")!;
-  expect(activeRow.textContent).toMatch(/Active/);
+  expect(activeRow.textContent).toMatch(/ID 22222222.*Active/);
 
   let resolveUncertainWrite!: (r: Response) => void;
   let resolveStaleRead!: (r: Response) => void;
@@ -133,6 +135,7 @@ it("tokens: issue once without caching, revoke with modal alerts, stale read gua
   const revDlg = await screen.findByRole("dialog", {
     name: /revoke integration token/i,
   });
+  expect(revDlg.textContent).toContain("ID 22222222");
   await user.click(btnIn(revDlg, "Revoke"));
   expect((await within(revDlg).findByRole("alert")).textContent).toMatch(
     /wait 1s/i,
@@ -150,14 +153,19 @@ it("tokens: issue once without caching, revoke with modal alerts, stale read gua
     within(row("Home Script")).queryByRole("button", { name: "Revoke" }),
   ).toBeNull();
 
-  set(input, "Clear On Expiry");
+  set(input, "Home Script");
   await user.click(roleBtn("Create token"));
-  await screen.findByRole("dialog", { name: /integration token created/i });
+  const secondDlg = await screen.findByRole("dialog", {
+    name: /integration token created/i,
+  });
+  expect(secondDlg.textContent).toContain("ID 33333333");
   set(input, "Keep Draft");
   expireSession = true;
   focusWindow();
   await noDlg();
   expect(document.body.textContent).not.toContain(secret);
+  expect(screen.queryByText(/loading integration tokens/i)).toBeNull();
+  expect(screen.queryByText(/no integration tokens yet/i)).toBeNull();
   expect(qc.getQueryData(["tokens"])).toBeUndefined();
   expect(writes.every((c) => c === "csrf-tok")).toBe(true);
 });

@@ -7,9 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"strconv"
-	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"golang.org/x/text/cases"
@@ -19,12 +17,10 @@ import (
 
 	"github.com/nreymundo/moneyrows/internal/diagnostics"
 	sqlcdb "github.com/nreymundo/moneyrows/internal/transactions/internal/db"
+	"github.com/nreymundo/moneyrows/internal/validate"
 )
 
-const (
-	maxCategoryNameRunes = 200
-	dbTimeout            = 5 * time.Second
-)
+const dbTimeout = 5 * time.Second
 
 type (
 	CategoryGroup   string
@@ -50,8 +46,8 @@ type (
 		Archived   bool
 		CategoryID string
 	}
-	FieldError      struct{ Field, Code string }
-	ValidationError struct{ Errors []FieldError }
+	FieldError      = validate.FieldError
+	ValidationError = validate.ValidationError
 )
 
 const (
@@ -66,8 +62,6 @@ const (
 )
 
 const KindCategories, KindCounterparties ReferenceKind = "categories", "counterparties"
-
-func (e *ValidationError) Error() string { return "validation failed" }
 
 func (e *CategoryConflictError) Error() string   { return "category name conflict" }
 func (e *CategoryConflictError) Is(t error) bool { return t == ErrCategoryExists }
@@ -97,15 +91,9 @@ func EligibleGroup(t TransactionType) (CategoryGroup, error) {
 }
 
 func normalizeName(raw string) (string, string, string) {
-	if !utf8.ValidString(raw) || strings.ContainsRune(raw, 0) {
-		return "", "", "invalid_name"
-	}
-	display := norm.NFC.String(strings.Join(strings.Fields(raw), " "))
-	if display == "" {
-		return "", "", "required"
-	}
-	if utf8.RuneCountInString(display) > maxCategoryNameRunes {
-		return "", "", "too_long"
+	display, code := validate.DisplayName(raw)
+	if code != "" {
+		return "", "", code
 	}
 	return display, norm.NFC.String(cases.Fold().String(display)), ""
 }
@@ -237,7 +225,7 @@ func (s *Service) ListReferences(ctx context.Context) (ReferenceDirectories, err
 }
 
 func (s *Service) refTx(ctx context.Context, verb string, kind ReferenceKind, id, ifMatch string, fn func(context.Context, *sqlcdb.Queries, sqlcdb.ListManagedReferencesRow) (bool, error)) (err error) {
-	if _, ok := parseUUIDv4(id, false); !ok || (kind != KindCategories && kind != KindCounterparties) {
+	if _, ok := validate.ParseUUIDv4(id, false); !ok || (kind != KindCategories && kind != KindCounterparties) {
 		return ErrInvalidRequest
 	}
 	op := map[ReferenceKind]string{KindCategories: verb + "_category", KindCounterparties: verb + "_counterparty"}[kind]

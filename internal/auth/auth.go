@@ -14,15 +14,14 @@ import (
 	"net/url"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/google/uuid"
 	"golang.org/x/oauth2"
-	"golang.org/x/text/unicode/norm"
 
 	sqlcdb "github.com/nreymundo/moneyrows/internal/auth/internal/db"
 	"github.com/nreymundo/moneyrows/internal/diagnostics"
+	"github.com/nreymundo/moneyrows/internal/validate"
 )
 
 const (
@@ -34,7 +33,6 @@ const (
 	loginAttemptTTL    = 10 * time.Minute
 	oidcHTTPTimeout    = 10 * time.Second
 	dbTimeout          = 5 * time.Second
-	maxTokenNameRunes  = 200
 )
 
 var (
@@ -46,7 +44,6 @@ var (
 )
 
 type (
-	ValidationError struct{ Field, Code string }
 	Identity        struct{ Issuer, Subject string }
 	AutomationToken struct {
 		ID        string
@@ -59,8 +56,6 @@ type (
 		Secret string
 	}
 )
-
-func (e *ValidationError) Error() string { return "validation failed" }
 
 type Config struct{ PublicURL, OIDCIssuer, OIDCClientID, OIDCSecret string }
 
@@ -327,25 +322,6 @@ func (a *Authenticator) Logout(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-func normalizeTokenName(raw string) (string, string) {
-	if !utf8.ValidString(raw) || strings.ContainsRune(raw, 0) {
-		return "", "invalid_name"
-	}
-	display := norm.NFC.String(strings.Join(strings.Fields(raw), " "))
-	if display == "" {
-		return "", "required"
-	}
-	if utf8.RuneCountInString(display) > maxTokenNameRunes {
-		return "", "too_long"
-	}
-	return display, ""
-}
-
-func validUUIDv4(raw string) bool {
-	u, err := uuid.Parse(raw)
-	return err == nil && len(raw) == 36 && u.Version() == 4 && u.Variant() == uuid.RFC4122 && raw == u.String()
-}
-
 func (a *Authenticator) ListAutomationTokens(ctx context.Context) ([]AutomationToken, error) {
 	qCtx, cancel := context.WithTimeout(ctx, dbTimeout)
 	defer cancel()
@@ -368,9 +344,9 @@ func (a *Authenticator) ListAutomationTokens(ctx context.Context) ([]AutomationT
 }
 
 func (a *Authenticator) CreateAutomationToken(ctx context.Context, identity Identity, rawName string) (CreatedAutomationToken, error) {
-	display, code := normalizeTokenName(rawName)
+	display, code := validate.DisplayName(rawName)
 	if code != "" {
-		return CreatedAutomationToken{}, &ValidationError{Field: "name", Code: code}
+		return CreatedAutomationToken{}, &validate.ValidationError{Errors: []validate.FieldError{{Field: "name", Code: code}}}
 	}
 	id, err := uuid.NewRandom()
 	if err != nil {
@@ -393,7 +369,7 @@ func (a *Authenticator) CreateAutomationToken(ctx context.Context, identity Iden
 }
 
 func (a *Authenticator) RevokeAutomationToken(ctx context.Context, id string) error {
-	if !validUUIDv4(id) {
+	if _, ok := validate.ParseUUIDv4(id, false); !ok {
 		return ErrInvalidTokenID
 	}
 	qCtx, cancel := context.WithTimeout(ctx, dbTimeout)
