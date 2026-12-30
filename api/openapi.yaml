@@ -90,6 +90,49 @@ paths:
         "415": {$ref: "#/components/responses/ProblemResponse"}
         "422": {$ref: "#/components/responses/ProblemResponse"}
         default: {$ref: "#/components/responses/ProblemResponse"}
+  /transactions/{transaction_id}:
+    get:
+      operationId: getTransaction
+      summary: Get an active transaction
+      description: "Browser-only. Returns one active (non-trashed) transaction with its opaque strong revision ETag header and body field."
+      security: [{cookieAuth: []}]
+      parameters:
+        - {name: transaction_id, in: path, required: true, description: "Canonical lowercase UUIDv4 transaction identifier.", schema: {$ref: "#/components/schemas/UUIDv4"}}
+      responses:
+        "200":
+          description: Active transaction.
+          headers:
+            ETag: {description: "Opaque strong HTTP ETag representing the transaction's integer revision.", schema: {type: string}}
+          content: {application/json: {schema: {$ref: "#/components/schemas/Transaction"}}}
+        "400": {$ref: "#/components/responses/ProblemResponse"}
+        "401": {$ref: "#/components/responses/ProblemResponse"}
+        "404": {$ref: "#/components/responses/ProblemResponse"}
+        default: {$ref: "#/components/responses/ProblemResponse"}
+    put:
+      operationId: updateTransaction
+      summary: Update an active transaction
+      description: "Browser-only. Atomically replaces all entered fields of an active transaction at any age using the reviewed strong ETag in If-Match (missing returns 428, stale returns 412, removed or trashed returns 404). Preserves created_at and advances updated_at and revision only on actual field changes. Allows retaining the transaction's own compatible archived category while rejecting newly assigned archived or incompatible categories. Supply strictly one of counterparty_name or counterparty_id; request JSON bodies are limited to 65536 bytes."
+      security: [{cookieAuth: [], csrfHeader: []}]
+      parameters:
+        - {name: transaction_id, in: path, required: true, description: "Canonical lowercase UUIDv4 transaction identifier.", schema: {$ref: "#/components/schemas/UUIDv4"}}
+        - {name: If-Match, in: header, required: true, description: "Reviewed opaque strong ETag for optimistic concurrency control; wildcard * is rejected.", schema: {type: string, minLength: 1}}
+      requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/CreateTransactionRequest"}}}}
+      responses:
+        "200":
+          description: Updated or unchanged active transaction.
+          headers:
+            ETag: {description: "Opaque strong HTTP ETag representing the transaction's current integer revision.", schema: {type: string}}
+          content: {application/json: {schema: {$ref: "#/components/schemas/Transaction"}}}
+        "400": {$ref: "#/components/responses/ProblemResponse"}
+        "401": {$ref: "#/components/responses/ProblemResponse"}
+        "403": {$ref: "#/components/responses/ProblemResponse"}
+        "404": {$ref: "#/components/responses/ProblemResponse"}
+        "412": {$ref: "#/components/responses/ProblemResponse"}
+        "413": {$ref: "#/components/responses/ProblemResponse"}
+        "415": {$ref: "#/components/responses/ProblemResponse"}
+        "422": {$ref: "#/components/responses/ProblemResponse"}
+        "428": {$ref: "#/components/responses/ProblemResponse"}
+        default: {$ref: "#/components/responses/ProblemResponse"}
   /transactions/trash:
     get:
       operationId: listTrashedTransactions

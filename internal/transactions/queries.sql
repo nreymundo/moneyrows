@@ -92,6 +92,16 @@ ORDER BY
   t.transaction_date DESC, t.created_at DESC, t.id ASC
 LIMIT sqlc.arg(page_limit) OFFSET sqlc.arg(page_offset);
 
+-- name: GetActiveTransactionByID :one
+SELECT t.id, t.transaction_type, t.amount_cents, t.currency, t.transaction_date, t.counterparty_id, cp.name AS counterparty_name, t.category_id, cat.name AS category_name, cat.category_group, cat.archived_at AS category_archived_at, t.notes, t.revision, t.created_at, t.updated_at, t.deleted_at
+FROM transactions t JOIN counterparties cp ON cp.id = t.counterparty_id JOIN categories cat ON cat.id = t.category_id
+WHERE t.id = ? AND t.deleted_at IS NULL;
+
+-- name: UpdateTransaction :execrows
+UPDATE transactions
+SET transaction_type = ?, amount_cents = ?, transaction_date = ?, counterparty_id = ?, category_id = ?, notes = ?, revision = ?, updated_at = ?
+WHERE id = ? AND deleted_at IS NULL AND revision = sqlc.arg(expected_revision);
+
 -- name: ListManagedReferences :many
 SELECT 'categories' AS kind, c.id, c.category_group, c.name, c.normalized_name, c.revision, c.archived_at,
        CAST(EXISTS (SELECT 1 FROM transactions t WHERE t.category_id = c.id) AS INTEGER) AS in_use

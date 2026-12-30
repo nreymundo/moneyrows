@@ -541,3 +541,77 @@ test("journey 6: manage references", async ({ page }, { project }) => {
   await btn(page, "Restore category").click();
   await pickCategory(page, renamed);
 });
+
+test("edit transaction: second-session stale conflict, reapply and responsive accessibility", async ({
+  page,
+  playwright,
+}, { project }) => {
+  const cat = `EditCat ${project.name}`;
+  const cp = `EditShop ${project.name}`;
+  const isPhone = project.name === "webkit-iphone";
+  await page.goto("/entry");
+  await createCategory(page, cat);
+  await field(page, "Amount (EUR)").fill("42.50");
+  await field(page, "Transaction date").fill("15/05/2019");
+  await field(page, "Merchant").fill(cp);
+  await pickCategory(page, cat);
+  const { id } = await (await submitTx(page)).json();
+  await page.getByRole("link", { name: "Transactions" }).click();
+  const row = isPhone
+    ? page.locator("li", { hasText: cp })
+    : page.getByRole("table").locator("tr", { hasText: cp });
+  if (isPhone) await row.getByRole("button", { name: new RegExp(cp) }).click();
+  const editBtn = row.getByRole("button", { name: "Edit", exact: true });
+  await editBtn.click();
+  const dlg = page.getByRole("dialog", { name: "Edit transaction" });
+  const dbtn = (n) => dlg.getByRole("button", { name: n });
+  await expect(dlg).toBeVisible();
+  const box = await dlg.boundingBox();
+  const vp = page.viewportSize();
+  expect(isPhone ? box.width >= vp.width - 2 : box.width < vp.width).toBe(true);
+  expect(
+    (await dbtn("Save changes").boundingBox()).height,
+  ).toBeGreaterThanOrEqual(44);
+  await expectNoHorizontalOverflow(page);
+  await shot(page, project, "transactions-edit");
+  await field(dlg, "Amount (EUR)").fill("60.00");
+  await field(dlg, "Notes").fill("Session A edit");
+  const baseURL = project.use.baseURL;
+  const other = await playwright.request.newContext({ baseURL });
+  await other.get("/auth/login?return_to=/transactions");
+  const [{ csrf_token }, tx] = await Promise.all([
+    other.get("/api/v1/session").then((r) => r.json()),
+    other.get(`/api/v1/transactions/${id}`).then((r) => r.json()),
+  ]);
+  const putB = await other.put(`/api/v1/transactions/${id}`, {
+    headers: {
+      "If-Match": tx.etag,
+      "X-CSRF-Token": csrf_token,
+      Origin: new URL(baseURL).origin,
+    },
+    data: {
+      type: tx.type,
+      amount_cents: 5100,
+      currency: "EUR",
+      transaction_date: tx.transaction_date,
+      category_id: tx.category_id,
+      counterparty_id: tx.counterparty_id,
+      notes: "Session B edit",
+    },
+  });
+  expect(putB.status()).toBe(200);
+  await other.dispose();
+  await dbtn("Save changes").click();
+  for (const t of [/changed in another session/i, /€51\.00/, /Session B edit/])
+    await expect(dlg.getByText(t)).toBeVisible();
+  await expect(field(dlg, "Amount (EUR)")).toHaveValue("60.00");
+  await expect(field(dlg, "Notes")).toHaveValue("Session A edit");
+  await expectNoHorizontalOverflow(page);
+  await shot(page, project, "transactions-edit-conflict");
+  await dbtn("Review my changes").click();
+  await dbtn("Apply my changes").click();
+  await page.getByRole("button", { name: "Confirm reapply" }).click();
+  await expect(dlg).toHaveCount(0);
+  await expect(editBtn).toBeFocused();
+  await expect(row).toContainText("€60.00");
+});

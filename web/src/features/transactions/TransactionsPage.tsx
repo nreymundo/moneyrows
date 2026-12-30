@@ -14,13 +14,14 @@ import {
 import { NavLink } from "react-router";
 import { api } from "../../api/client.ts";
 import type { components } from "../../api/generated/types.ts";
-import { TYPES } from "../entry/EntryCategories.tsx";
+import { TYPES, type EntrySessionProps } from "../entry/EntryCategories.tsx";
 import {
   ACCESS_DENIED_MSG,
   parseDate,
   validateDate,
   withTimeout,
 } from "../entry/EntryForm.tsx";
+import EditTransactionModal from "./EditTransactionModal.tsx";
 import {
   formatCalendarDate,
   formatEurCents,
@@ -81,17 +82,16 @@ function TxDetails({ tx }: { tx: S["Transaction"] }) {
   );
 }
 
-export default function TransactionsPage(p: {
+export type TransactionsPageProps = EntrySessionProps & {
   mode: "active" | "trash";
-  csrf: string;
   isPhone: boolean;
   uncertain: TxUncertainState;
   onUncertain: Dispatch<SetStateAction<TxUncertainState>>;
   cooldown: number;
   onCooldown: (header: string | null) => number;
-  onSessionRefresh: () => void;
-  onSessionExpired: () => void;
-}) {
+};
+
+export default function TransactionsPage(p: TransactionsPageProps) {
   const qc = useQueryClient();
   const isTrash = p.mode === "trash";
   const [range, setRange] = useState({ from: "", to: "" });
@@ -101,9 +101,11 @@ export default function TransactionsPage(p: {
   });
   const [page, setPage] = useState(1);
   const [openMap, setOpenMap] = useState<Record<string, boolean>>({});
+  const [editingTx, setEditingTx] = useState<S["Transaction"] | null>(null);
   const [statusMsg, setStatusMsg] = useState("");
   const [alertMsg, setAlertMsg] = useState("");
   const [conflictMsg, setConflictMsg] = useState("");
+  const editOpenerRef = useRef<HTMLButtonElement | null>(null);
   const fromRef = useRef<HTMLInputElement>(null);
   const toRef = useRef<HTMLInputElement>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
@@ -153,6 +155,7 @@ export default function TransactionsPage(p: {
 
   const txQuery = useQuery({
     queryKey: txQueryKey,
+    enabled: p.csrf !== null,
     retry: false,
     queryFn: async ({ signal }) => {
       const r = isTrash
@@ -200,7 +203,7 @@ export default function TransactionsPage(p: {
         const r = await withTimeout((signal) => {
           const opts = {
             params: { path: { id: tx.id }, header: { "If-Match": tx.etag } },
-            headers: { "X-CSRF-Token": p.csrf },
+            headers: { "X-CSRF-Token": p.csrf ?? "" },
             signal,
           };
           return isTrash
@@ -274,6 +277,13 @@ export default function TransactionsPage(p: {
     else sortBtnsRef.current[target]?.focus();
   }, [txQuery.isFetching, txQuery.isError, txQuery.data, page, sort]);
 
+  useEffect(() => {
+    if (editingTx) return;
+    const el = editOpenerRef.current;
+    editOpenerRef.current = null;
+    if (el?.isConnected) el.focus();
+  }, [editingTx]);
+
   const applyRange = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const res = form.validate();
@@ -312,11 +322,28 @@ export default function TransactionsPage(p: {
   const start = total === 0 ? 0 : (page - 1) * ps + 1;
   const end = Math.min(total, start + rows.length - 1);
   const actionsDisabled =
+    p.csrf === null ||
     mut.isPending ||
     p.cooldown > 0 ||
     p.uncertain === "needs_refresh" ||
     !txQuery.isSuccess ||
     txQuery.isFetching;
+  const editBtn = (tx: S["Transaction"]) =>
+    !isTrash && (
+      <Button
+        type="button"
+        variant="default"
+        size="xs"
+        disabled={mut.isPending || p.uncertain === "needs_refresh"}
+        onClick={(e) => {
+          editOpenerRef.current = e.currentTarget;
+          setStatusMsg("");
+          setEditingTx(tx);
+        }}
+      >
+        Edit
+      </Button>
+    );
   const actionLabel = isTrash ? "Restore" : "Move to trash";
   const actionBtn = (tx: S["Transaction"]) => (
     <Button
@@ -456,6 +483,7 @@ export default function TransactionsPage(p: {
                       <div id={id} className="tx-detail">
                         <TxDetails tx={tx} />
                         <Group gap="xs" mt="sm">
+                          {editBtn(tx)}
                           {actionBtn(tx)}
                         </Group>
                       </div>
@@ -545,6 +573,7 @@ export default function TransactionsPage(p: {
                           >
                             {open ? "Hide" : "Details"}
                           </Button>
+                          {editBtn(tx)}
                           {actionBtn(tx)}
                         </td>
                       </tr>
@@ -587,6 +616,18 @@ export default function TransactionsPage(p: {
             </Group>
           </Group>
         </>
+      )}
+      {!isTrash && editingTx && (
+        <EditTransactionModal
+          {...p}
+          tx={editingTx}
+          onInvalidate={invalidateAffected}
+          onClose={() => setEditingTx(null)}
+          onSaved={(msg) => {
+            setEditingTx(null);
+            setStatusMsg(msg);
+          }}
+        />
       )}
     </Stack>
   );

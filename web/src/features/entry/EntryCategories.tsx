@@ -1,15 +1,23 @@
 import { Button, Group, NativeSelect, Stack, TextInput } from "@mantine/core";
 import { useForm } from "@mantine/form";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from "react";
 import { api } from "../../api/client.ts";
 import type { components } from "../../api/generated/types.ts";
 import EntryForm, {
   ABANDON_WARNING,
   ACCESS_DENIED_MSG,
   ConfirmModal,
+  EDIT_ABANDON_WARNING,
   validateName,
   type DraftState,
+  type EditAdapter,
 } from "./EntryForm.tsx";
 import * as refApi from "../references/ReferencesView.tsx";
 
@@ -65,7 +73,7 @@ const nameErr = (p?: Problem) => {
   return f ? (ERRORS[f.code] ?? "Check this value and try again.") : null;
 };
 
-interface Props {
+export type EntrySessionProps = {
   csrf: string | null;
   sessionState: "valid" | "expired" | "error";
   loginHref: string;
@@ -73,11 +81,24 @@ interface Props {
   onSamePageSignIn: () => void;
   onSessionRefresh: () => void;
   onSessionExpired: () => void;
-}
+};
+
+type Props = EntrySessionProps & {
+  edit?: {
+    txType: TransactionType;
+    onTypeChange: (next: TransactionType) => void;
+    formKey: string;
+    draftState: DraftState;
+    header?: ReactNode;
+    adapter: EditAdapter;
+  };
+};
 
 export default function EntryCategories(p: Props) {
   const qc = useQueryClient();
-  const [txType, setTxType] = useState<TransactionType>("expense");
+  const [localTxType, setLocalTxType] = useState<TransactionType>("expense");
+  const txType = p.edit ? p.edit.txType : localTxType;
+  const setTxType = p.edit ? p.edit.onTypeChange : setLocalTxType;
   const [txState, setTxState] = useState<DraftState>("clean");
   const [fallbackOpen, setFallbackOpen] = useState(false);
   const [status, setStatus] = useState("");
@@ -96,8 +117,9 @@ export default function EntryCategories(p: Props) {
   });
 
   const { onDraftStateChange } = p;
-  const draftState: DraftState =
-    txState === "uncertain"
+  const draftState: DraftState = p.edit
+    ? p.edit.draftState
+    : txState === "uncertain"
       ? "uncertain"
       : txType !== "expense" || txState === "dirty" || form.isDirty()
         ? "dirty"
@@ -265,7 +287,10 @@ export default function EntryCategories(p: Props) {
   const canCreate = p.csrf !== null && categoriesReady && !restore.isPending;
   const needsRefresh = uncertain && !categoriesReady;
   const emptyDesc =
-    valid && categories.isSuccess && eligible.length === 0
+    valid &&
+    categories.isSuccess &&
+    eligible.length === 0 &&
+    !p.edit?.adapter.retainedCat
       ? `No active ${GROUPS[group]} categories yet.`
       : undefined;
   const sessionMsg = expired
@@ -324,7 +349,7 @@ export default function EntryCategories(p: Props) {
   );
 
   return (
-    <Stack gap="lg" maw={480} w="100%">
+    <Stack gap={p.edit ? "sm" : "lg"} maw={p.edit ? undefined : 480} w="100%">
       {!valid && (
         <div role="alert">
           <p>{sessionMsg}</p>
@@ -362,8 +387,10 @@ export default function EntryCategories(p: Props) {
         title="Sign in on this page?"
         body={
           draftState === "uncertain"
-            ? ABANDON_WARNING
-            : "Signing in on this page will leave entry and lose your unsaved draft in memory."
+            ? p.edit
+              ? EDIT_ABANDON_WARNING
+              : ABANDON_WARNING
+            : `Signing in on this page will leave ${p.edit ? "this page" : "entry"} and lose your unsaved draft in memory.`
         }
         confirmLabel="Continue to sign in"
         onCancel={() => setFallbackOpen(false)}
@@ -386,7 +413,9 @@ export default function EntryCategories(p: Props) {
           </Button>
         </div>
       )}
+      {p.edit?.header}
       <EntryForm
+        key={p.edit?.formKey}
         csrf={p.csrf}
         valid={valid}
         categoriesReady={categoriesReady}
@@ -406,8 +435,12 @@ export default function EntryCategories(p: Props) {
         onDraftStateChange={setTxState}
         onSessionRefresh={p.onSessionRefresh}
         onSessionExpired={p.onSessionExpired}
+        edit={p.edit?.adapter}
       />
-      <section aria-labelledby="create-category-heading">
+      <section
+        hidden={Boolean(p.edit)}
+        aria-labelledby="create-category-heading"
+      >
         <h2 id="create-category-heading">Create category</h2>
         <form noValidate onSubmit={onSubmit}>
           <Stack gap="sm">
