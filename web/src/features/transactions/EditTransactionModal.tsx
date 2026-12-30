@@ -9,6 +9,7 @@ import EntryCategories, {
 import {
   ACCESS_DENIED_MSG,
   ConfirmModal,
+  formatCategoryLabel,
   leaveDraftConfirm,
   normName,
   parseAmount,
@@ -21,6 +22,7 @@ import {
   type SubmittedDraft,
 } from "../entry/EntryForm.tsx";
 import {
+  formatAmountInput,
   formatCalendarDate,
   formatEurCents,
 } from "../../shared/formatting/format.ts";
@@ -46,9 +48,10 @@ export const diffRows = (
   const parsedAmount = parseAmount(draft.amt);
   const draftAmount =
     typeof parsedAmount === "number" ? formatEurCents(parsedAmount) : draft.amt;
-  const savedCategory = `${saved.category_name}${saved.category_archived ? " (Archived)" : ""}`;
-  const savedNotes = formatNotes(saved.notes);
-  const draftNotes = formatNotes(draft.notes);
+  const catChanged =
+    saved.category_id !== draft.cat ||
+    saved.category_name !== draft.catName ||
+    saved.category_archived !== draft.catArchived;
   const cpChanged =
     !sameCounterparty(saved, draft.cpId, draft.cpName) ||
     normName(saved.counterparty_name) !== normName(draft.cpName);
@@ -63,11 +66,16 @@ export const diffRows = (
     ["Counterparty", saved.counterparty_name, draftCp, cpChanged],
     [
       "Category",
-      savedCategory,
-      draft.catName,
-      saved.category_id !== draft.cat || savedCategory !== draft.catName,
+      formatCategoryLabel(saved.category_name, saved.category_archived, true),
+      formatCategoryLabel(draft.catName, draft.catArchived, true),
+      catChanged,
     ],
-    ["Notes", savedNotes, draftNotes, saved.notes !== draft.notes],
+    [
+      "Notes",
+      formatNotes(saved.notes),
+      formatNotes(draft.notes),
+      saved.notes !== draft.notes,
+    ],
   ];
   return rows.filter(([, sv, dv, changed]) => changed ?? sv !== dv);
 };
@@ -103,9 +111,8 @@ export default function EditTransactionModal(
     isPhone: boolean;
     tx: S["Transaction"];
     onInvalidate: () => void;
-    onClose: () => void;
+    onClose: (removed?: boolean) => void;
     onSaved: (msg: string, tx: S["Transaction"]) => void;
-    onRemoved?: () => void;
   },
 ) {
   const [baseTx, setBaseTx] = useState(p.tx);
@@ -151,7 +158,6 @@ export default function EditTransactionModal(
     if (!mounted.current) return true;
     if (c === 404) {
       setPhase("removed");
-      p.onRemoved?.();
       return true;
     }
     if (c === 401) {
@@ -237,12 +243,13 @@ export default function EditTransactionModal(
       ? "dirty"
       : "clean";
   const editable = phase === "edit" || phase === "reapply";
+  const close = () => p.onClose(phase === "removed");
   const requestClose = () =>
     draftState === "clean"
-      ? p.onClose()
+      ? close()
       : setConfirm({
           ...leaveDraftConfirm(uncertain, true),
-          onConfirm: p.onClose,
+          onConfirm: close,
         });
   const diffs = latestTx && draft ? diffRows(latestTx, draft, txType) : [];
   const phaseAlert =
@@ -306,7 +313,7 @@ export default function EditTransactionModal(
   );
   const adapter: EditAdapter = {
     initial: {
-      amt: formatEurCents(baseTx.amount_cents).replace(/[€,]/g, ""),
+      amt: formatAmountInput(baseTx.amount_cents),
       date: formatCalendarDate(baseTx.transaction_date),
       cp: baseTx.counterparty_name,
       cat: baseTx.category_id,

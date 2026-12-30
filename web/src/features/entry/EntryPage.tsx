@@ -4,9 +4,11 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "../../api/client.ts";
 import type { components } from "../../api/generated/types.ts";
 import {
+  formatAmountInput,
   formatCalendarDate,
   formatEurCents,
 } from "../../shared/formatting/format.ts";
+import { onAuth } from "../references/ReferencesView.tsx";
 import EditTransactionModal, {
   diffRows,
   TxDiffs,
@@ -18,8 +20,10 @@ import EntryCategories, {
 import {
   ACCESS_DENIED_MSG,
   ConfirmModal,
+  formatCategoryLabel,
   invalidateTransactionViews,
   retryAfterMsg,
+  transitionTransaction,
   useRetryCooldown,
   withTimeout,
   type ConfirmedEntry,
@@ -28,25 +32,25 @@ import {
 } from "./EntryForm.tsx";
 
 type S = components["schemas"];
+type Banner = ["ok" | "err", string];
 type Dialog = {
   mode: "edit-review" | "trash";
   tx: S["Transaction"];
-  prev?: S["Transaction"];
+  prev?: S["Transaction"] | undefined;
   phase: "ready" | "stale" | "uncertain";
 };
 const UNAVAIL =
   "This transaction is no longer active. It was moved to trash or permanently removed and will not be recreated.";
-const catLabel = (t: S["Transaction"]) =>
-  `${t.category_name}${t.category_archived ? " (Archived)" : ""}`;
 const txLine = (t: S["Transaction"]) =>
-  `${formatEurCents(t.amount_cents)} ${TYPES[t.type][4]} ${t.counterparty_name} in ${catLabel(t)}`;
+  `${formatEurCents(t.amount_cents)} ${TYPES[t.type][4]} ${t.counterparty_name} in ${formatCategoryLabel(t.category_name, t.category_archived)}`;
 const draftFromTx = (t: S["Transaction"]): SubmittedDraft => ({
-  amt: formatEurCents(t.amount_cents).replace(/[€,]/g, ""),
+  amt: formatAmountInput(t.amount_cents),
   date: formatCalendarDate(t.transaction_date),
   cpId: t.counterparty_id,
   cpName: t.counterparty_name,
   cat: t.category_id,
-  catName: catLabel(t),
+  catName: t.category_name,
+  catArchived: t.category_archived,
   notes: t.notes,
 });
 
@@ -54,8 +58,7 @@ function EntryPostSave(
   p: EntrySessionProps & {
     confirmed: ConfirmedEntry;
     isPhone: boolean;
-    onDone: (kind: "ok" | "err", text: string) => void;
-    onUpdated: (next: ConfirmedEntry) => void;
+    onView: (next: ConfirmedEntry | Banner | null) => void;
   },
 ) {
   const qc = useQueryClient();
@@ -65,109 +68,83 @@ function EntryPostSave(
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [editTx, setEditTx] = useState<S["Transaction"] | null>(null);
   const [editDraft, setEditDraft] = useState<DraftState>("clean");
-  const removedRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
-  const btnRef = useRef<Record<"edit" | "trash", HTMLButtonElement | null>>({
-    edit: null,
-    trash: null,
-  });
+  const editRef = useRef<HTMLButtonElement>(null);
+  const trashRef = useRef<HTMLButtonElement>(null);
   const focusRef = useRef<"edit" | "trash" | null>(null);
-  const { onDraftStateChange } = p;
+  const setDraft = p.onDraftStateChange;
   const postDraft: DraftState = editTx
     ? editDraft
-    : dialog?.phase === "uncertain"
+    : dialog?.phase === "uncertain" || busy === "confirm"
       ? "uncertain"
       : "clean";
 
-  useEffect(
-    () => onDraftStateChange(postDraft),
-    [postDraft, onDraftStateChange],
-  );
-  useEffect(
-    () => () => {
-      abortRef.current?.abort();
-      onDraftStateChange("clean");
-    },
-    [onDraftStateChange],
-  );
+  useEffect(() => setDraft(postDraft), [postDraft, setDraft]);
+  useEffect(() => () => abortRef.current?.abort(), []);
   useEffect(() => {
     statusRef.current?.scrollIntoView?.({ block: "nearest" });
   }, [p.confirmed.summary]);
   useEffect(() => {
     if (dialog || editTx || !focusRef.current) return;
-    btnRef.current[focusRef.current]?.focus();
+    (focusRef.current === "edit" ? editRef : trashRef).current?.focus();
     focusRef.current = null;
   }, [dialog, editTx]);
 
   const valid = p.sessionState === "valid";
   const actOff = busy !== null || !valid || cooldown.seconds > 0;
-  const authErr = (res: Response) => {
-    if (res.status === 401) {
-      if (dialog?.phase !== "uncertain") setDialog(null);
-      p.onSessionExpired();
-      return true;
-    }
-    if (res.status === 403) {
-      p.onSessionRefresh();
-      setMsg(["err", ACCESS_DENIED_MSG]);
-      return true;
-    }
-    if (res.status !== 429) return false;
-    if (!cooldown.start(res.headers.get("Retry-After")))
-      setMsg(["err", retryAfterMsg(0)]);
-    return true;
-  };
-  const runReq = async <T,>(
-    k: "edit" | "trash" | "confirm",
-    fn: (signal: AbortSignal) => Promise<T>,
-  ) => {
+  const begin = (k: "edit" | "trash" | "confirm") => {
     abortRef.current?.abort();
     const ac = new AbortController();
     abortRef.current = ac;
     setBusy(k);
     setMsg(["", ""]);
-    const res = await withTimeout(fn, undefined, ac.signal).catch(() => null);
-    if (ac.signal.aborted) return null;
-    setBusy(null);
-    return { res };
+    return ac;
+  };
+  const err = (m: string) => setMsg(["err", m]);
+  const authErr = (res: Response) => {
+    if (res.status === 401 && dialog?.phase !== "uncertain") setDialog(null);
+    if (onAuth(res.status, p, () => err(ACCESS_DENIED_MSG))) return true;
+    if (res.status !== 429) return false;
+    if (!cooldown.start(res.headers.get("Retry-After"))) err(retryAfterMsg(0));
+    return true;
   };
   const loadTx = async (kind: "edit" | "trash", refresh = false) => {
     if (actOff) return;
-    const out = await runReq(kind, (signal) =>
-      api.GET("/transactions/{transaction_id}", {
-        params: { path: { transaction_id: p.confirmed.id } },
-        signal,
-      }),
-    );
-    if (!out) return;
-    const r = out.res;
+    const ac = begin(kind);
+    const r = await withTimeout(
+      (signal) =>
+        api.GET("/transactions/{transaction_id}", {
+          params: { path: { transaction_id: p.confirmed.id } },
+          signal,
+        }),
+      ac.signal,
+    ).catch(() => null);
+    if (ac.signal.aborted) return;
+    setBusy(null);
     if (r?.response.status === 404) {
       invalidateTransactionViews(qc);
-      p.onDone("err", UNAVAIL);
-      return;
+      return p.onView(["err", UNAVAIL]);
     }
     if (r && authErr(r.response)) return;
     if (r?.response.status !== 200 || !r.data)
-      return setMsg([
-        "err",
-        "Could not load current transaction details. Try again.",
-      ]);
+      return err("Could not load current transaction details. Try again.");
     const tx = r.data;
     if (refresh && dialog) {
-      if (dialog.phase === "uncertain" && tx.etag === dialog.tx.etag) {
-        setDialog({ ...dialog, tx, phase: "ready" });
-        return setMsg(["info", "Refreshed. The transaction is still active."]);
-      }
-      return setDialog({ mode: "trash", tx, prev: dialog.tx, phase: "ready" });
+      const same = dialog.phase === "uncertain" && tx.etag === dialog.tx.etag;
+      if (same) setMsg(["info", "Refreshed. The transaction is still active."]);
+      return setDialog({
+        mode: "trash",
+        tx,
+        prev: same ? dialog.prev : dialog.tx,
+        phase: "ready",
+      });
     }
     if (
       kind === "edit" &&
       !diffRows(tx, p.confirmed.draft, p.confirmed.type).length
-    ) {
-      removedRef.current = false;
+    )
       return setEditTx(tx);
-    }
     setDialog({
       mode: kind === "edit" ? "edit-review" : "trash",
       tx,
@@ -176,57 +153,46 @@ function EntryPostSave(
   };
   const confirmTrash = async () => {
     if (!dialog || actOff) return;
-    const out = await runReq("confirm", (signal) =>
-      api.POST("/transactions/{id}/trash", {
-        params: {
-          path: { id: dialog.tx.id },
-          header: { "If-Match": dialog.tx.etag },
-        },
-        headers: { "X-CSRF-Token": p.csrf ?? "" },
-        signal,
-      }),
-    );
-    const r = out?.res ?? null;
+    const ac = begin("confirm");
+    const r = await withTimeout(
+      (signal) => transitionTransaction("trash", dialog.tx, p.csrf, signal),
+      ac.signal,
+    ).catch(() => null);
     const c = r?.response.status ?? 0;
     if (!r || [204, 404, 409, 412].includes(c) || c >= 500)
       invalidateTransactionViews(qc);
-    if (!out) return;
+    if (ac.signal.aborted) return;
+    setBusy(null);
     if (!r || c >= 500) return setDialog({ ...dialog, phase: "uncertain" });
-    if (c === 204) return p.onDone("ok", "Transaction moved to trash.");
+    if (c === 204) return p.onView(["ok", "Transaction moved to trash."]);
     if (c === 404 || c === 409)
-      return p.onDone(
+      return p.onView([
         "err",
         `This transaction ${c === 409 ? "is already in trash" : "was permanently removed"} and will not be recreated.`,
-      );
+      ]);
     if (authErr(r.response)) return;
     if (c === 412) return setDialog({ ...dialog, phase: "stale" });
-    setMsg(["err", "Could not move transaction to trash."]);
+    err("Could not move transaction to trash.");
   };
-  const closeDialog = () => {
-    if (busy) return;
-    focusRef.current = dialog?.mode === "trash" ? "trash" : "edit";
-    setMsg(["", ""]);
-    setDialog(null);
-  };
-  const finishEdit = (next?: ConfirmedEntry) => {
+  const finishEdit = (next?: ConfirmedEntry | Banner) => {
     setEditTx(null);
     setEditDraft("clean");
-    if (!next && removedRef.current) return p.onDone("err", UNAVAIL);
-    focusRef.current = "edit";
-    if (next) p.onUpdated(next);
+    if (!Array.isArray(next)) focusRef.current = "edit";
+    if (next) p.onView(next);
   };
 
   const diffs = dialog
-    ? dialog.prev
-      ? diffRows(dialog.tx, draftFromTx(dialog.prev), dialog.prev.type)
-      : diffRows(dialog.tx, p.confirmed.draft, p.confirmed.type)
+    ? diffRows(
+        dialog.tx,
+        dialog.prev ? draftFromTx(dialog.prev) : p.confirmed.draft,
+        (dialog.prev ?? p.confirmed).type,
+      )
     : [];
-  const waitMsg =
-    cooldown.seconds > 0
-      ? retryAfterMsg(cooldown.seconds)
-      : msg[0] === "err"
-        ? msg[1]
-        : "";
+  const waitMsg = cooldown.seconds
+    ? retryAfterMsg(cooldown.seconds)
+    : msg[0] === "err"
+      ? msg[1]
+      : "";
   const ready = dialog?.phase === "ready";
   const isEdit = dialog?.mode === "edit-review";
   const modalAlert = [
@@ -252,24 +218,17 @@ function EntryPostSave(
       </p>
       {!dialog && waitMsg && <p role="alert">{waitMsg}</p>}
       <Group gap="xs" wrap="wrap">
-        {(
-          [
-            ["edit", "Edit original"],
-            ["trash", "Delete to trash"],
-          ] as const
-        ).map(([k, lbl]) => (
+        {(["edit", "trash"] as const).map((kind) => (
           <Button
-            key={k}
-            ref={(el) => {
-              btnRef.current[k] = el;
-            }}
+            key={kind}
+            ref={kind === "edit" ? editRef : trashRef}
             type="button"
             variant="default"
             disabled={actOff}
-            loading={busy === k}
-            onClick={() => void loadTx(k)}
+            loading={busy === kind}
+            onClick={() => void loadTx(kind)}
           >
-            {lbl}
+            {kind === "edit" ? "Edit original" : "Delete to trash"}
           </Button>
         ))}
       </Group>
@@ -298,15 +257,18 @@ function EntryPostSave(
           }
           danger={valid && !isEdit && ready}
           confirmDisabled={valid && !isEdit && actOff}
-          onCancel={closeDialog}
+          onCancel={() => {
+            if (busy) return;
+            focusRef.current = isEdit ? "edit" : "trash";
+            setMsg(["", ""]);
+            setDialog(null);
+          }}
           onConfirm={() => {
             if (!valid) return p.onSessionRefresh();
             if (!isEdit)
               return void (ready ? confirmTrash() : loadTx("trash", true));
-            const tx = dialog.tx;
+            setEditTx(dialog.tx);
             setDialog(null);
-            removedRef.current = false;
-            setEditTx(tx);
           }}
         >
           {modalAlert && <p role="alert">{modalAlert}</p>}
@@ -334,10 +296,9 @@ function EntryPostSave(
           onDraftStateChange={setEditDraft}
           tx={editTx}
           onInvalidate={() => invalidateTransactionViews(qc)}
-          onRemoved={() => {
-            removedRef.current = true;
-          }}
-          onClose={() => finishEdit()}
+          onClose={(removed) =>
+            finishEdit(removed ? ["err", UNAVAIL] : undefined)
+          }
           onSaved={(m, tx) =>
             finishEdit({
               id: tx.id,
@@ -353,33 +314,23 @@ function EntryPostSave(
 }
 
 export default function EntryPage(p: EntrySessionProps & { isPhone: boolean }) {
-  const [confirmed, setConfirmed] = useState<ConfirmedEntry | null>(null);
-  const [banner, setBanner] = useState<["ok" | "err", string] | null>(null);
+  const [view, setView] = useState<ConfirmedEntry | Banner | null>(null);
   const [entryDraft, setEntryDraft] = useState<DraftState>("clean");
   const [postDraft, setPostDraft] = useState<DraftState>("clean");
   const bannerRef = useRef<HTMLParagraphElement>(null);
-  const { onDraftStateChange } = p;
-  const setView = (
-    c: ConfirmedEntry | null,
-    b: ["ok" | "err", string] | null = null,
-  ) => {
-    setConfirmed(c);
-    setBanner(b);
-  };
+  const setDraft = p.onDraftStateChange;
+  const banner = Array.isArray(view) ? view : null;
+  const confirmed = view && !Array.isArray(view) ? view : null;
+  const activePost: DraftState = confirmed ? postDraft : "clean";
 
   useEffect(() => {
-    onDraftStateChange(
-      entryDraft === "uncertain" || postDraft === "uncertain"
-        ? "uncertain"
-        : entryDraft === "dirty" || postDraft === "dirty"
-          ? "dirty"
-          : "clean",
-    );
-  }, [entryDraft, postDraft, onDraftStateChange]);
-  useEffect(() => () => onDraftStateChange("clean"), [onDraftStateChange]);
+    const rank = { clean: 0, dirty: 1, uncertain: 2 };
+    setDraft(rank[entryDraft] >= rank[activePost] ? entryDraft : activePost);
+  }, [entryDraft, activePost, setDraft]);
+  useEffect(() => () => setDraft("clean"), [setDraft]);
   useEffect(() => {
-    if (!confirmed && banner) bannerRef.current?.focus();
-  }, [confirmed, banner]);
+    if (banner) bannerRef.current?.focus();
+  }, [banner]);
 
   return (
     <Stack gap="sm" maw={480} w="100%">
@@ -388,8 +339,7 @@ export default function EntryPage(p: EntrySessionProps & { isPhone: boolean }) {
           {...p}
           confirmed={confirmed}
           onDraftStateChange={setPostDraft}
-          onDone={(k, t) => setView(null, [k, t])}
-          onUpdated={setView}
+          onView={setView}
         />
       ) : (
         banner && (

@@ -140,20 +140,29 @@ const unloadPrevented = () => {
   window.dispatchEvent(ev);
   return ev.defaultPrevented;
 };
+const btnIn = (el: HTMLElement, name: string) =>
+  within(el).getByRole<HTMLButtonElement>("button", { name });
+const noDlg = () =>
+  waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 const actDialog = async (u: User, name: RegExp, btn: string, text?: RegExp) => {
   const d = await screen.findByRole("dialog", { name });
   if (text) expect(d.textContent).toMatch(text);
-  await u.click(within(d).getByRole("button", { name: btn }));
+  await u.click(btnIn(d, btn));
   await waitFor(() =>
     expect(screen.queryByRole("dialog", { name })).toBeNull(),
   );
 };
 const set = (el: Element, value: string) =>
   fireEvent.change(el, { target: { value } });
-const fillEntry = async (u: User, amt: string, cp: string) => {
+const fillEntry = async (
+  u: User,
+  amt: string,
+  cp: string,
+  cat = "Groceries",
+) => {
   set(screen.getByLabelText("Amount (EUR)"), amt);
   set(screen.getByLabelText("Merchant"), cp);
-  await pickCategory(u, "Groceries");
+  await pickCategory(u, cat);
 };
 
 type PostRec = Record<"key" | "csrf", string | null> & {
@@ -1277,14 +1286,10 @@ it("references: entry review, uncertain gate, conflicts, restore and 401 in moda
     if (p === "/api/v1/categories") return jsonRes(archErr, 409);
     return writes.shift()!();
   });
-  const btnIn = (el: HTMLElement, n: string) =>
-    within(el).getByRole<HTMLButtonElement>("button", { name: n });
   const qBtn = (n: string, el = document.body) =>
     within(el).queryByRole("button", { name: n });
   const hit = (el: HTMLElement, n: string) => user.click(btnIn(el, n));
   const row = async (t: string) => (await screen.findByText(t)).closest("li")!;
-  const noDlg = () =>
-    waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   const lastIs = (o: object) => expect(reqs.at(-1)).toMatchObject(o);
   const rename = async (t: string, next: string) => {
     await hit(await row(t), "Rename");
@@ -1763,8 +1768,6 @@ it("trash permanent delete and empty trash: reviewed If-Match, active 409, pendi
   qc.setQueryData(["references"], { categories: [], counterparties: [] });
   await screen.findByText(longCp);
 
-  const btnIn = (d: HTMLElement, name: string) =>
-    within(d).getByRole<HTMLButtonElement>("button", { name });
   const firstDel = () =>
     screen.getAllByRole<HTMLButtonElement>("button", {
       name: "Delete permanently",
@@ -1811,7 +1814,16 @@ it("trash permanent delete and empty trash: reviewed If-Match, active 409, pendi
 it("entry: post-save actions, diff review, 412/uncertain trash and unavailable replay", async () => {
   const user = userEvent.setup();
   const txPath = `/api/v1/transactions/${sampleTx1.id}`;
-  let srv: typeof sampleTx1 | null = sampleTx1;
+  const cat = {
+    ...groceriesCat,
+    id: sampleTx1.category_id,
+    name: "Old Groceries (Archived)",
+  };
+  let srv: typeof sampleTx1 | null = {
+    ...sampleTx1,
+    transaction_date: parseDate(localToday()) ?? "2026-06-12",
+    notes: "",
+  };
   let postCode = 201;
   let getRes: Promise<Response> | null = null;
   let trashRes: Response | null = null;
@@ -1821,6 +1833,7 @@ it("entry: post-save actions, diff review, 412/uncertain trash and unavailable r
     () => jsonRes({ id: sampleTx1.id }, postCode),
     undefined,
     (p, req) => {
+      if (p === "/api/v1/categories") return jsonRes({ categories: [cat] });
       if (p === "/api/v1/entry-suggestions") {
         c.sug += 1;
         return jsonRes(emptySuggestions);
@@ -1843,12 +1856,8 @@ it("entry: post-save actions, diff review, 412/uncertain trash and unavailable r
   const { qc } = renderApp("/entry");
   await screen.findByLabelText("Amount (EUR)");
   await waitFor(() => expect(roleBtn("Save transaction").disabled).toBe(false));
-  const hit = (d: HTMLElement, n: string) =>
-    user.click(within(d).getByRole("button", { name: n }));
-  const noDlg = () =>
-    waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   const saveFresh = async () => {
-    await fillEntry(user, "12.50", "Corner Bakery");
+    await fillEntry(user, "42.50", sampleTx1.counterparty_name, cat.name);
     await user.click(roleBtn("Save transaction"));
     await screen.findByRole("button", { name: "Edit original" });
   };
@@ -1868,56 +1877,54 @@ it("entry: post-save actions, diff review, 412/uncertain trash and unavailable r
   await saveFresh();
   await user.click(roleBtn("Edit original"));
   const rev = await screen.findByRole("dialog", { name: /review changes/i });
-  expect(rev.textContent).toMatch(
-    /€42\.50.*Corner Market.*Old Groceries \(Archived\).*Receipt #42/s,
+  expect(rev.textContent).toContain(
+    `Current: ${sampleTx1.category_name} [Archived] · Submitted: ${cat.name} [Active]`,
   );
-  await hit(rev, "Continue to edit");
-  const ed = await screen.findByRole("dialog", { name: "Edit transaction" });
+  await user.click(btnIn(rev, "Continue to edit"));
+  await screen.findByRole("dialog", { name: "Edit transaction" });
   const ids = [...document.querySelectorAll("[id]")].map((e) => e.id);
   expect(ids.length).toBe(new Set(ids).size);
-  await hit(ed, "Cancel");
-  await noDlg();
+  await actDialog(user, /edit transaction/i, "Cancel");
   expect([document.activeElement, unloadPrevented()]).toEqual([
     roleBtn("Edit original"),
     false,
   ]);
 
+  srv = sampleTx1;
+  await user.click(roleBtn("Delete to trash"));
+  const td = await screen.findByRole("dialog", { name: /move transaction/i });
+  const clickTd = (n: string) => user.click(btnIn(td, n));
+  trashRes = jsonRes({}, 412);
+  await clickTd("Confirm delete to trash");
+  srv = { ...sampleTx1, amount_cents: 2600, notes: "Intervening", etag: '"5"' };
+  await clickTd("Refresh transaction");
+  await within(td).findByText(/Current: €26\.00/);
+  trashRes = jsonRes({}, 503);
+  await clickTd("Confirm delete to trash");
+  await within(td).findByRole("button", { name: "Refresh transaction" });
+  expect(unloadPrevented()).toBe(true);
+  await clickTd("Refresh transaction");
+  await within(td).findByText(/still active/i);
+
   const keys = [["dashboard"], ["transactions"], ["references"]];
   keys.forEach((k) => qc.setQueryData(k, {}));
   const sug0 = c.sug;
-  await user.click(roleBtn("Delete to trash"));
-  const td = await screen.findByRole("dialog", { name: /move transaction/i });
-  trashRes = jsonRes({}, 412);
-  await hit(td, "Confirm delete to trash");
-  srv = { ...sampleTx1, amount_cents: 2600, notes: "Intervening", etag: '"5"' };
-  await hit(td, "Refresh transaction");
-  await within(td).findByText(/Current: €26\.00/);
-  trashRes = jsonRes({}, 503);
-  await hit(td, "Confirm delete to trash");
-  await within(td).findByRole("button", { name: "Refresh transaction" });
-  expect(unloadPrevented()).toBe(true);
-  await hit(td, "Refresh transaction");
-  await within(td).findByText(/still active/i);
-  await hit(td, "Confirm delete to trash");
+  await clickTd("Confirm delete to trash");
   await noDlg();
-  expect([tags, document.activeElement, unloadPrevented()]).toEqual([
+  await waitFor(() => expect(unloadPrevented()).toBe(false));
+  expect([tags, document.activeElement, c.sug > sug0]).toEqual([
     ['TRASH:"2"', 'TRASH:"5"', 'TRASH:"5"'],
     screen.getByRole("status"),
-    false,
+    true,
   ]);
-  await waitFor(() =>
-    expect(
-      c.sug > sug0 && keys.every((k) => qc.getQueryState(k)?.isInvalidated),
-    ).toBe(true),
-  );
+  expect(keys.every((k) => qc.getQueryState(k)?.isInvalidated)).toBe(true);
 
-  srv = null;
   await saveFresh();
   await user.click(roleBtn("Edit original"));
   const al = await screen.findByRole("alert");
+  expect(al.textContent).toMatch(/moved to trash or permanently removed/i);
   expect([
-    /moved to trash or permanently removed/i.test(al.textContent ?? ""),
     document.activeElement,
     screen.queryByRole("button", { name: /Edit original/ }),
-  ]).toEqual([true, al, null]);
+  ]).toEqual([al, null]);
 });

@@ -29,6 +29,7 @@ import {
 import { api } from "../../api/client.ts";
 import type { components } from "../../api/generated/types.ts";
 import {
+  formatAmountInput,
   formatCalendarDate,
   formatEurCents,
   localToday,
@@ -88,8 +89,8 @@ export function ConfirmModal(p: {
       transitionProps={{ duration: 0 }}
       closeButtonProps={{ "aria-label": "Close dialog", disabled: busy }}
     >
-      <Stack gap="sm">
-        {p.body && <p style={{ overflowWrap: "anywhere" }}>{p.body}</p>}
+      <Stack gap="sm" style={{ overflowWrap: "anywhere" }}>
+        {p.body && <p>{p.body}</p>}
         {p.children}
         <Group gap="sm" justify="flex-end">
           <Button
@@ -123,23 +124,42 @@ type Submission = {
   summary: string;
   draft: SubmittedDraft;
 };
-export type SubmittedDraft = Pick<
-  EditDraft,
-  "amt" | "date" | "cpId" | "cpName" | "cat" | "catName" | "notes"
->;
+export type SubmittedDraft = Omit<EditDraft, "dirty" | "cp">;
 export type ConfirmedEntry = {
   id: string;
   summary: string;
   type: S["TransactionType"];
   draft: SubmittedDraft;
 };
-export const invalidateTransactionViews = (qc: QueryClient) =>
-  ["transactions", "entry-suggestions", "dashboard", "references"].forEach(
-    (k) =>
-      void qc
-        .cancelQueries({ queryKey: [k] })
-        .then(() => qc.invalidateQueries({ queryKey: [k] })),
-  );
+export const formatCategoryLabel = (
+  name: string,
+  archived: boolean,
+  explicit = false,
+) =>
+  `${name}${explicit ? (archived ? " [Archived]" : " [Active]") : archived ? " (Archived)" : ""}`;
+export const transitionTransaction = (
+  kind: "trash" | "restore",
+  tx: Pick<S["Transaction"], "id" | "etag">,
+  csrf: string | null,
+  signal: AbortSignal,
+) =>
+  api.POST(`/transactions/{id}/${kind}`, {
+    params: { path: { id: tx.id }, header: { "If-Match": tx.etag } },
+    headers: { "X-CSRF-Token": csrf ?? "" },
+    signal,
+  });
+const TX_VIEWS = [
+  "transactions",
+  "entry-suggestions",
+  "dashboard",
+  "references",
+];
+export const invalidateTransactionViews = (qc: QueryClient) => {
+  for (const k of TX_VIEWS)
+    void qc
+      .cancelQueries({ queryKey: [k] })
+      .then(() => qc.invalidateQueries({ queryKey: [k] }));
+};
 
 const SAVE_TIMEOUT_MS = 15_000;
 const UNCERTAIN_MSG =
@@ -147,19 +167,14 @@ const UNCERTAIN_MSG =
 
 export async function withTimeout<T>(
   fn: (signal: AbortSignal) => Promise<T>,
-  ms = SAVE_TIMEOUT_MS,
   outer?: AbortSignal,
 ): Promise<T> {
   const c = new AbortController();
-  const abort = () => c.abort();
-  outer?.addEventListener("abort", abort, { once: true });
-  if (outer?.aborted) abort();
-  const t = window.setTimeout(abort, ms);
+  const t = window.setTimeout(() => c.abort(), SAVE_TIMEOUT_MS);
   try {
-    return await fn(c.signal);
+    return await fn(outer ? AbortSignal.any([c.signal, outer]) : c.signal);
   } finally {
     window.clearTimeout(t);
-    outer?.removeEventListener("abort", abort);
   }
 }
 
@@ -194,6 +209,7 @@ export type EditDraft = Record<F, string> & {
   cpId: string | null;
   cpName: string;
   catName: string;
+  catArchived: boolean;
 };
 export type EditAdapter = {
   initial: Record<F, string>;
@@ -397,13 +413,12 @@ export default function EntryForm(p: {
         resetDraft();
         invalidateTransactionViews(qc);
         setErrMsg("");
-        p.onConfirmed?.({
+        return p.onConfirmed?.({
           id: r.data.id,
           summary: v.summary,
           type: v.body.type,
           draft: v.draft,
         });
-        return;
       }
       if (code >= 500 || code === 201 || code === 200) return failUncertain(v);
       if (code === 401) return p.onSessionExpired();
@@ -529,12 +544,13 @@ export default function EntryForm(p: {
       body,
       summary: `Saved ${formatEurCents(cents)} ${p.typeMeta.prep} ${cpName} in ${cat}.`,
       draft: {
-        amt: formatEurCents(cents).replace(/[€,]/g, ""),
+        amt: formatAmountInput(cents),
         date: formatCalendarDate(body.transaction_date),
         cpId: selectedCp?.id ?? null,
         cpName,
         cat: catId,
         catName: cat,
+        catArchived: false,
         notes: v.notes,
       },
     });
@@ -574,18 +590,24 @@ export default function EntryForm(p: {
     ) : (
       name
     );
-  const editCatLabel = selectedCat
-    ? `${selectedCat.name}${selectedArchived ? " (Archived)" : ""}`
-    : "None";
+  const editCatName = selectedCat ? selectedCat.name : "None";
   useEffect(() => {
     editOnDraft?.({
       ...form.values,
       dirty: editDirty,
       cpId: selectedCp?.id ?? null,
       cpName: selectedCp?.name ?? normName(form.values.cp),
-      catName: editCatLabel,
+      catName: editCatName,
+      catArchived: selectedArchived,
     });
-  }, [editOnDraft, editDirty, form.values, selectedCp, editCatLabel]);
+  }, [
+    editOnDraft,
+    editDirty,
+    form.values,
+    selectedCp,
+    editCatName,
+    selectedArchived,
+  ]);
   const catDescribedBy =
     [
       form.errors["cat"] ? `${catFieldId}-error` : "",

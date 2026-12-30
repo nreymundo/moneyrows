@@ -84,6 +84,14 @@ const rowAction = async (page, isPhone, cpName, label) => {
     await row.getByRole("button", { name: new RegExp(cpName) }).click();
   return btn;
 };
+const trackDashOnEntry = (page) => {
+  let n = 0;
+  page.on("request", (r) => {
+    if (r.url().includes("/api/v1/dashboard") && page.url().endsWith("/entry"))
+      n += 1;
+  });
+  return () => n;
+};
 const editInOtherSession = async (playwright, baseURL, id, cents, notes) => {
   const other = await playwright.request.newContext({ baseURL });
   try {
@@ -146,11 +154,7 @@ test("record expense, recents, searchable category sheet, rotation and 44px cont
   const cp = pad200(`Corner Bakery ${project.name}`);
   const f = (l) => field(page, l);
 
-  let dashOnEntry = 0;
-  page.on("request", (r) => {
-    if (r.url().includes("/api/v1/dashboard") && page.url().endsWith("/entry"))
-      dashOnEntry += 1;
-  });
+  const dashOnEntry = trackDashOnEntry(page);
 
   await page.goto("/entry");
   await createCategory(page, cat);
@@ -258,7 +262,7 @@ test("record expense, recents, searchable category sheet, rotation and 44px cont
   await expect(
     page.getByText(`Saved €8.25 at ${cp} in ${alphaCat}.`),
   ).toBeInViewport();
-  expect(dashOnEntry).toBe(0);
+  expect(dashOnEntry()).toBe(0);
 
   const [dashRes] = await Promise.all([
     page.waitForResponse(
@@ -310,11 +314,7 @@ test("recover from lost save response after commit without duplicating", async (
 }, { project }) => {
   const cat = `Recovery ${project.name}`;
   const cp = `Signal Cafe ${project.name}`;
-  let dashOnEntry = 0;
-  page.on("request", (r) => {
-    if (r.url().includes("/api/v1/dashboard") && page.url().endsWith("/entry"))
-      dashOnEntry += 1;
-  });
+  const dashOnEntry = trackDashOnEntry(page);
   await page.goto("/entry");
   await createCategory(page, cat);
   await field(page, "Amount (EUR)").fill("19.75");
@@ -355,14 +355,15 @@ test("recover from lost save response after commit without duplicating", async (
   await dlg.getByRole("button", { name: "Cancel" }).click();
   await expect(dlg).toHaveCount(0);
 
-  const baseURL = project.use.baseURL;
-  await editInOtherSession(
-    playwright,
-    baseURL,
-    committedId,
-    2400,
-    "Edited elsewhere",
-  );
+  const editOther = (cents, notes) =>
+    editInOtherSession(
+      playwright,
+      project.use.baseURL,
+      committedId,
+      cents,
+      notes,
+    );
+  await editOther(2400, "Edited elsewhere");
 
   const [retryRes] = await Promise.all([
     page.waitForResponse(isTxPost),
@@ -379,29 +380,24 @@ test("recover from lost save response after commit without duplicating", async (
       .filter({ hasText: `Saved €19.75 at ${cp} in ${cat}.` }),
   ).toBeInViewport();
   await expect(field(page, "Amount (EUR)")).toHaveValue("");
-  await expectFits(btn("Edit original"));
-  await expectFits(btn("Delete to trash"));
+  for (const n of ["Edit original", "Delete to trash"])
+    await expectFits(btn(n));
   await shot(page, project, "entry-retry-confirmed");
 
+  const dlgBy = (n) => page.getByRole("dialog", { name: n });
   const dbtn = (d, n) => d.getByRole("button", { name: n });
+  const seeStatus = (t) =>
+    expect(page.getByRole("status").filter({ hasText: t })).toBeVisible();
   await btn("Edit original").click();
-  const revDlg = page.getByRole("dialog", {
-    name: "Review changes before editing",
-  });
+  const revDlg = dlgBy("Review changes before editing");
   for (const t of [/Current: €24\.00 · Submitted: €19\.75/, /Edited elsewhere/])
     await expect(revDlg.getByText(t)).toBeVisible();
   await expectNoHorizontalOverflow(page);
   await shot(page, project, "entry-correction-review");
   await dbtn(revDlg, "Continue to edit").click();
 
-  const editDlg = page.getByRole("dialog", { name: "Edit transaction" });
-  await editInOtherSession(
-    playwright,
-    baseURL,
-    committedId,
-    2550,
-    "After review edit",
-  );
+  const editDlg = dlgBy("Edit transaction");
+  await editOther(2550, "After review edit");
   await field(editDlg, "Amount (EUR)").fill("26.50");
   await dbtn(editDlg, "Save changes").click();
   await expect(editDlg.getByText(/€25\.50/)).toBeVisible();
@@ -411,21 +407,17 @@ test("recover from lost save response after commit without duplicating", async (
   await btn("Confirm reapply").click();
   await expect(editDlg).toHaveCount(0);
   await expect(page).toHaveURL(/\/entry$/);
-  await expect(
-    page.getByRole("status").filter({ hasText: "€26.50" }),
-  ).toBeVisible();
+  await seeStatus("€26.50");
   await expect(btn("Edit original")).toBeFocused();
 
   await btn("Delete to trash").click();
   await dbtn(
-    page.getByRole("dialog", { name: "Move transaction to trash?" }),
+    dlgBy("Move transaction to trash?"),
     "Confirm delete to trash",
   ).click();
-  await expect(
-    page.getByRole("status").filter({ hasText: "Transaction moved to trash." }),
-  ).toBeVisible();
+  await seeStatus("Transaction moved to trash.");
   await expect(btn("Edit original")).toHaveCount(0);
-  expect(dashOnEntry).toBe(0);
+  expect(dashOnEntry()).toBe(0);
 });
 
 test("browse transactions: inclusive range, clear, empty, responsive sort/expand and resize", async ({
