@@ -44,6 +44,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List integration tokens
+         * @description Browser-only. Lists integration token metadata (ID, name, creation time, and optional revocation time) without secrets, hashes, or OIDC identity claims.
+         */
+        get: operations["listTokens"];
+        put?: never;
+        /**
+         * Create an integration token
+         * @description Browser-only. Issues a named high-entropy bearer token whose secret is returned once and never stored or retrievable again. Tokens have no automatic expiry and survive browser logout and identity-provider group removal until individually revoked. Request JSON bodies are limited to 65536 bytes.
+         */
+        post: operations["createToken"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/tokens/{id}/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Revoke an integration token
+         * @description Browser-only. Immediately revokes one integration token by removing its secret hash while retaining name and timestamp metadata; idempotent on already-revoked tokens, preserving the original revocation timestamp.
+         */
+        post: operations["revokeToken"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/categories": {
         parameters: {
             query?: never;
@@ -53,7 +97,7 @@ export interface paths {
         };
         /**
          * List active categories
-         * @description Returns active categories with only ID, name, and group in deterministic group and normalized-name order without usage ordering, recency, archived records, or management metadata. External v1 compatibility operation; bearer credentials arrive separately.
+         * @description Returns active categories with only ID, name, and group in deterministic group and normalized-name order without usage ordering, recency, archived records, or management metadata. External v1 compatibility operation accepting browser sessions or automation bearer tokens.
          */
         get: operations["listCategories"];
         put?: never;
@@ -275,6 +319,38 @@ export interface components {
         Session: {
             /** @description Session-bound CSRF token for X-CSRF-Token on browser writes. */
             csrf_token: string;
+        };
+        CreateAutomationTokenRequest: {
+            /** @description Raw token name; limited to 200 Unicode code points after display normalization. */
+            name: string;
+        };
+        AutomationToken: {
+            id: components["schemas"]["UUIDv4"];
+            name: string;
+            /**
+             * Format: date-time
+             * @description UTC RFC 3339 creation timestamp ending in Z.
+             */
+            created_at: string;
+            /**
+             * Format: date-time
+             * @description UTC RFC 3339 revocation timestamp ending in Z; omitted while active.
+             */
+            revoked_at?: string;
+        };
+        AutomationTokenList: {
+            tokens: components["schemas"]["AutomationToken"][];
+        };
+        CreatedAutomationToken: {
+            id: components["schemas"]["UUIDv4"];
+            name: string;
+            /**
+             * Format: date-time
+             * @description UTC RFC 3339 creation timestamp ending in Z.
+             */
+            created_at: string;
+            /** @description One-time high-entropy bearer secret; never returned again. */
+            secret: string;
         };
         /**
          * @description Immutable category group determining compatible transaction types.
@@ -564,6 +640,86 @@ export interface operations {
                 content?: never;
             };
             401: components["responses"]["ProblemResponse"];
+            default: components["responses"]["ProblemResponse"];
+        };
+    };
+    listTokens: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Integration tokens. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutomationTokenList"];
+                };
+            };
+            401: components["responses"]["ProblemResponse"];
+            403: components["responses"]["ProblemResponse"];
+            default: components["responses"]["ProblemResponse"];
+        };
+    };
+    createToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateAutomationTokenRequest"];
+            };
+        };
+        responses: {
+            /** @description Created integration token with one-time secret. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreatedAutomationToken"];
+                };
+            };
+            400: components["responses"]["ProblemResponse"];
+            401: components["responses"]["ProblemResponse"];
+            403: components["responses"]["ProblemResponse"];
+            413: components["responses"]["ProblemResponse"];
+            415: components["responses"]["ProblemResponse"];
+            422: components["responses"]["ProblemResponse"];
+            default: components["responses"]["ProblemResponse"];
+        };
+    };
+    revokeToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Canonical lowercase UUIDv4 integration token identifier. */
+                id: components["schemas"]["UUIDv4"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Integration token revoked. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["ProblemResponse"];
+            401: components["responses"]["ProblemResponse"];
+            403: components["responses"]["ProblemResponse"];
+            404: components["responses"]["ProblemResponse"];
             default: components["responses"]["ProblemResponse"];
         };
     };
