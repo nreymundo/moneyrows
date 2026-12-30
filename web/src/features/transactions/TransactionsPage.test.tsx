@@ -10,6 +10,7 @@ import {
   focusWindow,
   groceriesCat,
   jsonRes,
+  noDlg,
   pickCategory,
   renderApp,
   roleBtn,
@@ -141,16 +142,13 @@ it("transactions: edit, archived, 412, removal, uncertain and late response", as
     dlg = await screen.findByRole("dialog", { name: "Edit transaction" });
   };
   const q = (l: string) => within(dlg).getByLabelText<HTMLInputElement>(l);
-  const dlgBtn = (name: string) =>
-    within(dlg).getByRole<HTMLButtonElement>("button", { name });
+  const dlgBtn = (name: string) => btnIn(dlg, name);
   const findBtn = (name: string) =>
     within(dlg).findByRole<HTMLButtonElement>("button", { name });
   const saveAs = async (m: typeof mode) => {
     mode = m;
     await user.click(dlgBtn("Save changes"));
   };
-  const closed = () =>
-    waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   const abandonRe =
     /your edit may already have been saved.*check transaction history/i;
 
@@ -164,7 +162,7 @@ it("transactions: edit, archived, 412, removal, uncertain and late response", as
   qc.setQueryData(["dashboard", "2026-01-15"], { ok: 1 });
   const { list: bList, sug: bSug } = counts;
   await saveAs("ok");
-  await closed();
+  await noDlg();
   expect(document.activeElement).toBe(roleBtn("Edit"));
   expect(firstPut).toBe(`"2":refund:${tx.category_id}`);
   await waitFor(() =>
@@ -221,7 +219,7 @@ it("transactions: edit, archived, 412, removal, uncertain and late response", as
   await saveAs("503");
   tx = { ...tx, amount_cents: 5000, etag: '"6"' };
   await user.click(await findBtn("Refresh transaction"));
-  await closed();
+  await noDlg();
 
   await openEdit();
   await user.type(q("Merchant"), "{Backspace}t");
@@ -232,7 +230,7 @@ it("transactions: edit, archived, 412, removal, uncertain and late response", as
   await waitFor(() => expect(releasePut).not.toBeNull());
   await user.click(dlgBtn("Cancel"));
   await actDialog(user, /abandon/i, "Abandon", abandonRe);
-  await closed();
+  await noDlg();
   await openEdit();
   set(q("Amount (EUR)"), "123.00");
   const beforeLate = counts.list;
@@ -256,7 +254,7 @@ it("transactions: edit, archived, 412, removal, uncertain and late response", as
   expect(q("Amount (EUR)").value).toBe("123.00");
   await user.click(dlgBtn("Close"));
   await actDialog(user, /discard unsaved changes/i, "Discard");
-  await closed();
+  await noDlg();
   expect(document.activeElement).toBe(screen.getByRole("status"));
 });
 
