@@ -19,9 +19,25 @@ import (
 
 type snapshotMetadata struct {
 	Cutoff time.Time        `json:"cutoff"`
-	Counts json.RawMessage  `json:"counts"`
+	Counts snapshotCounts   `json:"counts"`
 	Totals map[string]int64 `json:"totals_cents"`
 	Digest string           `json:"cutoff_and_database_sha256"`
+}
+
+type snapshotCounts struct {
+	Migrations     int64 `json:"schema_migrations"`
+	Sessions       int64 `json:"browser_sessions"`
+	Attempts       int64 `json:"login_attempts"`
+	Tokens         int64 `json:"automation_tokens"`
+	Categories     int64 `json:"categories"`
+	Counterparties int64 `json:"counterparties"`
+	Submissions    int64 `json:"submissions"`
+	Active         int64 `json:"active"`
+	Trash          int64 `json:"trash"`
+}
+
+func (m snapshotMetadata) sameRecords(other snapshotMetadata) bool {
+	return m.Counts == other.Counts && maps.Equal(m.Totals, other.Totals)
 }
 
 func snapshotTotals(ctx context.Context, db sqlcdb.DBTX, cutoff time.Time) (snapshotMetadata, error) {
@@ -31,21 +47,17 @@ func snapshotTotals(ctx context.Context, db sqlcdb.DBTX, cutoff time.Time) (snap
 	if err := checkWAL(ctx, db, false); err != nil {
 		return m, err
 	}
-	var counts string
-	err := db.QueryRowContext(ctx, `SELECT json_object(
-		'schema_migrations', (SELECT count(*) FROM schema_migrations),
-		'browser_sessions', (SELECT count(*) FROM browser_sessions),
-		'login_attempts', (SELECT count(*) FROM login_attempts),
-		'automation_tokens', (SELECT count(*) FROM automation_tokens),
-		'categories', (SELECT count(*) FROM categories),
-		'counterparties', (SELECT count(*) FROM counterparties),
-		'submissions', (SELECT count(*) FROM submissions),
-		'active', count(*) FILTER (WHERE deleted_at IS NULL),
-		'trash', count(deleted_at)) FROM transactions`).Scan(&counts)
+	c := &m.Counts
+	err := db.QueryRowContext(ctx, `SELECT
+		(SELECT count(*) FROM schema_migrations), (SELECT count(*) FROM browser_sessions),
+		(SELECT count(*) FROM login_attempts), (SELECT count(*) FROM automation_tokens),
+		(SELECT count(*) FROM categories), (SELECT count(*) FROM counterparties),
+		(SELECT count(*) FROM submissions), count(*) FILTER (WHERE deleted_at IS NULL),
+		count(deleted_at) FROM transactions`).Scan(&c.Migrations, &c.Sessions, &c.Attempts,
+		&c.Tokens, &c.Categories, &c.Counterparties, &c.Submissions, &c.Active, &c.Trash)
 	if err != nil {
 		return m, err
 	}
-	m.Counts = json.RawMessage(counts)
 	rows, err := db.QueryContext(ctx, `SELECT transaction_type, sum(amount_cents)
 		FROM transactions WHERE deleted_at IS NULL GROUP BY transaction_type`)
 	if err != nil {
@@ -102,11 +114,15 @@ func Backup(ctx context.Context, path, dir string, live bool) (err error) {
 	if err = copySnapshot(ctx, path, dst, &m); err != nil {
 		return err
 	}
-	actual, err := inspectSnapshot(ctx, dst, dir, m.Cutoff)
+	check := filepath.Join(dir, "check.db")
+	actual, err := inspectSnapshot(ctx, dst, check, m.Cutoff)
 	if err != nil {
 		return err
 	}
-	if !bytes.Equal(m.Counts, actual.Counts) || !maps.Equal(m.Totals, actual.Totals) {
+	if err := removeFiles(check); err != nil {
+		return err
+	}
+	if !m.sameRecords(actual) {
 		return ErrIntegrityCheck
 	}
 	staging := filepath.Join(dir, "metadata.tmp")
@@ -124,7 +140,11 @@ func Backup(ctx context.Context, path, dir string, live bool) (err error) {
 	if err = os.Rename(staging, filepath.Join(dir, "metadata.json")); err != nil {
 		return err
 	}
-	for _, name := range []string{dir, filepath.Dir(dir)} {
+	return errors.Join(syncPaths(dir, filepath.Dir(dir)), ctx.Err())
+}
+
+func syncPaths(paths ...string) error {
+	for _, name := range paths {
 		d, err := os.Open(name)
 		if err != nil {
 			return err
@@ -133,7 +153,7 @@ func Backup(ctx context.Context, path, dir string, live bool) (err error) {
 			return err
 		}
 	}
-	return ctx.Err()
+	return nil
 }
 
 func copySnapshot(ctx context.Context, path, dst string, m *snapshotMetadata) (err error) {
@@ -182,9 +202,33 @@ func copySnapshot(ctx context.Context, path, dst string, m *snapshotMetadata) (e
 	})
 }
 
+func Restore(ctx context.Context, path, dir, dst string) (err error) {
+	maintenance, lock, err := lockStorage(path, false)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, lock.Close(), maintenance.Close()) }()
+	if filepath.Dir(dst) == filepath.Dir(path) || filepath.Dir(dst) == dir {
+		return ErrInvalidPath
+	}
+	targetMaintenance, targetLock, err := lockStorage(dst, false)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, targetLock.Close(), targetMaintenance.Close()) }()
+	if err := validateStorage(dst, openInit); err != nil {
+		return err
+	}
+	return stageSnapshot(ctx, dir, filepath.Dir(dst), dst)
+}
+
 func ValidateSnapshot(ctx context.Context, dir string) error {
+	return stageSnapshot(ctx, dir, os.TempDir(), "")
+}
+
+func stageSnapshot(ctx context.Context, dir, scratch, dst string) (err error) {
 	metadata := filepath.Join(dir, "metadata.json")
-	if filepath.Clean(dir) != dir || !canonicalPath(metadata) {
+	if filepath.Clean(dir) != dir || !canonicalPath(metadata) || !filepath.IsAbs(scratch) {
 		return ErrInvalidPath
 	}
 	if info, err := os.Lstat(metadata); err != nil || !regularFile(info) || info.Size() > 4096 {
@@ -198,7 +242,13 @@ func ValidateSnapshot(ctx context.Context, dir string) error {
 	if err := json.Unmarshal(data, &expected); err != nil || expected.Cutoff.IsZero() || expected.Cutoff.Location() != time.UTC {
 		return ErrIntegrityCheck
 	}
-	actual, err := inspectSnapshot(ctx, filepath.Join(dir, "snapshot.db"), os.TempDir(), expected.Cutoff)
+	stage, err := os.MkdirTemp(scratch, ".moneyrows-validation-*")
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, os.RemoveAll(stage)) }()
+	copyPath := filepath.Join(stage, "check.db")
+	actual, err := inspectSnapshot(ctx, filepath.Join(dir, "snapshot.db"), copyPath, expected.Cutoff)
 	if err != nil {
 		return err
 	}
@@ -206,27 +256,74 @@ func ValidateSnapshot(ctx context.Context, dir string) error {
 	if err != nil || !bytes.Equal(data, got) {
 		return ErrIntegrityCheck
 	}
-	return ctx.Err()
+	if dst == "" {
+		return ctx.Err()
+	}
+	if err := revokeCredentials(ctx, copyPath); err != nil {
+		return err
+	}
+	if err := standalone(copyPath); err != nil {
+		return err
+	}
+	restored, err := checkSnapshot(ctx, copyPath, expected.Cutoff, true)
+	if err != nil {
+		return err
+	}
+	expected.Counts.Sessions, expected.Counts.Attempts = 0, 0
+	if !expected.sameRecords(restored) {
+		return ErrIntegrityCheck
+	}
+	if err := syncPaths(copyPath); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := os.Link(copyPath, dst); err != nil {
+		return err
+	}
+	if err := os.Remove(copyPath); err != nil {
+		return err
+	}
+	return syncPaths(stage, scratch)
 }
 
-func inspectSnapshot(ctx context.Context, path, scratch string, cutoff time.Time) (actual snapshotMetadata, err error) {
-	if !filepath.IsAbs(scratch) {
-		return actual, ErrInvalidPath
+func revokeCredentials(ctx context.Context, path string) (err error) {
+	db, err := openPool(ctx, buildDSN(path, writerQuery), 1)
+	if err != nil {
+		return err
 	}
+	defer func() { err = errors.Join(err, db.Close()) }()
+	tx, err := db.BeginTx(context.WithoutCancel(ctx), nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM browser_sessions;
+		DELETE FROM login_attempts;
+		UPDATE automation_tokens SET secret_hash=NULL, revoked_at=max(created_at, ?) WHERE revoked_at IS NULL`,
+		time.Now().UnixMilli()); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func standalone(path string) error {
 	if info, err := os.Lstat(path); err != nil || !regularFile(info) || info.Size() == 0 {
-		return actual, ErrInvalidStorage
+		return ErrInvalidStorage
 	}
 	for _, suffix := range sqliteFileSuffixes[1:] {
 		if _, err := os.Lstat(path + suffix); !errors.Is(err, os.ErrNotExist) {
-			return actual, ErrStaleSidecars
+			return ErrStaleSidecars
 		}
 	}
-	dir, err := os.MkdirTemp(scratch, ".moneyrows-validation-*")
-	if err != nil {
+	return nil
+}
+
+func inspectSnapshot(ctx context.Context, path, copyPath string, cutoff time.Time) (actual snapshotMetadata, err error) {
+	if err := standalone(path); err != nil {
 		return actual, err
 	}
-	defer func() { err = errors.Join(err, os.RemoveAll(dir)) }()
-	copyPath := filepath.Join(dir, "check.db")
 	source, err := os.Open(path)
 	if err != nil {
 		return actual, err
@@ -241,7 +338,13 @@ func inspectSnapshot(ctx context.Context, path, scratch string, cutoff time.Time
 	if err = errors.Join(err, source.Close(), copyFile.Close(), ctx.Err()); err != nil {
 		return actual, err
 	}
-	db, err := openPool(ctx, buildDSN(copyPath, writerQuery+"&_query_only=on"), 1)
+	actual, err = checkSnapshot(ctx, copyPath, cutoff, false)
+	actual.Digest = fmt.Sprintf("%x", h.Sum(nil))
+	return actual, err
+}
+
+func checkSnapshot(ctx context.Context, path string, cutoff time.Time, restored bool) (actual snapshotMetadata, err error) {
+	db, err := openPool(ctx, buildDSN(path, writerQuery+"&_query_only=on"), 1)
 	if err != nil {
 		return actual, err
 	}
@@ -252,10 +355,15 @@ func inspectSnapshot(ctx context.Context, path, scratch string, cutoff time.Time
 	if err = checkIntegrity(ctx, db, "integrity_check"); err != nil {
 		return actual, err
 	}
-	actual, err = snapshotTotals(ctx, db, cutoff)
-	if err != nil {
-		return actual, err
+	if restored {
+		var active bool
+		if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM automation_tokens
+			WHERE revoked_at IS NULL OR secret_hash IS NOT NULL)`).Scan(&active); err != nil {
+			return actual, err
+		}
+		if active {
+			return actual, ErrIntegrityCheck
+		}
 	}
-	actual.Digest = fmt.Sprintf("%x", h.Sum(nil))
-	return actual, ctx.Err()
+	return snapshotTotals(ctx, db, cutoff)
 }
