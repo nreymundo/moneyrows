@@ -3,15 +3,23 @@ package importer_test
 import (
 	"encoding/csv"
 	"encoding/json/v2"
+	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
+	"github.com/nreymundo/moneyrows/internal/database"
 	"github.com/nreymundo/moneyrows/internal/importer"
+	"github.com/nreymundo/moneyrows/internal/transactions"
 )
 
 const header = "Timestamp,Type,Date,Store,Amount,Category,Notes\n"
 const expense = "3/31/2024 23:12:01,Expense,4/1/2024, Café ,\"1,23\",Food,\"a,\r\nb\"\n"
+const sale = "4/1/2024 09:00:00,Income,4/1/2024,Broker,12,Investments,\n"
+const contribution = "4/1/2024 09:00:00,Expense,4/1/2024,Broker,12,Investments,\n"
+const refund = "4/1/2024 09:00:00,Income,4/1/2024,Broker,13,Expense reimbursement,\n"
 
 var format = importer.Format{
 	Header: [7]string{"Timestamp", "Type", "Date", "Store", "Amount", "Category", "Notes"},
@@ -104,9 +112,6 @@ func TestReviewPreservesSourceAndSeparatesCalendarDateFromInstant(t *testing.T) 
 }
 
 func TestHistoricalClassificationsRequireVerifiedProceeds(t *testing.T) {
-	const sale = "4/1/2024 09:00:00,Income,4/1/2024,Broker,12,Investments,\n"
-	const contribution = "4/1/2024 09:00:00,Expense,4/1/2024,Broker,12,Investments,\n"
-	const refund = "4/1/2024 09:00:00,Income,4/1/2024,Broker,13,Expense reimbursement,\n"
 	r := review(t, sale+contribution+refund, nil)
 	if r.Ready || len(r.Rows[0].Issues) == 0 {
 		t.Fatal("assumed proceeds")
@@ -153,6 +158,133 @@ func TestHistoricalClassificationsRequireVerifiedProceeds(t *testing.T) {
 	unknown := strings.Replace(sale, "Investments", "Unexpected source", 1)
 	if review(t, unknown, nil).Ready {
 		t.Fatal("assumed unverified assignment")
+	}
+}
+
+func importService(t *testing.T) (*database.DB, *transactions.Service) {
+	t.Helper()
+	db, err := database.Init(t.Context(), filepath.Join(t.TempDir(), "history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return db, transactions.NewService(db.Writer(), db.Reader(), time.Now, nil)
+}
+
+func TestImportRechecksReviewBeforeWriting(t *testing.T) {
+	db, svc := importService(t)
+	for _, data := range []string{expense + sale, expense + strings.Replace(refund, ",13,", ",0,", 1), expense} {
+		checked := review(t, data, nil)
+		checked.Ready = true
+		if data == expense {
+			checked.Rows[0].Expected.AmountCents++
+		}
+		if _, err := importer.Import(t.Context(), svc, []byte(header+data), format, &checked, false); err == nil {
+			t.Fatal("accepted unresolved, invalid or changed review")
+		}
+	}
+	var count int
+	if err := db.Reader().QueryRow("SELECT count(*) FROM categories").Scan(&count); err != nil || count != 0 {
+		t.Fatal("unexpected writes", err)
+	}
+}
+
+func TestImportReviewedRows(t *testing.T) {
+	ctx := t.Context()
+	db, svc := importService(t)
+	if _, err := db.Writer().Exec("INSERT INTO browser_sessions VALUES ('hash','issuer','subject','csrf',1,2)"); err != nil {
+		t.Fatal(err)
+	}
+	state := func() string {
+		var result string
+		if err := db.Reader().QueryRow(`SELECT (SELECT json_group_array(json_array(version,checksum,applied_at) ORDER BY version) FROM schema_migrations)
+			|| (SELECT json_array(id_hash,issuer,subject,csrf_token,created_at,last_activity_at) FROM browser_sessions)`).Scan(&result); err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	before := state()
+	const data = expense + "4/1/2024 09:00:00,Expense,4/1/2024,Other,10,Loan,\n" +
+		sale + contribution + refund + "4/1/2024 09:00:00,Income,4/1/2024,Broker,14,Investments,\n" +
+		"4/1/2024 09:00:00,Expense,3/30/2024,CAFÉ,2,FOOD,\n"
+	r := review(t, data, nil)
+	r.Rows[1].Decision = importer.Decision{Action: "exclude", Reason: "verified transfer"}
+	r.Rows[2].Decision = importer.Decision{Action: "keep", Reason: "sale", Proceeds: "personal", Evidence: "statement"}
+	r.Rows[5].Decision = importer.Decision{Action: "keep", Reason: "grant", Proceeds: "employer", Evidence: "award"}
+	r.Rows[6].Decision = importer.Decision{Action: "keep", Reason: "verified receipt"}
+	checked := review(t, data, &r)
+	got, err := importer.Import(ctx, svc, []byte(header+data), format, &checked, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Rows) != 7 || got.Rows[1].Persisted != nil {
+		t.Fatal("lost exclusion")
+	}
+	for i, row := range got.Rows {
+		if i == 1 {
+			continue
+		}
+		want, p := checked.Rows[i].Expected, row.Persisted
+		if p == nil || p.Type != want.Type || p.CategoryGroup != want.Group || !strings.EqualFold(p.CategoryName, want.Category) ||
+			p.TransactionDate != want.Date || p.CreatedAt.Format(time.RFC3339) != want.CreatedAt || p.UpdatedAt != p.CreatedAt ||
+			p.Currency != "EUR" || p.AmountCents != want.AmountCents || p.Notes != want.Notes || p.ID == "" {
+			t.Fatalf("row %d: %+v, want %+v", i+2, p, want)
+		}
+	}
+	first, last := got.Rows[0].Persisted, got.Rows[6].Persisted
+	if first.CounterpartyName != "Café" || first.CounterpartyID != last.CounterpartyID || first.CategoryID != last.CategoryID ||
+		first.Notes != "a,\r\nb" || first.AmountCents != 123 || first.CreatedAt.Format(time.RFC3339) != "2024-04-01T03:12:01Z" ||
+		last.TransactionDate != "2024-03-30" || last.AmountCents != 200 {
+		t.Fatalf("first: %+v, last: %+v", first, last)
+	}
+	if _, err := db.Writer().Exec("UPDATE transactions SET deleted_at=1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := importer.Import(ctx, svc, []byte(header+data), format, &checked, false); !errors.Is(err, transactions.ErrNonemptyDestination) {
+		t.Fatal("expected rerun refusal with all records in trash", err)
+	}
+	var count, original, submissions int
+	err = db.Reader().QueryRow(`SELECT count(*),sum(id=?), (SELECT count(*) FROM submissions) FROM transactions WHERE deleted_at=1`, first.ID).Scan(&count, &original, &submissions)
+	if err != nil || count != 6 || original != 1 || submissions != 0 || state() != before {
+		t.Fatal("import or rerun changed the committed dataset, submissions, authentication or schema history", err)
+	}
+}
+
+func TestImportRefusesNonemptyDestinations(t *testing.T) {
+	const id = "550e8400-e29b-41d4-a716-446655440000"
+	for name, seed := range map[string]string{
+		"category":     `INSERT INTO categories (id,category_group,name,normalized_name,created_at) VALUES (?,'income','Pay','pay',1)`,
+		"counterparty": `INSERT INTO counterparties (id,name,normalized_name,created_at) VALUES (?,'Bank','bank',1)`,
+		"submission":   `INSERT INTO submissions VALUES (?1,zeroblob(32),1,?1,1)`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			db, svc := importService(t)
+			if _, err := db.Writer().Exec(seed, id); err != nil {
+				t.Fatal(err)
+			}
+			checked := review(t, expense, nil)
+			if _, err := importer.Import(t.Context(), svc, []byte(header+expense), format, &checked, false); !errors.Is(err, transactions.ErrNonemptyDestination) {
+				t.Fatal("expected populated destination refusal", err)
+			}
+		})
+	}
+}
+
+func TestImportLateFailureRollsBackReferencesAndRows(t *testing.T) {
+	db, svc := importService(t)
+	if _, err := db.Writer().Exec(`CREATE TRIGGER fail_second BEFORE INSERT ON transactions
+		WHEN EXISTS (SELECT 1 FROM transactions) BEGIN SELECT RAISE(ABORT, 'late failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	checked := review(t, expense+refund, nil)
+	got, err := importer.Import(t.Context(), svc, []byte(header+expense+refund), format, &checked, false)
+	if err == nil || !strings.Contains(err.Error(), "late failure") || len(got.Rows) != 0 {
+		t.Fatal("expected second insert failure without persisted evidence", err)
+	}
+	var count int
+	if err := db.Reader().QueryRow(`SELECT (SELECT count(*) FROM categories)+(SELECT count(*) FROM counterparties)
+		+(SELECT count(*) FROM transactions)+(SELECT count(*) FROM submissions)`).Scan(&count); err != nil || count != 0 {
+		t.Fatal("partial import", err)
 	}
 }
 

@@ -34,6 +34,15 @@ func expectHistory(t *testing.T, db *sql.DB, want int) {
 	}
 }
 
+func TestImportRefusesPendingMigrations(t *testing.T) {
+	path := testPath(t)
+	writer := sqlDB(t, "file:"+path)
+	checkErr(t, checkWAL(t.Context(), writer, true))
+	checkErr(t, migrateFS(t.Context(), writer, testMigrations(t, nil), true))
+	checkErr(t, writer.Close())
+	refuseUnchanged(t, OpenForImport, path, ErrInvalidHistory, path)
+}
+
 func TestOpenRejectsInvalidStorage(t *testing.T) {
 	for name, tc := range map[string]struct {
 		sql  string
