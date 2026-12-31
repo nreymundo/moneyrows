@@ -90,7 +90,7 @@ func EligibleGroup(t TransactionType) (CategoryGroup, error) {
 	}
 }
 
-func normalizeName(raw string) (string, string, string) {
+func NormalizeName(raw string) (string, string, string) {
 	display, code := validate.DisplayName(raw)
 	if code != "" {
 		return "", "", code
@@ -164,7 +164,7 @@ func (s *Service) ListActiveCategories(ctx context.Context) ([]Category, error) 
 }
 
 func (s *Service) CreateCategory(ctx context.Context, name string, group CategoryGroup) (Category, error) {
-	display, normalized, nameCode := normalizeName(name)
+	display, normalized, nameCode := NormalizeName(name)
 	var errs []FieldError
 	if nameCode != "" {
 		errs = append(errs, FieldError{Field: "name", Code: nameCode})
@@ -263,7 +263,7 @@ func (s *Service) UpdateReference(ctx context.Context, kind ReferenceKind, id, i
 	}
 	var display, normalized, code string
 	if in.Name != nil {
-		if display, normalized, code = normalizeName(*in.Name); code != "" {
+		if display, normalized, code = NormalizeName(*in.Name); code != "" {
 			return ManagedReference{}, &ValidationError{Errors: []FieldError{{Field: "name", Code: code}}}
 		}
 	}
