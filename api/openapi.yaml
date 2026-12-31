@@ -114,9 +114,16 @@ paths:
     post:
       operationId: createTransaction
       summary: Create a transaction
-      description: "Records a transaction across all five TransactionType values with a client-generated UUIDv4 Idempotency-Key (uppercase or lowercase hex canonicalized to lowercase). First commit returns 201 and matching replay returns 200 with only the original transaction ID; changed inputs return 409 idempotency_conflict. Requires explicit YYYY-MM-DD transaction_date within 1900-01-01 through 2100-12-31 inclusive (future dates allowed), integer amount_cents 1 through 999999999, EUR currency, active compatible category_id (income -> income; expense and refund -> expense; investment_contribution and investment_withdrawal -> investment), exactly one of counterparty_name or browser-only counterparty_id (supplying both returns 400 invalid_request; selected counterparty_id and typed counterparty_name stay distinct on replay), and optional notes up to 4000 Unicode code points. Request JSON bodies are limited to 65536 bytes (larger payloads fail with 413 payload_too_large). External v1 compatibility operation; bearer credentials arrive separately and may only use counterparty_name."
+      description: "Records a transaction across all five TransactionType values with a client-generated UUIDv4 Idempotency-Key (uppercase or lowercase hex canonicalized to lowercase). First commit returns 201 and matching replay returns 200 with only the original transaction ID; changed inputs return 409 idempotency_conflict. Requires explicit YYYY-MM-DD transaction_date within 1900-01-01 through 2100-12-31 inclusive (future dates allowed), integer amount_cents 1 through 999999999, EUR currency, active compatible category_id (income -> income; expense and refund -> expense; investment_contribution and investment_withdrawal -> investment), exactly one of counterparty_name or browser-only counterparty_id (supplying both returns 400 invalid_request; selected counterparty_id and typed counterparty_name stay distinct on replay), and optional notes up to 4000 Unicode code points. Request JSON bodies are limited to 65536 bytes (larger payloads fail with 413 payload_too_large). External v1 compatibility operation; bearer requests require counterparty_name and reject counterparty_id with 400 invalid_request before lookup."
       x-moneyrows-automation: true
-      security: [{cookieAuth: [], csrfHeader: []}]
+      x-moneyrows-submission:
+        key: collection_uuidv4_case_insensitive
+        counterparty: name_only
+        max_bytes: 65536
+        outcomes: {201: created, 200: original_id, 409: idempotency_conflict}
+        errors: {400: invalid_request, 401: unauthorized, 403: forbidden, 413: payload_too_large, 415: unsupported_media_type, 422: validation_failed, 503: service_unavailable}
+        invalid_category: [missing_reference, archived, incompatible]
+      security: [{cookieAuth: [], csrfHeader: []}, {bearerAuth: []}]
       parameters:
         - {name: Idempotency-Key, in: header, required: true, description: "Client-generated random UUIDv4 per creation intent; uppercase and lowercase hex are accepted and canonicalized to lowercase.", schema: {type: string, pattern: "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$"}}
       requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/CreateTransactionRequest"}}}}

@@ -21,7 +21,7 @@ func toGenRefs(in []transactions.ManagedReference) []generated.ManagedReference 
 }
 
 func (h *Handler) ListCategories(w http.ResponseWriter, r *http.Request) {
-	if err := h.auth.AuthorizeSessionOrBearer(r); err != nil {
+	if _, err := h.auth.AuthorizeSessionOrBearer(r); err != nil {
 		writeProblem(w, err)
 		return
 	}

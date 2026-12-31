@@ -266,14 +266,17 @@ func (a *Authenticator) Session(r *http.Request) (string, error) {
 	return row.CsrfToken, err
 }
 
-func (a *Authenticator) AuthorizeSessionOrBearer(r *http.Request) error {
+func (a *Authenticator) AuthorizeSessionOrBearer(r *http.Request) (bearer bool, err error) {
 	if len(r.Header.Values("Authorization")) == 0 {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			return false, a.AuthorizeBrowserWrite(r)
+		}
 		_, err := a.Session(r)
-		return err
+		return false, err
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), dbTimeout)
 	defer cancel()
-	return a.verifyBearer(ctx, r)
+	return true, a.verifyBearer(ctx, r)
 }
 
 func (a *Authenticator) browserWriteSession(ctx context.Context, r *http.Request) (string, sqlcdb.GetSessionRow, error) {

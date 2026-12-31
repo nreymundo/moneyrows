@@ -158,7 +158,8 @@ func decodeTransactionInput(w http.ResponseWriter, r *http.Request) (transaction
 }
 
 func (h *Handler) CreateTransaction(w http.ResponseWriter, r *http.Request) {
-	if err := h.auth.AuthorizeBrowserWrite(r); err != nil {
+	bearer, err := h.auth.AuthorizeSessionOrBearer(r)
+	if err != nil {
 		writeProblem(w, err)
 		return
 	}
@@ -170,6 +171,10 @@ func (h *Handler) CreateTransaction(w http.ResponseWriter, r *http.Request) {
 	in, err := decodeTransactionInput(w, r)
 	if err != nil {
 		writeProblem(w, err)
+		return
+	}
+	if bearer && in.CounterpartyID != nil {
+		writeProblem(w, errInvalidRequest)
 		return
 	}
 	in.IdempotencyKey = keys[0]
