@@ -68,6 +68,12 @@ export const expectFits = async (locator) => {
 const isPost = (path) => (r) =>
   r.url().endsWith(path) && r.request().method() === "POST";
 export const isTxPost = isPost("/api/v1/transactions");
+export const writeHeaders = async (page) => {
+  const { csrf_token } = await (
+    await page.request.get("/api/v1/session")
+  ).json();
+  return { Origin: new URL(page.url()).origin, "X-CSRF-Token": csrf_token };
+};
 export const createCategory = async (page, name) => {
   await field(page, "Category name").fill(name);
   const [catRes] = await Promise.all([

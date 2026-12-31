@@ -14,10 +14,12 @@ docker run --rm --user "$(id -u):$(id -g)" --volume "$root:/app" --env HOME=/tmp
 modules="$root/web/node_modules:/app/web/node_modules:ro"
 if docker volume inspect "${COMPOSE_PROJECT_NAME}_dev-node-modules" >/dev/null 2>&1; then modules="${COMPOSE_PROJECT_NAME}_dev-node-modules:/app/web/node_modules:ro"; fi
 docker run --rm -i --name "moneyrows-e2e-$$" --add-host "$APP_HOST:127.0.0.1" --add-host "$OIDC_HOST:127.0.0.1" --tmpfs /work/data --volume "$work:/work" \
+  --env MONEYROWS_E2E_SERIAL \
   --volume "$root/.run/tls/certs:/tls:ro" --volume "$root:/app:ro" --volume "$modules" --env E2E_APP_HOST="$APP_HOST" --env E2E_OIDC_HOST="$OIDC_HOST" \
   --env HOST_UID="$(id -u)" --env HOST_GID="$(id -g)" "mcr.microsoft.com/playwright:v1.56.1-noble@sha256:f1e7e01021efd65dd1a2c56064be399f3e4de00fd021ac561325f2bfbb2b837a" bash -s <<'EOF'
 set -euo pipefail
 slots=3
+if [[ "${MONEYROWS_E2E_SERIAL:-}" == 1 ]]; then slots=1; fi
 oidc_url="https://${E2E_OIDC_HOST}:9443"
 cp /tls/ca.pem /usr/local/share/ca-certificates/e2e.crt && chmod 0644 /usr/local/share/ca-certificates/e2e.crt && update-ca-certificates >/dev/null
 apt-get update -qq && apt-get install -y -qq libnss3-tools >/dev/null

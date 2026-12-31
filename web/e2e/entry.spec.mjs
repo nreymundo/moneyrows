@@ -365,13 +365,7 @@ test("journey 5: bookmarked report login, periods, charts, history and correctio
   await f("Merchant").fill(shop);
   await h.pickCategory(page, expense);
   await h.submitTx(page);
-  const { csrf_token } = await (
-    await page.request.get("/api/v1/session")
-  ).json();
-  const headers = {
-    Origin: new URL(page.url()).origin,
-    "X-CSRF-Token": csrf_token,
-  };
+  const headers = await h.writeHeaders(page);
   for (const [name, type, amount_cents, date] of [
     [`RepInc ${yr}`, "income", 10_000, "03-17"],
     [credit, "refund", 1_000, "06-11"],
