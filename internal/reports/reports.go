@@ -68,9 +68,10 @@ type (
 		PeriodMetrics
 	}
 	MonthlyPoint struct {
-		Month                                                               string
-		Complete                                                            bool
-		IncomeCents, NetExpensesCents, SavingsCents, CumulativeSavingsCents int64
+		Month    string
+		Complete bool
+		PeriodMetrics
+		CumulativeSavingsCents int64
 	}
 	MonthlySeries struct {
 		CompleteMonthCount int
@@ -227,7 +228,7 @@ func ComputeMonthlySeries(effectiveStart, effectiveEnd, today string, byMonth ma
 				return MonthlySeries{}, err
 			}
 		}
-		months = append(months, MonthlyPoint{ym, complete, m.IncomeCents, m.NetExpensesCents, m.SavingsCents, cum})
+		months = append(months, MonthlyPoint{ym, complete, m, cum})
 	}
 	if completeCount == 0 {
 		return MonthlySeries{Months: months}, nil

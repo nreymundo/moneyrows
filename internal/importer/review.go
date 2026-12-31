@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nreymundo/moneyrows/internal/reports"
 	"github.com/nreymundo/moneyrows/internal/transactions"
 )
 
@@ -67,15 +68,16 @@ type Row struct {
 }
 
 type Report struct {
-	Format     Format
-	Snapshot   string
-	Duplicates []Duplicate
-	Unused     []int
-	Ready      bool
-	Rows       []Row
+	Format         Format
+	Snapshot       string
+	Duplicates     []Duplicate
+	Unused         []int
+	Ready          bool
+	Rows           []Row
+	Reconciliation *Reconciliation `json:",omitempty"`
 }
 
-func Import(ctx context.Context, service *transactions.Service, data []byte, format Format, checked *Report, fresh bool) (Report, error) {
+func Import(ctx context.Context, service *transactions.Service, reporting *reports.Service, data []byte, format Format, checked *Report, fresh bool) (Report, error) {
 	report, err := Review(data, format, checked, fresh)
 	if err != nil {
 		return Report{}, err
@@ -101,6 +103,8 @@ func Import(ctx context.Context, service *transactions.Service, data []byte, for
 	for i, row := range included {
 		row.Persisted = &saved[i]
 	}
+	report.Reconciliation = &Reconciliation{}
+	report.reconcile(ctx, service, reporting)
 	return report, nil
 }
 

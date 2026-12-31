@@ -1,6 +1,6 @@
 # Private CSV review and one-time import
 
-`cmd/import` performs [historical review](product.md#historical-migration) without database access unless you explicitly pass `-import-into`. The utility is absent from the production image. A ready review is a proposal. Reconciliation and owner approval still have to happen separately.
+`cmd/import` performs [historical review](product.md#historical-migration) without database access unless you explicitly pass `-import-into`. The utility is absent from the production image. Import writes a private reconciliation after commit. Only the owner can approve it.
 
 ## Prepare
 
@@ -63,7 +63,17 @@ For the fresh export, supply the saved review as `-previous` with the same forma
    ```
 
    Repeat `-fresh` only when required for the same freshly reviewed indistinguishable occurrences. The utility regenerates the review and requires a complete match. It reserves a new 0600 output file, requires exclusive access and the current schema, and never initializes or migrates storage. The atomic write refuses any transactions (including trash), categories, counterparties or retained submissions. It preserves authentication and migration history and creates no live submission keys.
-3. Keep `persisted.json` privately alongside the checked review. For each included row, compare `Expected` with `Persisted`, read back by ID inside the transaction and reported only after commit. Equivalent names share the first included spelling within each directory (per group for categories). Exclusions have no `Persisted` field. Independently reconcile the committed data and obtain owner approval before proceeding.
+3. Keep `persisted.json` privately alongside the checked review. Follow [Approve the reconciliation](#approve-the-reconciliation) before proceeding.
 4. For production, obtain a **fresh independent export**, repeat review using the reusable decisions, and run the same procedure with the new snapshot, its own checked review, a new evidence file and the fenced, financially empty production database. Never promote the rehearsal database. Reconcile and obtain approval before parallel manual entry starts. Never clear live entries for a rerun.
 
-The database operation has a ten-minute deadline. A failed batch rolls back; a failed evidence write after commit cannot undo the import. On any failure keep storage fenced, preserve the inputs and any partial output, and inspect the database privately. After interruption or uncertain commit, verify the outcome before acting. Retry only on a verified empty destination with a new output path. If committed, do not rerun; recover any missing evidence from the preserved review and committed data before approval.
+The database operation has a ten-minute deadline. A failed batch rolls back. A mismatch, incomplete reconciliation or evidence write failure after commit exits nonzero and cannot undo the import. On any failure keep storage fenced, preserve the inputs and any partial output, and inspect the database privately. After interruption or uncertain commit, verify the outcome before acting. Retry only on a verified empty destination with a new output path. If committed, do not rerun; recover any missing evidence from the preserved review and committed data before approval.
+
+## Approve the reconciliation
+
+Require a successful command, `Ready: true`, no unused decisions or unresolved issues, and **both** `Reconciliation.Complete` and `Reconciliation.Matched` true. An incomplete report may still contain in-transaction readbacks. Never approve partial evidence.
+
+- Check every `Original` against the unchanged snapshot, and each finding, decision, correction, exclusion, reason, supporting record and `Impact` against the reviewed evidence. The utility independently derives the expected fields from the original or approved replacement, checks `Expected` and reads `Persisted` again by ID after commit. Equivalent names share the first included spelling within each directory (per group for categories). Exclusions have no `Persisted`. Require empty `DifferentRows`, zero trash and one distinct active transaction per source record less approved exclusions.
+- Check the date range and counts and cents in `Expected` and `Persisted`. `Reconciliation.Original` includes all records by source type/category, with `UnknownAmounts` counting amounts omitted from the sum when incalculable. Account for each privately. `BySource` keeps the original grouping after exclusions and amount corrections. `ByCategory` uses the resulting group/name, and `ByType` the resulting transaction type.
+- Check `Months` and `AllTime`. Adjusted source income and expenses use approved corrections and omit exclusions. Moving contributions out of expenses raises savings; reimbursements reduce income and net expenses equally; withdrawals reduce income and net investments equally. Net cash flow must equal adjusted income less adjusted expenses. Compare all seven expected measures with the shared report in EUR cents, including empty months between the first and last transaction.
+
+Require zero unexplained differences. Record **explicit owner approval** separately in the private evidence directory for this exact destination, snapshot and report (record their identifiers, the report’s SHA-256, approval statement, owner and date). Preserve the unchanged report and approval together outside the database, repository and CI. A match alone never authorizes parallel entry. Approve rehearsal and fresh production independently.
