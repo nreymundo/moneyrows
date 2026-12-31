@@ -1,6 +1,6 @@
-# Private CSV review
+# Private CSV review and one-time import
 
-`cmd/import` performs [historical review](product.md#historical-migration) only. It has no database access and is absent from the production image. A ready review is a proposal. Persisted reconciliation and owner approval still have to happen separately.
+`cmd/import` performs [historical review](product.md#historical-migration) without database access unless you explicitly pass `-import-into`. The utility is absent from the production image. A ready review is a proposal. Reconciliation and owner approval still have to happen separately.
 
 ## Prepare
 
@@ -51,3 +51,19 @@ The command creates a new 0600 file and exits nonzero for unresolved issues or u
 Review the result and repeat using a copy of the latest output. `Impact` gives signed changes in EUR cents relative to source income or expense, or null where unresolved or incalculable. Compare original and expected dates and categories even for zero financial change. `Ready` requires zero outstanding issues and unused decisions.
 
 For the fresh export, supply the saved review as `-previous` with the same format. SHA-256 keys cover original values independently of position. Inspect `Unused` against **prior** row numbers. New, changed and ambiguous matches require fresh decisions. A changed duplicate group invalidates prior approvals; a new group after corrections clears actions for reconfirmation. For indistinguishable records, review each occurrence afresh, edit a copy of that snapshot’s inspection, then add `-fresh` to attest to those decisions on that exact snapshot and row order. Never routinely enable it for reuse.
+
+## Rehearse, then import once
+
+1. Rehearse privately on **disposable storage**. Use `moneyrows init` with `MONEYROWS_DATABASE_PATH` pointing at a new absolute database path. Keep storage separate from the private evidence directory. Stop and fence all application instances and backup jobs. Run the utility with access to the database and its directory, using the same revision as the installation.
+2. Inspect a ready review of this exact CSV and format. Keep the reviewed file unchanged. From the private evidence directory, run:
+
+   ```sh
+   /path/to/bin/review -csv snapshot.csv -format format.json -previous checked.json \
+     -import-into /private/rehearsal/moneyrows.db -out persisted.json
+   ```
+
+   Repeat `-fresh` only when required for the same freshly reviewed indistinguishable occurrences. The utility regenerates the review and requires a complete match. It reserves a new 0600 output file, requires exclusive access and the current schema, and never initializes or migrates storage. The atomic write refuses any transactions (including trash), categories, counterparties or retained submissions. It preserves authentication and migration history and creates no live submission keys.
+3. Keep `persisted.json` privately alongside the checked review. For each included row, compare `Expected` with `Persisted`, read back by ID inside the transaction and reported only after commit. Equivalent names share the first included spelling within each directory (per group for categories). Exclusions have no `Persisted` field. Independently reconcile the committed data and obtain owner approval before proceeding.
+4. For production, obtain a **fresh independent export**, repeat review using the reusable decisions, and run the same procedure with the new snapshot, its own checked review, a new evidence file and the fenced, financially empty production database. Never promote the rehearsal database. Reconcile and obtain approval before parallel manual entry starts. Never clear live entries for a rerun.
+
+The database operation has a ten-minute deadline. A failed batch rolls back; a failed evidence write after commit cannot undo the import. On any failure keep storage fenced, preserve the inputs and any partial output, and inspect the database privately. After interruption or uncertain commit, verify the outcome before acting. Retry only on a verified empty destination with a new output path. If committed, do not rerun; recover any missing evidence from the preserved review and committed data before approval.

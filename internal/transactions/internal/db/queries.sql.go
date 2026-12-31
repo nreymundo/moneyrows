@@ -287,6 +287,20 @@ func (q *Queries) GetTransactionState(ctx context.Context, id string) (GetTransa
 	return i, err
 }
 
+const hasFinancialData = `-- name: HasFinancialData :one
+SELECT CAST(EXISTS (SELECT 1 FROM transactions)
+         OR EXISTS (SELECT 1 FROM categories)
+         OR EXISTS (SELECT 1 FROM counterparties)
+         OR EXISTS (SELECT 1 FROM submissions) AS INTEGER)
+`
+
+func (q *Queries) HasFinancialData(ctx context.Context) (int64, error) {
+	row := q.db.QueryRowContext(ctx, hasFinancialData)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const listActiveCategories = `-- name: ListActiveCategories :many
 SELECT id, name, category_group
 FROM categories

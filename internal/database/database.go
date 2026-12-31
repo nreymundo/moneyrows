@@ -33,6 +33,7 @@ const (
 	openExisting   = 0
 	openInit       = 1
 	openReset      = 2
+	openImport     = 3
 )
 
 var sqliteFileSuffixes = []string{"", "-wal", "-shm", "-journal"}
@@ -46,6 +47,9 @@ type DB struct {
 func Open(ctx context.Context, path string) (*DB, error)  { return open(ctx, path, openExisting) }
 func Init(ctx context.Context, path string) (*DB, error)  { return open(ctx, path, openInit) }
 func Reset(ctx context.Context, path string) (*DB, error) { return open(ctx, path, openReset) }
+func OpenForImport(ctx context.Context, path string) (*DB, error) {
+	return open(ctx, path, openImport)
+}
 
 func canonicalPath(path string) bool {
 	canonical, pathErr := filepath.EvalSymlinks(filepath.Dir(path))
@@ -114,6 +118,10 @@ func open(ctx context.Context, path string, mode int) (db *DB, err error) {
 			err = errors.Join(err, maintenance.Close())
 		}
 	}()
+	importing := mode == openImport
+	if importing {
+		mode = openExisting
+	}
 	err = validateStorage(path, mode)
 	if err == nil && mode == openReset {
 		err = removeFiles(path)
@@ -135,13 +143,13 @@ func open(ctx context.Context, path string, mode int) (db *DB, err error) {
 	if writer, err = openPool(ctx, buildDSN(path, writerQuery), maxWriterConns); err != nil {
 		return nil, err
 	}
-	if err = prepareWriter(ctx, writer, mode != openExisting); err != nil {
+	if err = prepareWriter(ctx, writer, mode != openExisting, !importing); err != nil {
 		return nil, err
 	}
 	if reader, err = openPool(ctx, buildDSN(path, readerQuery), maxReaderConns); err != nil {
 		return nil, err
 	}
-	if mode == openExisting {
+	if mode == openExisting && !importing {
 		err = maintenance.Close()
 		maintenance = nil
 		if err != nil {
@@ -166,7 +174,7 @@ func checkWAL(ctx context.Context, db sqlcdb.DBTX, initialize bool) error {
 	return nil
 }
 
-func prepareWriter(ctx context.Context, writer *sql.DB, initialize bool) error {
+func prepareWriter(ctx context.Context, writer *sql.DB, initialize, apply bool) error {
 	if err := checkWAL(ctx, writer, initialize); err != nil {
 		return err
 	}
@@ -177,7 +185,7 @@ func prepareWriter(ctx context.Context, writer *sql.DB, initialize bool) error {
 	if synchronous != "2" {
 		return ErrInvalidStorage
 	}
-	if err := migrateFS(ctx, writer, migrations, initialize); err != nil {
+	if err := processMigrations(ctx, writer, migrations, initialize, apply); err != nil {
 		return err
 	}
 	return checkIntegrity(ctx, writer, "quick_check")
