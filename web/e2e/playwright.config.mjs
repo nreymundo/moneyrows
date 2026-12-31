@@ -3,7 +3,7 @@ const baseURLs = (process.env.MONEYROWS_E2E_BASE_URLS ?? "")
   .split(",")
   .filter(Boolean);
 export default defineConfig({
-  workers: baseURLs.length || 1,
+  workers: process.env.MONEYROWS_E2E_SERIAL === "1" ? 1 : baseURLs.length || 1,
   metadata: { baseURLs },
   outputDir: "/work/artifacts",
   expect: { timeout: 15_000 },

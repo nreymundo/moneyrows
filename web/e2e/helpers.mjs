@@ -7,9 +7,14 @@ import AxeBuilder from "@axe-core/playwright";
 export { expect };
 export const test = base.extend({
   baseURL: async ({}, use, testInfo) => {
-    const slotURL = testInfo.config.metadata.baseURLs?.[testInfo.parallelIndex];
-    if (!slotURL)
-      throw new Error(`Missing E2E baseURL for slot ${testInfo.parallelIndex}`);
+    const slot =
+      testInfo.config.workers === 1
+        ? testInfo.config.projects.findIndex(
+            (p) => p.name === testInfo.project.name,
+          )
+        : testInfo.parallelIndex;
+    const slotURL = testInfo.config.metadata.baseURLs?.[slot];
+    if (!slotURL) throw new Error(`Missing E2E baseURL for slot ${slot}`);
     await use(slotURL);
   },
   context: async ({ baseURL, browser, playwright }, use, testInfo) => {

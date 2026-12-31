@@ -19,7 +19,6 @@ docker run --rm -i --name "moneyrows-e2e-$$" --add-host "$APP_HOST:127.0.0.1" --
   --env HOST_UID="$(id -u)" --env HOST_GID="$(id -g)" "mcr.microsoft.com/playwright:v1.56.1-noble@sha256:f1e7e01021efd65dd1a2c56064be399f3e4de00fd021ac561325f2bfbb2b837a" bash -s <<'EOF'
 set -euo pipefail
 slots=3
-if [[ "${MONEYROWS_E2E_SERIAL:-}" == 1 ]]; then slots=1; fi
 oidc_url="https://${E2E_OIDC_HOST}:9443"
 cp /tls/ca.pem /usr/local/share/ca-certificates/e2e.crt && chmod 0644 /usr/local/share/ca-certificates/e2e.crt && update-ca-certificates >/dev/null
 apt-get update -qq && apt-get install -y -qq libnss3-tools >/dev/null
