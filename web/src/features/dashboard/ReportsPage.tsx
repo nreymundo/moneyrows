@@ -5,6 +5,7 @@ import { useSearchParams } from "react-router";
 import { api } from "../../api/client.ts";
 import type { components } from "../../api/generated/types.ts";
 import * as f from "../../shared/formatting/format.ts";
+import { cap } from "../../shared/references.tsx";
 import * as val from "../../shared/validation.ts";
 import * as D from "./DashboardPage.tsx";
 
@@ -43,13 +44,21 @@ const parseSelection = (input: string | URLSearchParams) => {
       ? [iso(sp.get("start_date")), iso(sp.get("end_date"))]
       : ["", ""];
   const ready = period !== "custom" || Boolean(start && end && start <= end);
-  const query =
+  const raw = sp.get("category_id") ?? "";
+  const categoryId =
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
+      raw,
+    )
+      ? raw
+      : "";
+  const base =
     !hit || !ready
       ? ""
       : period === "custom"
         ? `?period=custom&start_date=${start}&end_date=${end}`
         : `?period=${period}`;
-  return { hit, period, start, end, ready, query };
+  const query = base && categoryId ? `${base}&category_id=${categoryId}` : base;
+  return { hit, period, start, end, ready, query, categoryId };
 };
 export const pendingReport = (write?: string): string => {
   try {
@@ -109,6 +118,8 @@ function CustomRangeForm(p: {
   );
 }
 type Category = S["ReportCategory"];
+const categoryName = (c: Category) =>
+  c.archived ? `${c.name} (Archived)` : c.name;
 const columns = [
   ["name", "Category"],
   ["total_cents", "Total"],
@@ -144,15 +155,14 @@ function CategoryBreakdown({
       typeof x === "string" ? x.localeCompare(b.name) : x - Number(y);
     return sort.asc ? order : -order;
   });
-  const label = (c: Category) => (c.archived ? `${c.name} (Archived)` : c.name);
   return (
     <section className="dash-card" aria-label={title}>
       <h2>{title}</h2>
       <ol className="category-ranking" aria-label={`${title} by total`}>
         {ranked.map((c) => (
-          <li key={c.name}>
+          <li key={c.id}>
             <M.Group justify="space-between" gap="xs">
-              <span>{label(c)}</span>
+              <span>{categoryName(c)}</span>
               <span className="dash-val">
                 {f.formatEurCents(c.total_cents)}
               </span>
@@ -212,8 +222,8 @@ function CategoryBreakdown({
           </thead>
           <tbody>
             {sorted.map((c) => (
-              <tr key={c.name}>
-                <th scope="row">{label(c)}</th>
+              <tr key={c.id}>
+                <th scope="row">{categoryName(c)}</th>
                 <td className="tx-nowrap">{f.formatEurCents(c.total_cents)}</td>
                 <td className="tx-nowrap">
                   {f.formatOptionalEurCents(c.average_cents)}
@@ -236,7 +246,7 @@ export default function ReportsPage(p: {
   const [params, setParams] = useSearchParams();
   const [today, setToday] = useState(() => f.localTodayISO());
   const pending = params.toString() ? "" : pendingReport();
-  const { hit, period, start, end, ready } = parseSelection(params);
+  const { hit, period, start, end, ready, categoryId } = parseSelection(params);
   const appliedKey = `${period}:${start}:${end}`;
   const [sel, setSel] = useState({ key: appliedKey, period });
   if (sel.key !== appliedKey) setSel({ key: appliedKey, period });
@@ -247,20 +257,28 @@ export default function ReportsPage(p: {
     pendingReport("");
     if (pending) setParams(new URLSearchParams(pending), { replace: true });
   }, [pending, setParams]);
-  const q =
+  const range =
     period === "custom"
-      ? { today, period, start_date: start, end_date: end }
-      : { today, period };
+      ? { period, start_date: start, end_date: end }
+      : { period };
+  const withCategory = <T extends Record<string, string>>(
+    selection: T,
+    id = categoryId,
+  ) => (id ? { ...selection, category_id: id } : selection);
+  const q = withCategory({ today, ...range });
   const rep = D.useReportQuery(
-    ["reports", today, period, start, end],
+    ["reports", today, period, start, end, categoryId],
     today,
     setToday,
     p.onSessionExpired,
     (signal) => api.GET("/reports", { params: { query: q }, signal }),
     ready && !pending,
   );
-  const { data: d, error } = rep;
+  const { error } = rep;
+  const d = rep.isFetchedAfterMount ? rep.data : undefined;
   const { totals: t, averages: a } = d ?? {};
+  const selected = d?.categories.find((c) => c.id === categoryId);
+  const label = (c: Category) => `${cap(c.group)}: ${categoryName(c)}`;
   const ovf = error instanceof Error && error.message === "monetary_overflow";
   const title =
     period === "custom" && start && end
@@ -292,7 +310,7 @@ export default function ReportsPage(p: {
             onChange={(e) => {
               const next = e.currentTarget.value as Period;
               setSel({ key: appliedKey, period: next });
-              if (next !== "custom") setParams({ period: next });
+              if (next !== "custom") setParams(withCategory({ period: next }));
             }}
           />
           {sel.period === "custom" && (
@@ -300,12 +318,34 @@ export default function ReportsPage(p: {
               key={appliedKey}
               start={start}
               end={end}
-              onApply={setParams}
+              onApply={(next) => setParams(withCategory(next))}
             />
           )}
+          <M.NativeSelect
+            label="Inspect category"
+            maw="100%"
+            miw={0}
+            data={[
+              { value: "", label: "None" },
+              ...(d?.categories ?? []).map((c) => ({
+                value: c.id,
+                label: label(c),
+              })),
+            ]}
+            disabled={!ready}
+            value={selected?.id ?? ""}
+            onChange={(e) =>
+              setParams(withCategory(range, e.currentTarget.value))
+            }
+          />
         </M.Group>
       </div>
-      {!ready || rep.isLoading || pending ? (
+      {categoryId && d && !selected && (
+        <p role="status">
+          This category is unavailable. Choose another category.
+        </p>
+      )}
+      {!ready || !rep.isFetchedAfterMount || pending ? (
         <p role="status">
           {!ready
             ? "Enter valid inclusive start and end dates (DD/MM/YYYY, 1900–2100) and apply to view a custom report."
@@ -396,6 +436,15 @@ export default function ReportsPage(p: {
               months: d.months,
             }}
             avgSavings={a.savings_cents}
+            category={
+              selected && d.category
+                ? {
+                    label: label(selected),
+                    expense: selected.group === "expense",
+                    trend: d.category,
+                  }
+                : undefined
+            }
             startDate={d.start_date}
             endDate={d.end_date}
             isPhone={p.isPhone}
@@ -433,7 +482,9 @@ export default function ReportsPage(p: {
                 group === "income" ? "Income categories" : "Expense categories"
               }
               rows={d.categories.filter(
-                (c) => c.group === group && (inactive || c.count > 0),
+                (c) =>
+                  c.group === group &&
+                  (c.count > 0 || (inactive && !c.archived)),
               )}
             />
           ))}

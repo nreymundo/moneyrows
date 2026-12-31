@@ -333,8 +333,28 @@ type AutomationTokenList struct {
 	Tokens []AutomationToken `json:"tokens"`
 }
 
+// CategoryActivity defines model for CategoryActivity.
+type CategoryActivity struct {
+	// AmountCents Income or signed net expenses, with refunds on their receipt dates.
+	AmountCents        int64 `json:"amount_cents"`
+	ExpenseCount       int64 `json:"expense_count"`
+	GrossExpensesCents int64 `json:"gross_expenses_cents"`
+	RefundCount        int64 `json:"refund_count"`
+	RefundsCents       int64 `json:"refunds_cents"`
+}
+
 // CategoryGroup Immutable category group determining compatible transaction types.
 type CategoryGroup string
+
+// CategoryTrend defines model for CategoryTrend.
+type CategoryTrend struct {
+	// AverageCents Average across the report's complete months including zeros, or null when none qualify.
+	AverageCents *int64 `json:"average_cents"`
+
+	// Months One entry per PeriodReport month in matching order, including months without activity.
+	Months []CategoryActivity `json:"months"`
+	Total  CategoryActivity   `json:"total"`
+}
 
 // Counterparty defines model for Counterparty.
 type Counterparty struct {
@@ -505,13 +525,14 @@ type ManagedReference struct {
 
 // PeriodReport defines model for PeriodReport.
 type PeriodReport struct {
-	Averages ReportAverages `json:"averages"`
+	Averages   ReportAverages   `json:"averages"`
+	Categories []ReportCategory `json:"categories"`
 
-	// Categories Active-in-period categories plus unarchived categories without activity (count zero).
-	Categories []ReportCategory     `json:"categories"`
-	Currency   PeriodReportCurrency `json:"currency"`
-	EndDate    *string              `json:"end_date"`
-	Months     []DashboardMonth     `json:"months"`
+	// Category Present for an active report with an eligible selected category.
+	Category *CategoryTrend       `json:"category,omitempty"`
+	Currency PeriodReportCurrency `json:"currency"`
+	EndDate  *string              `json:"end_date"`
+	Months   []DashboardMonth     `json:"months"`
 
 	// Period Supported P0 reporting period preset.
 	Period    ReportPeriod `json:"period"`
@@ -572,21 +593,12 @@ type ReportAverages struct {
 
 // ReportCategory defines model for ReportCategory.
 type ReportCategory struct {
-	Archived bool `json:"archived"`
+	Archived bool                `json:"archived"`
+	Group    ReportCategoryGroup `json:"group"`
 
-	// AverageCents Monthly average over the same complete months as the report.
-	AverageCents *int64 `json:"average_cents"`
-
-	// Count All contributing active transactions including partial months.
-	Count int64               `json:"count"`
-	Group ReportCategoryGroup `json:"group"`
-	Name  string              `json:"name"`
-
-	// ShareBps Independently rounded share of positive net totals within this group. Null for negative totals or no positive totals.
-	ShareBps *int64 `json:"share_bps"`
-
-	// TotalCents Income or expenses less refunds.
-	TotalCents int64 `json:"total_cents"`
+	// Id Stable canonical lowercase UUIDv4 identifier.
+	Id   UUIDv4 `json:"id"`
+	Name string `json:"name"`
 }
 
 // ReportCategoryGroup defines model for ReportCategory.Group.
@@ -721,6 +733,9 @@ type GetReportParams struct {
 	// Today Device-local calendar date in YYYY-MM-DD (1900-01-01 through 2100-12-31).
 	Today  string       `form:"today" json:"today"`
 	Period ReportPeriod `form:"period" json:"period"`
+
+	// CategoryId Inspect one Income or Expense category, including archived categories. The overall period figures remain unfiltered. A missing or ineligible ID omits category activity.
+	CategoryId *UUIDv4 `form:"category_id,omitempty" json:"category_id,omitempty"`
 
 	// StartDate Inclusive custom start date in YYYY-MM-DD (1900-01-01 through 2100-12-31). Required when period is custom; rejected for non-custom periods.
 	StartDate *string `form:"start_date,omitempty" json:"start_date,omitempty"`

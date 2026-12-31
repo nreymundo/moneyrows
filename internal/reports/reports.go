@@ -10,6 +10,7 @@ import (
 	"github.com/nreymundo/moneyrows/internal/diagnostics"
 	sqlcdb "github.com/nreymundo/moneyrows/internal/reports/internal/db"
 	"github.com/nreymundo/moneyrows/internal/transactions"
+	"github.com/nreymundo/moneyrows/internal/validate"
 )
 
 const (
@@ -52,6 +53,7 @@ var (
 type (
 	TypeSums struct {
 		Income, Expense, Refund, InvestmentContribution, InvestmentWithdrawal int64
+		IncomeCount, ExpenseCount, RefundCount                                int64
 	}
 	PeriodMetrics struct {
 		IncomeCents, GrossExpensesCents, RefundsCents, NetExpensesCents, SavingsCents, NetInvestmentsCents, NetCashFlowCents int64
@@ -84,6 +86,22 @@ type (
 	PeriodReportInput struct {
 		Today, StartDate, EndDate string
 		Period                    ReportPeriod
+		CategoryID                string
+	}
+	ReportCategory struct {
+		ID, Name, Group        string
+		Archived               bool
+		Count, TotalCents      int64
+		AverageCents, ShareBps *int64
+	}
+	CategoryActivity struct {
+		AmountCents, GrossExpensesCents, RefundsCents int64
+		ExpenseCount, RefundCount                     int64
+	}
+	CategoryTrend struct {
+		Total        CategoryActivity
+		AverageCents *int64
+		Months       []CategoryActivity
 	}
 	PeriodReport struct {
 		Today, Currency, StartDate, EndDate string
@@ -91,13 +109,8 @@ type (
 		State                               ReportState
 		Totals                              PeriodMetrics
 		Monthly                             MonthlySeries
-		Categories                          []CategoryResult
-	}
-	CategoryResult struct {
-		Name, Group            string
-		Archived               bool
-		Count, TotalCents      int64
-		AverageCents, ShareBps *int64
+		Categories                          []ReportCategory
+		Category                            *CategoryTrend
 	}
 	Service struct {
 		reader  *sql.DB
@@ -262,7 +275,7 @@ func ComputeSummary(sums TypeSums) (PeriodMetrics, error) {
 			return PeriodMetrics{}, ErrMonetaryOverflow
 		}
 	}
-	netExp := sums.Expense - sums.Refund
+	netExp := sums.netExpenses()
 	if !inSafeRange(netExp) {
 		return PeriodMetrics{}, ErrMonetaryOverflow
 	}
@@ -286,13 +299,21 @@ func ComputeSummary(sums TypeSums) (PeriodMetrics, error) {
 	}, nil
 }
 
-func addTypeSum(dst *TypeSums, txType transactions.TransactionType, cents int64) error {
-	switch txType {
+func (s TypeSums) netExpenses() int64 { return s.Expense - s.Refund }
+
+func (s TypeSums) categoryAmount() int64 { return s.Income + s.netExpenses() }
+
+func addTypeSum(dst *TypeSums, row sqlcdb.SumByMonthAndTypeRow) error {
+	cents := row.TotalCents
+	switch transactions.TransactionType(row.TransactionType) {
 	case transactions.TypeIncome:
+		dst.IncomeCount += row.TransactionCount
 		return addSafe(&dst.Income, cents)
 	case transactions.TypeExpense:
+		dst.ExpenseCount += row.TransactionCount
 		return addSafe(&dst.Expense, cents)
 	case transactions.TypeRefund:
+		dst.RefundCount += row.TransactionCount
 		return addSafe(&dst.Refund, cents)
 	case transactions.TypeInvestmentContribution:
 		return addSafe(&dst.InvestmentContribution, cents)
@@ -308,8 +329,7 @@ func aggregateMonthRows(rows []sqlcdb.SumByMonthAndTypeRow) (map[string]TypeSums
 	var total TypeSums
 	for _, r := range rows {
 		ms := byMonth[r.Month]
-		txType := transactions.TransactionType(r.TransactionType)
-		if err := errors.Join(addTypeSum(&ms, txType, r.TotalCents), addTypeSum(&total, txType, r.TotalCents)); err != nil {
+		if err := errors.Join(addTypeSum(&ms, r), addTypeSum(&total, r)); err != nil {
 			return nil, TypeSums{}, err
 		}
 		byMonth[r.Month] = ms
@@ -328,44 +348,63 @@ func validDateField(field, value string, errs *[]transactions.FieldError) bool {
 	return code == ""
 }
 
-func (s *Service) readSnapshot(ctx context.Context, op string, categories *[]sqlcdb.CategoryActivityRow, rangeFor func(sqlcdb.GetActiveDateBoundsRow) (string, string, bool)) (bounds sqlcdb.GetActiveDateBoundsRow, byMonth map[string]TypeSums, total TypeSums, ok bool, err error) {
+type snapshot struct {
+	bounds       sqlcdb.GetActiveDateBoundsRow
+	active       bool
+	byMonth      map[string]TypeSums
+	total        TypeSums
+	categories   []ReportCategory
+	categoryRows map[string][]sqlcdb.SumByMonthAndTypeRow
+}
+
+func (s *Service) readSnapshot(ctx context.Context, op string, includeCategories bool, rangeFor func(sqlcdb.GetActiveDateBoundsRow) (string, string, bool)) (data snapshot, err error) {
 	qCtx, cancel := context.WithTimeout(ctx, dbTimeout)
 	defer cancel()
-	start, sqlErr := time.Now(), error(nil)
-	defer func() { s.metrics.ObserveSQLOperation(op, start, sqlErr) }()
+	start := time.Now()
+	defer func() {
+		sqlErr := err
+		if errors.Is(err, ErrMonetaryOverflow) {
+			sqlErr = nil
+		}
+		s.metrics.ObserveSQLOperation(op, start, sqlErr)
+	}()
 	tx, err := s.reader.BeginTx(qCtx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		sqlErr = err
 		return
 	}
 	defer func() { _ = tx.Rollback() }()
 	q := sqlcdb.New(tx)
-	if bounds, err = q.GetActiveDateBounds(qCtx); err != nil {
-		sqlErr = err
+	if data.bounds, err = q.GetActiveDateBounds(qCtx); err != nil {
 		return
 	}
-	qStart, qEnd, active := rangeFor(bounds)
-	if categories != nil {
-		if *categories, err = q.CategoryActivity(qCtx, qStart, qEnd); err != nil {
-			sqlErr = err
-			return
+	var byCategory int64
+	if includeCategories {
+		byCategory = 1
+		cats, e := q.ListReportCategories(qCtx)
+		if e != nil {
+			return data, e
+		}
+		for _, c := range cats {
+			data.categories = append(data.categories, ReportCategory{ID: c.ID, Name: c.Name, Group: c.CategoryGroup, Archived: c.ArchivedAt.Valid})
 		}
 	}
+	qStart, qEnd, active := rangeFor(data.bounds)
 	if !active {
 		return
 	}
-	rows, err := q.SumByMonthAndType(qCtx, qStart, qEnd)
+	data.active = true
+	rows, err := q.SumByMonthAndType(qCtx, byCategory, qStart, qEnd)
 	if err != nil {
-		sqlErr = err
 		return
 	}
-	if byMonth, total, err = aggregateMonthRows(rows); err != nil {
-		if !errors.Is(err, ErrMonetaryOverflow) {
-			sqlErr = err
+	data.byMonth, data.total, err = aggregateMonthRows(rows)
+	if err == nil && includeCategories {
+		data.categoryRows = make(map[string][]sqlcdb.SumByMonthAndTypeRow)
+		for _, row := range rows {
+			data.categoryRows[row.CategoryKey] = append(data.categoryRows[row.CategoryKey], row)
 		}
-		return
 	}
-	return bounds, byMonth, total, true, nil
+	return
 }
 
 func (s *Service) DashboardSummary(ctx context.Context, today string) (DashboardSummary, error) {
@@ -374,7 +413,7 @@ func (s *Service) DashboardSummary(ctx context.Context, today string) (Dashboard
 		return DashboardSummary{}, &transactions.ValidationError{Errors: errs}
 	}
 	monthStart, yearStart := today[:7]+"-01", today[:4]+"-01-01"
-	bounds, byMonth, ytdSums, active, err := s.readSnapshot(ctx, "get_dashboard_summary", nil, func(b sqlcdb.GetActiveDateBoundsRow) (string, string, bool) {
+	data, err := s.readSnapshot(ctx, "get_dashboard_summary", false, func(b sqlcdb.GetActiveDateBoundsRow) (string, string, bool) {
 		if b.EarliestDate == "" || b.EarliestDate > today {
 			return "", "", false
 		}
@@ -383,8 +422,8 @@ func (s *Service) DashboardSummary(ctx context.Context, today string) (Dashboard
 	if err != nil {
 		return DashboardSummary{}, err
 	}
-	earliest := bounds.EarliestDate
-	if !active {
+	earliest := data.bounds.EarliestDate
+	if !data.active {
 		state := HistoryEmpty
 		if earliest > today {
 			state = HistoryFutureOnly
@@ -398,9 +437,9 @@ func (s *Service) DashboardSummary(ctx context.Context, today string) (Dashboard
 		}, nil
 	}
 	ytdStart := max(yearStart, earliest)
-	mtd, mErr := ComputeSummary(byMonth[today[:7]])
-	ytd, yErr := ComputeSummary(ytdSums)
-	monthly, moErr := ComputeMonthlySeries(ytdStart, today, today, byMonth)
+	mtd, mErr := ComputeSummary(data.byMonth[today[:7]])
+	ytd, yErr := ComputeSummary(data.total)
+	monthly, moErr := ComputeMonthlySeries(ytdStart, today, today, data.byMonth)
 	if err := errors.Join(mErr, yErr, moErr); err != nil {
 		return DashboardSummary{}, err
 	}
@@ -418,6 +457,9 @@ func validateReportInput(in PeriodReportInput) error {
 	}
 	var errs []transactions.FieldError
 	validDateField("today", in.Today, &errs)
+	if _, ok := validate.ParseUUIDv4(in.CategoryID, false); in.CategoryID != "" && !ok {
+		errs = append(errs, transactions.FieldError{Field: "category_id", Code: "invalid_category"})
+	}
 	if in.Period == "" {
 		errs = append(errs, transactions.FieldError{Field: "period", Code: "required"})
 	} else if _, ok := precedingMonths[in.Period]; !ok && in.Period != PeriodThisMonth && in.Period != PeriodYearToDate && in.Period != PeriodLastYear && in.Period != PeriodAllTime && in.Period != PeriodCustom {
@@ -435,53 +477,12 @@ func validateReportInput(in PeriodReportInput) error {
 	return nil
 }
 
-func categoryResults(rows []sqlcdb.CategoryActivityRow, monthly MonthlySeries) ([]CategoryResult, error) {
-	complete := make(map[string]bool, monthly.CompleteMonthCount)
-	for _, m := range monthly.Months {
-		complete[m.Month] = m.Complete
-	}
-	positive := make(map[string]int64)
-	var results []CategoryResult
-	for len(rows) > 0 {
-		first := rows[0]
-		c := CategoryResult{Name: first.Name, Group: first.CategoryGroup, Archived: first.ArchivedAt.Valid}
-		var subtotal int64
-		for len(rows) > 0 && rows[0].ID == first.ID {
-			row := rows[0]
-			rows = rows[1:]
-			amount := row.TotalCents
-			if row.Kind == string(transactions.TypeRefund) {
-				amount = -amount
-			}
-			c.Count += row.TransactionCount
-			c.TotalCents += amount
-			if complete[row.Month] {
-				subtotal += amount
-			}
-		}
-		avg, err := ComputeMonthlyAverage(subtotal, monthly.CompleteMonthCount)
-		if err != nil {
-			return nil, err
-		}
-		c.AverageCents = avg
-		positive[c.Group] += max(c.TotalCents, 0)
-		results = append(results, c)
-	}
-	for i, c := range results {
-		if c.TotalCents >= 0 {
-			results[i].ShareBps, _ = ComputeRateBps(c.TotalCents, positive[c.Group])
-		}
-	}
-	return results, nil
-}
-
 func (s *Service) PeriodReport(ctx context.Context, in PeriodReportInput) (PeriodReport, error) {
 	if err := validateReportInput(in); err != nil {
 		return PeriodReport{}, err
 	}
 	var effStart, effEnd string
-	var categories []sqlcdb.CategoryActivityRow
-	bounds, byMonth, totalSums, active, err := s.readSnapshot(ctx, "get_period_report", &categories, func(b sqlcdb.GetActiveDateBoundsRow) (string, string, bool) {
+	data, err := s.readSnapshot(ctx, "get_period_report", true, func(b sqlcdb.GetActiveDateBoundsRow) (string, string, bool) {
 		var ok bool
 		effStart, effEnd, ok = ResolvePeriodRange(in.Today, in.Period, in.StartDate, in.EndDate, b.EarliestDate, b.LatestDate)
 		return effStart, effEnd, ok
@@ -490,16 +491,70 @@ func (s *Service) PeriodReport(ctx context.Context, in PeriodReportInput) (Perio
 		return PeriodReport{}, err
 	}
 	out := PeriodReport{Today: in.Today, Currency: "EUR", Period: in.Period, State: ReportEmpty, Totals: PeriodMetrics{SavingsRateUnavailableReason: ReasonZeroDenominator, NetExpensesRateUnavailableReason: ReasonZeroDenominator}, Monthly: MonthlySeries{Months: []MonthlyPoint{}}}
-	if active {
-		totals, tErr := ComputeSummary(totalSums)
-		monthly, mErr := ComputeMonthlySeries(effStart, effEnd, in.Today, byMonth)
-		if err := errors.Join(tErr, mErr); err != nil {
-			return PeriodReport{}, err
+	out.Categories = data.categories
+	if !data.active {
+		if data.bounds.EarliestDate != "" {
+			out.State = ReportNoOverlap
 		}
-		out.State, out.StartDate, out.EndDate, out.Totals, out.Monthly = ReportActive, effStart, effEnd, totals, monthly
-	} else if bounds.EarliestDate != "" {
-		out.State = ReportNoOverlap
+		return out, nil
 	}
-	out.Categories, err = categoryResults(categories, out.Monthly)
+	totals, tErr := ComputeSummary(data.total)
+	monthly, mErr := ComputeMonthlySeries(effStart, effEnd, in.Today, data.byMonth)
+	if err := errors.Join(tErr, mErr); err != nil {
+		return PeriodReport{}, err
+	}
+	out.State, out.StartDate, out.EndDate, out.Totals, out.Monthly = ReportActive, effStart, effEnd, totals, monthly
+	err = out.categoryResults(data.categoryRows, in.CategoryID)
 	return out, err
+}
+
+func (r *PeriodReport) categoryResults(rows map[string][]sqlcdb.SumByMonthAndTypeRow, selected string) error {
+	complete := make(map[string]bool, r.Monthly.CompleteMonthCount)
+	for _, m := range r.Monthly.Months {
+		complete[m.Month] = m.Complete
+	}
+	positive := make(map[string]int64)
+	for i := range r.Categories {
+		c := &r.Categories[i]
+		byMonth, total, err := aggregateMonthRows(rows[c.ID])
+		if err != nil {
+			return err
+		}
+		c.Count = total.IncomeCount + total.ExpenseCount + total.RefundCount
+		c.TotalCents = total.categoryAmount()
+		positive[c.Group] += max(c.TotalCents, 0)
+		var subtotal int64
+		for month, sums := range byMonth {
+			if complete[month] {
+				if err := addSafe(&subtotal, sums.categoryAmount()); err != nil {
+					return err
+				}
+			}
+		}
+		c.AverageCents, err = ComputeMonthlyAverage(subtotal, r.Monthly.CompleteMonthCount)
+		if err != nil {
+			return err
+		}
+		if c.ID == selected {
+			r.Category = categoryTrend(byMonth, total, r.Monthly.Months, c.AverageCents)
+		}
+	}
+	for i, c := range r.Categories {
+		if c.TotalCents >= 0 {
+			r.Categories[i].ShareBps, _ = ComputeRateBps(c.TotalCents, positive[c.Group])
+		}
+	}
+	return nil
+}
+
+func categoryTrend(byMonth map[string]TypeSums, total TypeSums, months []MonthlyPoint, average *int64) *CategoryTrend {
+	activity := func(s TypeSums) CategoryActivity {
+		return CategoryActivity{AmountCents: s.categoryAmount(), GrossExpensesCents: s.Expense,
+			RefundsCents: s.Refund, ExpenseCount: s.ExpenseCount, RefundCount: s.RefundCount}
+	}
+	out := &CategoryTrend{Total: activity(total), AverageCents: average, Months: make([]CategoryActivity, len(months))}
+	for i, month := range months {
+		out.Months[i] = activity(byMonth[month.Month])
+	}
+	return out
 }

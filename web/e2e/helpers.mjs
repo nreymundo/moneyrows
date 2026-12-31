@@ -82,6 +82,7 @@ export const createCategory = async (page, name) => {
   ]);
   expect(catRes.status()).toBe(201);
   await expect(page.getByText("Category created.")).toBeVisible();
+  return (await catRes.json()).id;
 };
 export const startEntry = async (page, ...categories) => {
   await page.goto("/entry");

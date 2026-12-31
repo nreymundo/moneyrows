@@ -326,6 +326,7 @@ test("journey 5: bookmarked report login, periods, charts, history and correctio
   page,
   context,
 }, { project }) => {
+  test.setTimeout(60_000);
   const isPhone = project.name === "webkit-iphone";
   const yr =
     project.name === "firefox-desktop" ? "2018" : isPhone ? "2019" : "2020";
@@ -342,7 +343,10 @@ test("journey 5: bookmarked report login, periods, charts, history and correctio
     repOnEntry = 0;
   page.on("request", (r) => {
     const u = r.url();
-    if (u.includes("/auth/") && /period=|start_date=|end_date=/.test(u))
+    if (
+      u.includes("/auth/") &&
+      /period=|start_date=|end_date=|category_id=/.test(u)
+    )
       leaks += 1;
     if (u.includes("/api/v1/reports") && page.url().endsWith("/entry"))
       repOnEntry += 1;
@@ -354,29 +358,34 @@ test("journey 5: bookmarked report login, periods, charts, history and correctio
   await onRep(() => page.goto(custPath));
   await expect(page).toHaveURL(custRe);
   expect(leaks).toBe(0);
+  await page.getByRole("link", { name: "Entry" }).click();
   const shop = `RepShop ${yr}`;
   const expense = `RepExp ${yr}`;
   const unused = `Unused ${yr}`;
   const credit = `Credit ${yr}`;
-  await page.getByRole("link", { name: "Entry" }).click();
-  await h.createCategory(page, expense);
-  await f("Amount (EUR)").fill("30.00");
-  await f("Transaction date").fill(`10/06/${yr}`);
+  const expenseId = await h.createCategory(page, expense);
+  await f("Amount (EUR)").fill("20.00");
+  await f("Transaction date").fill(`18/03/${yr}`);
   await f("Merchant").fill(shop);
   await h.pickCategory(page, expense);
   await h.submitTx(page);
   const headers = await h.writeHeaders(page);
-  for (const [name, type, amount_cents, date] of [
-    [`RepInc ${yr}`, "income", 10_000, "03-17"],
-    [credit, "refund", 1_000, "06-11"],
-    [unused],
-  ]) {
+  const create = async (name, group) => {
     const category = await page.request.post("/api/v1/categories", {
       headers,
-      data: { name, group: type === "income" ? "income" : "expense" },
+      data: { name, group },
     });
     expect(category.status()).toBe(201);
-    if (!type) continue;
+    return (await category.json()).id;
+  };
+  await create(unused, "expense");
+  for (const [category_id, type, amount_cents, date] of [
+    [await create(`RepInc ${yr}`, "income"), "income", 10_000, "03-17"],
+    [expenseId, "refund", 500, "04-02"],
+    [expenseId, "expense", 400, "05-01"],
+    [expenseId, "refund", 400, "05-02"],
+    [await create(credit, "expense"), "refund", 1_000, "06-11"],
+  ]) {
     const tx = await page.request.post("/api/v1/transactions", {
       headers: { ...headers, "Idempotency-Key": crypto.randomUUID() },
       data: {
@@ -384,13 +393,15 @@ test("journey 5: bookmarked report login, periods, charts, history and correctio
         amount_cents,
         currency: "EUR",
         transaction_date: `${yr}-${date}`,
-        category_id: (await category.json()).id,
-        counterparty_name: name,
+        category_id,
+        counterparty_name: type === "income" ? `Pay ${yr}` : "Store",
       },
     });
     expect(tx.status()).toBe(201);
   }
   expect(repOnEntry).toBe(0);
+  await page.getByRole("link", { name: "Dashboard" }).click();
+  await expect(sec("Year to date")).toContainText("€95.00");
   await onRep(() => page.getByRole("link", { name: "Reports" }).click());
   const flt = page.locator("#report-filters");
   if (isPhone) {
@@ -422,34 +433,73 @@ test("journey 5: bookmarked report login, periods, charts, history and correctio
   await expect(f("End date")).toHaveValue(`30/06/${yr}`);
   await onRep(() => btn("Apply").click());
   await expect(page).toHaveURL(custRe);
-  for (const s of ["Gross expenses", "Refunds", "€100.00", "€20.00", "-€6.67"])
+  for (const s of ["Gross expenses", "Refunds", "€100.00", "€5.00", "-€5.00"])
     await expect(tbl()).toContainText(s);
-  for (const s of ["80.00%", "20.00%", "Net expenses (% of income)"])
-    await expect(page.getByText(s)).toBeVisible();
+  for (const s of ["95.00%", "5.00%", "Net expenses (% of income)"])
+    await expect(page.getByText(s, { exact: true })).toBeVisible();
   const dash = '.recharts-reference-line line[stroke-dasharray="6 3"]';
   await expect(sec("Monthly savings").locator(dash)).toHaveCount(1);
   await page.goBack();
   await expect(page).toHaveURL(/\/reports\?period=last_3_months$/);
   await page.goForward();
   await expect(page).toHaveURL(custRe);
+  const category = f("Inspect category");
+  await onRep(() => category.selectOption({ label: `Income: RepInc ${yr}` }));
+  const trend = sec("Category activity:");
+  await expect(trend).toContainText("Total: €100.00");
+  await onRep(() => category.selectOption({ label: `Expense: ${expense}` }));
+  await expect(trend).toContainText("Total: €15.00");
+  const id = await category.inputValue();
+  const selected = `${custPath}&category_id=${id}`;
+  await expect(page).toHaveURL(selected);
+  await expect(trend.locator(dash)).toHaveCount(1);
+  await page.goBack();
+  await expect(trend).toContainText(`RepInc ${yr}`);
+  await page.goForward();
+  await expect(page).toHaveURL(selected);
   const p2 = await context.newPage();
   await p2.clock.setFixedTime(now);
   await p2.goto(page.url());
-  await expect(tbl(p2)).toContainText("€20.00");
+  await expect(tbl(p2)).toContainText("€5.00");
+  await expect(
+    p2.getByRole("heading", { name: /Category activity:/ }),
+  ).toContainText(expense);
   await p2.close();
+  const renamed = `Former ${yr}`;
+  const { categories } = await page.request
+    .get("/api/v1/references")
+    .then((r) => r.json());
+  const { etag } = categories.find((c) => c.id === id);
+  const update = await page.request.patch(
+    `/api/v1/references/categories/${id}`,
+    {
+      headers: { ...headers, "If-Match": etag },
+      data: { name: renamed, archived: true },
+    },
+  );
+  expect(update.status()).toBe(200);
   await page.getByRole("link", { name: "Transactions" }).click();
   const row = page.locator(isPhone ? "li.tx-card" : "tr", { hasText: shop });
   if (isPhone)
     await row.getByRole("button", { name: new RegExp(shop) }).click();
   await row.getByRole("button", { name: "Edit", exact: true }).click();
   const dlg = page.getByRole("dialog", { name: "Edit transaction" });
-  await h.field(dlg, "Amount (EUR)").fill("40.00");
+  await h.field(dlg, "Amount (EUR)").fill("30.00");
   await dlg.getByRole("button", { name: "Save changes" }).click();
   await expect(dlg).toHaveCount(0);
   await onRep(() => page.goBack());
-  await expect(page).toHaveURL(custRe);
-  for (const s of ["€30.00", "€70.00"]) await expect(tbl()).toContainText(s);
-  for (const t of ["income vs net expenses", "Monthly savings", "Cumulative"]) {
+  await expect(page).toHaveURL(selected);
+  await expect(trend).toContainText("Total: €25.00");
+  await expect(trend).toContainText(`${renamed} (Archived)`);
+  await expect(category).toHaveValue(id);
+  await expect(trend).toContainText("-€1.67");
+  for (const s of ["€15.00", "€85.00"]) await expect(tbl()).toContainText(s);
+  for (const t of [
+    "income vs net expenses",
+    "Monthly savings",
+    "Cumulative",
+    "Category activity:",
+  ]) {
     const c = sec(t),
       tog = c.getByRole("button", { name: "Show data table" });
     await expect(c.locator("svg.recharts-surface")).toBeVisible();
@@ -458,13 +508,25 @@ test("journey 5: bookmarked report login, periods, charts, history and correctio
     await page.keyboard.press("Enter");
     await expect(c.getByRole("table")).toContainText("Incomplete");
   }
+  const month = (m) =>
+    trend.getByRole("row", { name: new RegExp(`${m} ${yr}`) });
+  await expect(month("Mar")).toContainText(/Incomplete.*€30\.00/);
+  await expect(month("Apr")).toContainText("-€5.00");
+  await expect(month("May").getByRole("cell")).toHaveText([
+    "Complete",
+    "€0.00",
+    "€4.00",
+    "1",
+    "€4.00",
+    "1",
+  ]);
   const expenses = page.getByRole("region", {
     name: "Expense categories",
     exact: true,
   });
   const bars = expenses.getByRole("listitem");
   const rows = expenses.getByRole("rowheader");
-  await expect(bars.first()).toContainText("€40.00");
+  await expect(bars.first()).toContainText(`${renamed} (Archived)`);
   await expect(bars.last()).toContainText("-€10.00");
   const total = expenses.getByRole("columnheader", { name: "Total" });
   await total.getByRole("button").press("Enter");
@@ -477,11 +539,16 @@ test("journey 5: bookmarked report login, periods, charts, history and correctio
   for (const items of [bars, rows]) {
     await expect(items.filter({ hasText: unused })).toHaveCount(1);
   }
-  await expect(bars.first()).toContainText("€40.00");
+  await expect(bars.first()).toContainText("€25.00");
   await expect(rows.first()).toHaveText(credit);
   await h.expectNoHorizontalOverflow(page);
   await toggle.press("Space");
   await expenses.evaluate((el) => el.scrollIntoView());
   await h.expectNoHorizontalOverflow(page);
   await h.shot(page, project, isPhone ? "reports-mobile" : "reports-wide");
+  if (isPhone) await btn("Filters").click();
+  await onRep(() => f("Reporting period").selectOption("last_month"));
+  await toggle.press("Space");
+  await expect(category).toHaveValue(id);
+  await expect(expenses.getByText(`${renamed} (Archived)`)).toHaveCount(0);
 });

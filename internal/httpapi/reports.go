@@ -58,9 +58,16 @@ func (h *Handler) parseReportQuery(r *http.Request, fields map[string]*string) e
 	return nil
 }
 
+func toGeneratedActivity(a reports.CategoryActivity) generated.CategoryActivity {
+	return generated.CategoryActivity{
+		AmountCents: a.AmountCents, GrossExpensesCents: a.GrossExpensesCents, RefundsCents: a.RefundsCents,
+		ExpenseCount: a.ExpenseCount, RefundCount: a.RefundCount,
+	}
+}
+
 func (h *Handler) GetReport(w http.ResponseWriter, r *http.Request) {
 	in, period := reports.PeriodReportInput{}, ""
-	if err := h.parseReportQuery(r, map[string]*string{"today": &in.Today, "period": &period, "start_date": &in.StartDate, "end_date": &in.EndDate}); err != nil {
+	if err := h.parseReportQuery(r, map[string]*string{"today": &in.Today, "period": &period, "start_date": &in.StartDate, "end_date": &in.EndDate, "category_id": &in.CategoryID}); err != nil {
 		writeProblem(w, err)
 		return
 	}
@@ -78,11 +85,20 @@ func (h *Handler) GetReport(w http.ResponseWriter, r *http.Request) {
 	categories := make([]generated.ReportCategory, len(rep.Categories))
 	for i, c := range rep.Categories {
 		categories[i] = generated.ReportCategory{
-			Name: c.Name, Group: generated.ReportCategoryGroup(c.Group), Archived: c.Archived,
+			Id: c.ID, Name: c.Name, Group: generated.ReportCategoryGroup(c.Group), Archived: c.Archived,
 			TotalCents: c.TotalCents, AverageCents: c.AverageCents, ShareBps: c.ShareBps, Count: c.Count,
 		}
 	}
+	var category *generated.CategoryTrend
+	if c := rep.Category; c != nil {
+		months := make([]generated.CategoryActivity, len(c.Months))
+		for i, m := range c.Months {
+			months[i] = toGeneratedActivity(m)
+		}
+		category = &generated.CategoryTrend{AverageCents: c.AverageCents, Months: months, Total: toGeneratedActivity(c.Total)}
+	}
 	writeJSON(w, http.StatusOK, generated.PeriodReport{
+		Categories: categories, Category: category,
 		Today: rep.Today, Currency: generated.PeriodReportCurrency(rep.Currency), Period: generated.ReportPeriod(rep.Period),
 		State: generated.ReportState(rep.State), StartDate: startPtr, EndDate: endPtr,
 		Totals: generated.ReportTotals{
@@ -96,8 +112,7 @@ func (h *Handler) GetReport(w http.ResponseWriter, r *http.Request) {
 			RefundsCents: a.RefundsCents, NetExpensesCents: a.NetExpensesCents, SavingsCents: a.SavingsCents,
 			NetInvestmentsCents: a.NetInvestmentsCents, NetCashFlowCents: a.NetCashFlowCents,
 		},
-		Months:     toGeneratedMonthly(rep.Monthly).Months,
-		Categories: categories,
+		Months: toGeneratedMonthly(rep.Monthly).Months,
 	})
 }
 

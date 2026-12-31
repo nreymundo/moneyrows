@@ -249,6 +249,19 @@ func TestDashboardSummarySQLite(t *testing.T) {
 		*jj.Monthly.Averages.NetExpensesCents != 68_333 || *jj.Monthly.Averages.SavingsCents != 98_333 || *jj.Monthly.Averages.NetInvestmentsCents != 66_667 || *jj.Monthly.Averages.NetCashFlowCents != 31_667 {
 		t.Fatalf("jan-jun report = %+v, %v", jj, e)
 	}
+	r, err := repSvc.PeriodReport(t.Context(), reports.PeriodReportInput{
+		Today: "2026-07-10", Period: reports.PeriodYearToDate, CategoryID: expCat,
+	})
+	if err != nil || r.Category == nil {
+		t.Fatalf("selected expense: %+v, %v", r, err)
+	}
+	c := r.Category
+	if c.Total.AmountCents != 195_000 || c.Total.ExpenseCount != 2 || c.Total.RefundCount != 1 ||
+		c.AverageCents == nil || *c.AverageCents != 68_333 || len(c.Months) != 5 ||
+		c.Months[0].AmountCents != -10_000 || c.Months[0].RefundsCents != 10_000 ||
+		c.Months[1].AmountCents != 0 || c.Months[3].GrossExpensesCents != 205_000 || c.Months[3].ExpenseCount != 2 {
+		t.Fatalf("category totals and receipt months: %+v", c)
+	}
 	addTx(transactions.TypeRefund, 5_000, "2026-02-01", expCat)
 	retro, err := repSvc.DashboardSummary(t.Context(), "2026-06-12")
 	if err != nil || retro.YearToDate.StartDate != "2026-02-01" || retro.YearToDate.NetExpensesCents != 215_000 ||
@@ -272,18 +285,19 @@ func TestDashboardSummarySQLite(t *testing.T) {
 	cancelled := mkCat("Cancelled", transactions.GroupExpense)
 	addTx(transactions.TypeExpense, 101, "2026-03-19", cancelled)
 	addTx(transactions.TypeRefund, 101, "2026-04-02", cancelled)
-	for _, name := range []string{"Books", "Travel"} {
-		addTx(transactions.TypeExpense, 30_000, "2026-04-01", mkCat(name, transactions.GroupExpense))
+	books, travel := mkCat("Books", transactions.GroupExpense), mkCat("Travel", transactions.GroupExpense)
+	for _, id := range []string{books, travel} {
+		addTx(transactions.TypeExpense, 30_000, "2026-04-01", id)
 	}
 	in := reports.PeriodReportInput{Today: "2026-06-12", Period: reports.PeriodCustom, StartDate: "2026-03-17", EndDate: "2026-05-31"}
-	r, err := repSvc.PeriodReport(t.Context(), in)
-	want := []reports.CategoryResult{
-		{Name: "Books", Group: "expense", Count: 1, TotalCents: 30_000, AverageCents: i64(15_000), ShareBps: i64(3333)},
-		{Name: "Cancelled", Group: "expense", Count: 2, AverageCents: i64(-51), ShareBps: i64(0)},
-		{Name: "Groceries", Group: "expense", Count: 1, TotalCents: -10_000, AverageCents: i64(0)},
-		{Name: "Retired", Group: "expense", Archived: true, Count: 1, TotalCents: 30_000, AverageCents: i64(0), ShareBps: i64(3333)},
-		{Name: "Travel", Group: "expense", Count: 1, TotalCents: 30_000, AverageCents: i64(15_000), ShareBps: i64(3333)},
-		{Name: "Salary", Group: "income", Count: 1, TotalCents: 100_000, AverageCents: i64(0), ShareBps: i64(10_000)},
+	r, err = repSvc.PeriodReport(t.Context(), in)
+	want := []reports.ReportCategory{
+		{ID: books, Name: "Books", Group: "expense", Count: 1, TotalCents: 30_000, AverageCents: i64(15_000), ShareBps: i64(3333)},
+		{ID: cancelled, Name: "Cancelled", Group: "expense", Count: 2, AverageCents: i64(-51), ShareBps: i64(0)},
+		{ID: expCat, Name: "Groceries", Group: "expense", Count: 1, TotalCents: -10_000, AverageCents: i64(0)},
+		{ID: archCat, Name: "Retired", Group: "expense", Archived: true, Count: 1, TotalCents: 30_000, AverageCents: i64(0), ShareBps: i64(3333)},
+		{ID: travel, Name: "Travel", Group: "expense", Count: 1, TotalCents: 30_000, AverageCents: i64(15_000), ShareBps: i64(3333)},
+		{ID: incCat, Name: "Salary", Group: "income", Count: 1, TotalCents: 100_000, AverageCents: i64(0), ShareBps: i64(10_000)},
 	}
 	if err != nil || !reflect.DeepEqual(r.Categories, want) {
 		t.Fatalf("category breakdown = %+v, %v", r.Categories, err)
@@ -291,11 +305,11 @@ func TestDashboardSummarySQLite(t *testing.T) {
 	in.StartDate, in.EndDate = "2026-03-19", "2026-03-19"
 	addTx(transactions.TypeRefund, 101, in.StartDate, cancelled)
 	r, err = repSvc.PeriodReport(t.Context(), in)
-	if err != nil || len(r.Categories) != 5 {
+	if err != nil || len(r.Categories) != len(want) {
 		t.Fatalf("inactive categories = %+v, %v", r.Categories, err)
 	}
 	for _, c := range r.Categories {
-		if c.Archived || c.ShareBps != nil || c.AverageCents != nil {
+		if c.ShareBps != nil || c.AverageCents != nil {
 			t.Errorf("no positive categories or complete months: %+v", c)
 		}
 	}

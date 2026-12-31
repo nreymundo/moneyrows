@@ -636,32 +636,41 @@ export interface components {
             net_cash_flow_cents: number | null;
         };
         ReportCategory: {
+            id: components["schemas"]["UUIDv4"];
             name: string;
             /** @enum {string} */
             group: "income" | "expense";
             archived: boolean;
+        };
+        CategoryActivity: {
             /**
              * Format: int64
-             * @description Income or expenses less refunds.
+             * @description Income or signed net expenses, with refunds on their receipt dates.
              */
-            total_cents: number;
+            amount_cents: number;
+            /** Format: int64 */
+            gross_expenses_cents: number;
+            /** Format: int64 */
+            refunds_cents: number;
+            /** Format: int64 */
+            expense_count: number;
+            /** Format: int64 */
+            refund_count: number;
+        };
+        CategoryTrend: {
+            total: components["schemas"]["CategoryActivity"];
             /**
              * Format: int64
-             * @description Monthly average over the same complete months as the report.
+             * @description Average across the report's complete months including zeros, or null when none qualify.
              */
             average_cents: number | null;
-            /**
-             * Format: int64
-             * @description Independently rounded share of positive net totals within this group. Null for negative totals or no positive totals.
-             */
-            share_bps: number | null;
-            /**
-             * Format: int64
-             * @description All contributing active transactions including partial months.
-             */
-            count: number;
+            /** @description One entry per PeriodReport month in matching order, including months without activity. */
+            months: components["schemas"]["CategoryActivity"][];
         };
         PeriodReport: {
+            categories: components["schemas"]["ReportCategory"][];
+            /** @description Present for an active report with an eligible selected category. */
+            category?: components["schemas"]["CategoryTrend"];
             today: string;
             /** @enum {string} */
             currency: "EUR";
@@ -671,8 +680,6 @@ export interface components {
             end_date: string | null;
             totals: components["schemas"]["ReportTotals"];
             averages: components["schemas"]["ReportAverages"];
-            /** @description Active-in-period categories plus unarchived categories without activity (count zero). */
-            categories: components["schemas"]["ReportCategory"][];
             months: components["schemas"]["DashboardMonth"][];
         };
         /** @description Field error codes: name (required, too_long, invalid_name, category_exists, category_archived, counterparty_exists), group (required, invalid_group), type (required, invalid_type), amount_cents (required, out_of_range), currency (required, invalid_currency), transaction_date (required, invalid_date, out_of_range), category_id (required, invalid_category), counterparty_id (required, invalid_counterparty), counterparty_name (required, too_long, invalid_name), notes (too_long, invalid_notes), date_from (invalid_date, out_of_range), date_to (invalid_date, out_of_range, invalid_range), sort_by (invalid_sort_by), sort_dir (invalid_sort_dir), page (out_of_range), page_size (out_of_range), today (required, invalid_date, out_of_range), period (required, invalid_period), start_date (required, invalid_date, out_of_range), end_date (required, invalid_date, out_of_range, invalid_range). */
@@ -1214,6 +1221,8 @@ export interface operations {
                 /** @description Device-local calendar date in YYYY-MM-DD (1900-01-01 through 2100-12-31). */
                 today: string;
                 period: components["schemas"]["ReportPeriod"];
+                /** @description Inspect one Income or Expense category, including archived categories. The overall period figures remain unfiltered. A missing or ineligible ID omits category activity. */
+                category_id?: components["schemas"]["UUIDv4"];
                 /** @description Inclusive custom start date in YYYY-MM-DD (1900-01-01 through 2100-12-31). Required when period is custom; rejected for non-custom periods. */
                 start_date?: string;
                 /** @description Inclusive custom end date in YYYY-MM-DD (1900-01-01 through 2100-12-31, on or after start_date). Required when period is custom; rejected for non-custom periods. */
