@@ -32,7 +32,7 @@ expect_fail() {
   docker rm -f "$id" >/dev/null 2>&1 || true
   [[ "$status" =~ ^[1-9][0-9]*$ ]] || fail "$code: exit $status"
   if ! grep -qF "\"code\":\"$code\"" <<<"$logs" || \
-     grep -qE '/data/|moneyrows\.db|SELECT |INSERT |CREATE |PRAGMA |ALTER |DROP ' <<<"$logs"; then
+     grep -qE '/data/|moneyrows\.db|SELECT |INSERT |CREATE |PRAGMA |ALTER |DROP |snapshot\.db|metadata\.json|totals_cents|private-fixture' <<<"$logs"; then
     fail "$code: unsanitized output: $logs"
   fi
 }
@@ -76,7 +76,10 @@ expect_fail storage_invalid "${run_args[@]}" "${auth_args[@]}" --volume "$tmp/da
 mkdir -p "$tmp/ro" && chmod 0777 "$tmp/ro"
 docker run --rm "${run_args[@]}" --user "$(id -u):$(id -g)" --volume "$tmp/ro:/data" "$image" init >/dev/null ||
   fail 'init in a user-writable directory failed'
-rm -f "$tmp/ro/moneyrows.db.lock" "$tmp/ro/moneyrows.db-wal" "$tmp/ro/moneyrows.db-shm"
+snapshot_args=(--read-only --user "$(id -u):$(id -g)")
+expect_fail backup_failed "${snapshot_args[@]}" --volume "$tmp/ro:/data" --tmpfs /output:size=16k,mode=1777 "$image" backup stopped /output/full
+docker run --rm "${snapshot_args[@]}" --volume "$tmp/ro:/data" "$image" backup stopped /data/stopped
+rm -f "$tmp/ro/moneyrows.db.lock" "$tmp/ro/moneyrows.db.maintenance" "$tmp/ro/moneyrows.db-wal" "$tmp/ro/moneyrows.db-shm"
 chmod 0444 "$tmp/ro/moneyrows.db"
 expect_fail storage_invalid "${run_args[@]}" "${auth_args[@]}" --volume "$tmp/ro:/data" "$image" serve
 printf 'PASS: missing, existing, unconfigured, read-only mount and read-only file refusals fail closed\n'
@@ -148,6 +151,42 @@ printf 'PASS: metrics are served only on the private probes listener with stampe
 
 expect_fail database_locked "${run_args[@]}" "${auth_args[@]}" --volume "$tmp/data:/data" "$image" serve
 printf 'PASS: competing replica fails sanitized on the held lock\n'
+
+docker exec "$container_id" /moneyrows backup live /tmp/live
+docker exec "$container_id" /moneyrows validate /tmp/live
+cp -r "$tmp/ro/stopped" "$tmp/copy"
+validate=("${snapshot_args[@]}" --tmpfs /tmp --volume "$tmp/copy:/copy:ro" "$image" validate /copy)
+docker run --rm "${validate[@]}"
+for fault in integrity foreign_key history incompatible totals; do
+  printf 'Checking rejection: %s\n' "$fault"
+  python3 - "$tmp/copy" "$fault" <<'PY'
+import hashlib, json, pathlib, shutil, sqlite3, sys
+
+directory, fault = pathlib.Path(sys.argv[1]), sys.argv[2]
+db, metadata = directory / "snapshot.db", directory / "metadata.json"
+original = directory.parent / "ro" / "stopped"
+shutil.copyfile(original / db.name, db)
+manifest = json.loads((original / metadata.name).read_text())
+conn = sqlite3.connect(db)
+if fault == "integrity":
+    conn.executescript("PRAGMA ignore_check_constraints=ON; INSERT INTO categories VALUES ('bad','expense','private-fixture','x',1,1,NULL)")
+    manifest["counts"]["categories"] = 1
+elif fault == "foreign_key":
+    conn.executescript("PRAGMA foreign_keys=OFF; INSERT INTO transactions VALUES (printf('%036d',1),'expense',1,'EUR','2026-01-01',printf('%036d',2),printf('%036d',3),'',1,1,1,1)")
+    manifest["counts"]["trash"] = 1
+elif fault == "history":
+    conn.executescript("UPDATE schema_migrations SET checksum='private-fixture'")
+elif fault == "incompatible":
+    conn.executescript("ALTER TABLE browser_sessions DROP COLUMN csrf_token")
+else:
+    manifest["totals_cents"]["expense"] = 123456
+conn.close()
+manifest["cutoff_and_database_sha256"] = hashlib.sha256(manifest["cutoff"].encode() + db.read_bytes()).hexdigest()
+metadata.write_text(json.dumps(manifest, separators=(",", ":")))
+PY
+  expect_fail snapshot_invalid "${validate[@]}"
+done
+printf 'PASS: live and stopped backups and standalone validation on a read-only mount\n'
 
 grep -q 'Moneyrows' "$tmp/index.html" || fail 'served index does not mention Moneyrows'
 js_path="$(grep -oE 'src="[^"]+\.js"' "$tmp/index.html" | head -n 1 | cut -d'"' -f2)"

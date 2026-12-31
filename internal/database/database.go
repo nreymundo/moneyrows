@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"syscall"
 
+	sqlcdb "github.com/nreymundo/moneyrows/internal/database/internal/db"
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
 )
@@ -39,20 +40,60 @@ var sqliteFileSuffixes = []string{"", "-wal", "-shm", "-journal"}
 type DB struct {
 	writer, reader *sql.DB
 	lock           *os.File
+	maintenance    *os.File
 }
 
 func Open(ctx context.Context, path string) (*DB, error)  { return open(ctx, path, openExisting) }
 func Init(ctx context.Context, path string) (*DB, error)  { return open(ctx, path, openInit) }
 func Reset(ctx context.Context, path string) (*DB, error) { return open(ctx, path, openReset) }
 
-func open(ctx context.Context, path string, mode int) (db *DB, err error) {
+func canonicalPath(path string) bool {
 	canonical, pathErr := filepath.EvalSymlinks(filepath.Dir(path))
-	if !filepath.IsAbs(path) || filepath.Clean(path) != path || pathErr != nil || canonical != filepath.Dir(path) {
-		return nil, ErrInvalidPath
-	}
-	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
+	return filepath.IsAbs(path) && filepath.Clean(path) == path && pathErr == nil && canonical == filepath.Dir(path)
+}
+
+func lockFile(path string) (*os.File, error) {
+	lock, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return nil, errors.Join(ErrInvalidStorage, err)
+	}
+	if info, err := lock.Stat(); err != nil || !regularFile(info) {
+		return nil, errors.Join(ErrInvalidStorage, lock.Close())
+	}
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
+			return nil, errors.Join(ErrLockContended, lock.Close())
+		}
+		return nil, errors.Join(ErrInvalidStorage, err, lock.Close())
+	}
+	return lock, nil
+}
+
+func lockStorage(path string, liveBackup bool) (maintenance, primary *os.File, err error) {
+	if !canonicalPath(path) {
+		return nil, nil, ErrInvalidPath
+	}
+	maintenance, err = lockFile(path + ".maintenance")
+	if err != nil {
+		return nil, nil, err
+	}
+	primary, err = lockFile(path + ".lock")
+	if liveBackup && errors.Is(err, ErrLockContended) {
+		return maintenance, nil, nil
+	}
+	if err != nil {
+		return nil, nil, errors.Join(err, maintenance.Close())
+	}
+	if liveBackup {
+		return nil, nil, errors.Join(errors.New("live backup requires a running server"), primary.Close(), maintenance.Close())
+	}
+	return maintenance, primary, nil
+}
+
+func open(ctx context.Context, path string, mode int) (db *DB, err error) {
+	maintenance, lock, err := lockStorage(path, false)
+	if err != nil {
+		return nil, err
 	}
 	var writer, reader *sql.DB
 	created := false
@@ -69,16 +110,10 @@ func open(ctx context.Context, path string, mode int) (db *DB, err error) {
 			err = errors.Join(err, removeFiles(path))
 		}
 		err = errors.Join(err, lock.Close())
-	}()
-	if info, err := lock.Stat(); err != nil || !regularFile(info) {
-		return nil, ErrInvalidStorage
-	}
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
-			return nil, ErrLockContended
+		if maintenance != nil {
+			err = errors.Join(err, maintenance.Close())
 		}
-		return nil, errors.Join(ErrInvalidStorage, err)
-	}
+	}()
 	err = validateStorage(path, mode)
 	if err == nil && mode == openReset {
 		err = removeFiles(path)
@@ -106,28 +141,46 @@ func open(ctx context.Context, path string, mode int) (db *DB, err error) {
 	if reader, err = openPool(ctx, buildDSN(path, readerQuery), maxReaderConns); err != nil {
 		return nil, err
 	}
-	return &DB{writer: writer, reader: reader, lock: lock}, nil
+	if mode == openExisting {
+		err = maintenance.Close()
+		maintenance = nil
+		if err != nil {
+			return nil, err
+		}
+	}
+	return &DB{writer: writer, reader: reader, lock: lock, maintenance: maintenance}, nil
 }
 
-func prepareWriter(ctx context.Context, writer *sql.DB, initialize bool) error {
+func checkWAL(ctx context.Context, db sqlcdb.DBTX, initialize bool) error {
 	pragma := "PRAGMA journal_mode"
 	if initialize {
 		pragma += "=WAL"
 	}
-	var journal, synchronous string
-	if err := writer.QueryRowContext(ctx, pragma).Scan(&journal); err != nil {
+	var journal string
+	if err := db.QueryRowContext(ctx, pragma).Scan(&journal); err != nil {
 		return classifyError(err, ErrInvalidStorage)
 	}
+	if journal != "wal" {
+		return ErrInvalidStorage
+	}
+	return nil
+}
+
+func prepareWriter(ctx context.Context, writer *sql.DB, initialize bool) error {
+	if err := checkWAL(ctx, writer, initialize); err != nil {
+		return err
+	}
+	var synchronous string
 	if err := writer.QueryRowContext(ctx, `PRAGMA synchronous`).Scan(&synchronous); err != nil {
 		return classifyError(err, ErrInvalidStorage)
 	}
-	if journal != "wal" || synchronous != "2" {
-		return fmt.Errorf("%w: journal_mode=%q synchronous=%s", ErrInvalidStorage, journal, synchronous)
+	if synchronous != "2" {
+		return ErrInvalidStorage
 	}
 	if err := migrateFS(ctx, writer, migrations, initialize); err != nil {
 		return err
 	}
-	return checkIntegrity(ctx, writer)
+	return checkIntegrity(ctx, writer, "quick_check")
 }
 
 func openPool(ctx context.Context, dsn string, maxConns int) (*sql.DB, error) {
@@ -174,6 +227,10 @@ func (db *DB) Close() error {
 	if db.lock != nil {
 		err = errors.Join(err, db.lock.Close())
 		db.lock = nil
+	}
+	if db.maintenance != nil {
+		err = errors.Join(err, db.maintenance.Close())
+		db.maintenance = nil
 	}
 	return err
 }
