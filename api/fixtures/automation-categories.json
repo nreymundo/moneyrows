@@ -1,4 +1,8 @@
 {
+  "submission": {
+    "key": "abcdefab-1111-4111-8111-111111111111",
+    "body": "{\"type\":\"expense\",\"amount_cents\":1250,\"currency\":\"EUR\",\"transaction_date\":\"2026-01-15\",\"category_id\":\"{category_id}\",\"counterparty_name\":\"Corner Market\",\"notes\":\"{notes}\"}"
+  },
   "expected_active_categories": [
     {"id": "{alpha_id}", "name": "Alpha", "group": "expense"},
     {"id": "{cafe_id}", "name": "Café", "group": "expense"}
@@ -20,7 +24,13 @@
     {"name": "deny_update_reference", "method": "PATCH", "path": "/api/v1/references/categories/{category_id}", "auth": "bearer", "body": "{\"name\":\"Denied\"}", "status": 403, "code": "forbidden"},
     {"name": "deny_delete_reference", "method": "DELETE", "path": "/api/v1/references/categories/{category_id}", "auth": "bearer", "status": 403, "code": "forbidden"},
     {"name": "deny_list_transactions", "method": "GET", "path": "/api/v1/transactions", "auth": "bearer", "status": 403, "code": "forbidden"},
-    {"name": "deny_create_transaction", "method": "POST", "path": "/api/v1/transactions", "auth": "bearer", "idempotency_key": "55555555-5555-4555-8555-555555555555", "body": "{\"type\":\"expense\",\"amount_cents\":500,\"currency\":\"EUR\",\"transaction_date\":\"2026-01-15\",\"category_id\":\"{category_id}\",\"counterparty_name\":\"Synthetic Shop\"}", "status": 403, "code": "forbidden"},
+    {"name": "replacement_token_replay", "method": "POST", "path": "/api/v1/transactions", "auth": "bearer", "idempotency_key": "{key}", "body": "{submission}", "status": 200, "content_type": "application/json"},
+    {"name": "revoked_replay", "method": "POST", "path": "/api/v1/transactions", "auth": "revoked_bearer", "idempotency_key": "{key}", "body": "{submission}", "status": 401, "code": "unauthorized"},
+    {"name": "mixed_replay", "method": "POST", "path": "/api/v1/transactions", "auth": "mixed", "idempotency_key": "{key}", "body": "{submission}", "status": 401, "code": "unauthorized"},
+    {"name": "changed_amount", "method": "POST", "path": "/api/v1/transactions", "auth": "bearer", "idempotency_key": "{key}", "body": "{changed}", "status": 409, "code": "idempotency_conflict"},
+    {"name": "existing_counterparty", "method": "POST", "path": "/api/v1/transactions", "auth": "bearer", "idempotency_key": "{id_key}", "body": "{selected}", "status": 400, "code": "invalid_request"},
+    {"name": "missing_counterparty", "method": "POST", "path": "/api/v1/transactions", "auth": "bearer", "idempotency_key": "55555555-5555-4555-8555-555555555555", "body": "{missing}", "status": 400, "code": "invalid_request"},
+    {"name": "deny_reports", "method": "GET", "path": "/api/v1/reports?today=2026-01-16&period=this_month", "auth": "bearer", "status": 403, "code": "forbidden"},
     {"name": "deny_get_transaction", "method": "GET", "path": "/api/v1/transactions/{transaction_id}", "auth": "bearer", "status": 403, "code": "forbidden"},
     {"name": "deny_update_transaction", "method": "PUT", "path": "/api/v1/transactions/{transaction_id}", "auth": "bearer", "body": "{}", "status": 403, "code": "forbidden"},
     {"name": "deny_delete_transaction", "method": "DELETE", "path": "/api/v1/transactions/{transaction_id}", "auth": "bearer", "status": 403, "code": "forbidden"},
