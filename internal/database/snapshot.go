@@ -184,7 +184,7 @@ func copySnapshot(ctx context.Context, path, dst string, m *snapshotMetadata) (e
 
 func ValidateSnapshot(ctx context.Context, dir string) error {
 	metadata := filepath.Join(dir, "metadata.json")
-	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || !canonicalPath(metadata) {
+	if filepath.Clean(dir) != dir || !canonicalPath(metadata) {
 		return ErrInvalidPath
 	}
 	if info, err := os.Lstat(metadata); err != nil || !regularFile(info) || info.Size() > 4096 {
