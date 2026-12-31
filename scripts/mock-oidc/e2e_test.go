@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -289,33 +290,71 @@ func TestIntegration(t *testing.T) {
 		require(len(item) == 3 && item["id"] != nil && item["name"] != nil && item["group"] != nil, "unexpected keys in category item: %v", item)
 	}
 
+	var fix struct {
+		Submission               struct{ Key, Body string }
+		ExpectedActiveCategories []struct{ ID, Name, Group string } `json:"expected_active_categories"`
+		Cases                    []struct {
+			Name, Method, Path, Auth, Body, Code string
+			IdempotencyKey                       string `json:"idempotency_key"`
+			ContentType                          string `json:"content_type"`
+			Status                               int
+		} `json:"cases"`
+	}
+	fixRaw, err := os.ReadFile(filepath.Join("..", "..", "api", "fixtures", "automation-categories.json"))
+	must(err)
+	must(json.Unmarshal(fixRaw, &fix))
 	expCatID := createdCat["id"].(string)
-	txKey := "11111111-1111-4111-8111-111111111111"
+	txKey := fix.Submission.Key
 	txHeaders := http.Header{"Origin": {canonical}, "X-Csrf-Token": {csrfB}, "Content-Type": {"application/json"}, "Idempotency-Key": {txKey}}
-	txBody := `{"type":"expense","amount_cents":1250,"currency":"EUR","transaction_date":"2026-01-15","category_id":"` + expCatID + `","counterparty_name":"Corner Market","notes":"` + strings.Repeat(`\uD83C\uDF55`, 4000) + `"}`
+	const escaped = `\uD83C\uDF55`
+	txBody := strings.NewReplacer("{category_id}", expCatID, "{notes}", strings.Repeat(escaped, 4000)).Replace(fix.Submission.Body)
+	bearerA.Set("Content-Type", "application/json")
+	bearerA.Set("Idempotency-Key", strings.ToUpper(txKey))
+	requestBody(http.MethodPost, "/api/v1/transactions", sessionB, http.Header{"Origin": {canonical}, "Content-Type": {"application/json"}, "Idempotency-Key": {txKey}}, txBody, http.StatusBadRequest)
 	requestBody(http.MethodPost, "/api/v1/transactions", sessionB, http.Header{"Origin": {"https://evil.example"}, "X-Csrf-Token": {csrfB}, "Content-Type": {"application/json"}, "Idempotency-Key": {txKey}}, txBody, http.StatusForbidden)
 	requestBody(http.MethodPost, "/api/v1/transactions", sessionB, jsonHeaders, txBody, http.StatusBadRequest)
 	requestBody(http.MethodPost, "/api/v1/transactions", sessionB, http.Header{"Origin": {canonical}, "X-Csrf-Token": {csrfB}, "Content-Type": {"application/json"}, "Idempotency-Key": {"11111111-1111-1111-8111-111111111111"}}, txBody, http.StatusBadRequest)
 	for _, bad := range []string{`{"type":"expense","type":"expense"}`, `{"type":"expense","extra":1}`, `{"type":"expense","amount_cents":"1250"}`, `{"type":"expense","amount_cents":12.5}`, `{"type":"expense","amount_cents":1e2}`, `{"type":"expense","amount_cents":null}`, `{"type":"expense","counterparty_name":"\uD800"}`, `{"type":"expense"}{}`} {
-		requestBody(http.MethodPost, "/api/v1/transactions", sessionB, txHeaders, bad, http.StatusBadRequest)
+		requestBody(http.MethodPost, "/api/v1/transactions", nil, bearerA, bad, http.StatusBadRequest)
 	}
-	requestBody(http.MethodPost, "/api/v1/transactions", sessionB, txHeaders, `{"notes":"`+strings.Repeat("a", 70000)+`"}`, http.StatusRequestEntityTooLarge)
+	oversized := requestBody(http.MethodPost, "/api/v1/transactions", nil, bearerA, `{"notes":"`+strings.Repeat("a", 70000)+`"}`, http.StatusRequestEntityTooLarge)
+	require(strings.Contains(oversized.Body.String(), `"code":"payload_too_large"`), "oversized problem = %s", oversized.Body.String())
 	txSentinel := "sentinel-tx-secret-value"
 	txValRec := requestBody(http.MethodPost, "/api/v1/transactions", sessionB, txHeaders, `{"type":"expense","amount_cents":999999999999999999999,"currency":"USD","transaction_date":"2026-02-29","category_id":"`+archivedCat["id"]+`","counterparty_name":"`+txSentinel+`"}`, http.StatusUnprocessableEntity)
 	require(!strings.Contains(txValRec.Body.String(), txSentinel) && strings.Contains(txValRec.Body.String(), `"code":"validation_failed"`) && strings.Contains(txValRec.Body.String(), `"errors":[`), "tx validation problem = %s", txValRec.Body.String())
-	incRec := requestBody(http.MethodPost, "/api/v1/transactions", sessionB, txHeaders, strings.Replace(txBody, `"expense"`, `"income"`, 1), http.StatusUnprocessableEntity)
-	require(strings.Contains(incRec.Body.String(), `"code":"invalid_category"`), "incompatible type problem = %s", incRec.Body.String())
+	const missingID = "33333333-3333-4333-8333-333333333333"
+	for _, tc := range []struct{ from, to, field, code string }{
+		{`"expense"`, `"income"`, "category_id", "invalid_category"},
+		{expCatID, archivedCat["id"], "category_id", "invalid_category"},
+		{expCatID, missingID, "category_id", "invalid_category"},
+		{`"transaction_date":"2026-01-15",`, "", "transaction_date", "required"},
+		{"2026-01-15", "1899-12-31", "transaction_date", "out_of_range"},
+		{"2026-01-15", "2101-01-01", "transaction_date", "out_of_range"},
+		{"EUR", "USD", "currency", "invalid_currency"},
+		{"1250", "0", "amount_cents", "out_of_range"},
+		{`"counterparty_name":"Corner Market",`, "", "counterparty_name", "required"},
+		{"Corner Market", strings.Repeat(escaped, 201), "counterparty_name", "too_long"},
+		{escaped, escaped + escaped, "notes", "too_long"},
+	} {
+		bad := strings.Replace(txBody, tc.from, tc.to, 1)
+		rec := requestBody(http.MethodPost, "/api/v1/transactions", nil, bearerA, bad, http.StatusUnprocessableEntity)
+		var problem generated.Problem
+		decoder := json.NewDecoder(rec.Body)
+		decoder.DisallowUnknownFields()
+		must(decoder.Decode(&problem))
+		require(problem.Code == "validation_failed" && problem.Status == rec.Code && problem.Title == http.StatusText(rec.Code) && problem.Type == "about:blank" && problem.CategoryId == nil &&
+			problem.Errors != nil && len(*problem.Errors) == 1 && (*problem.Errors)[0] == (generated.FieldError{Field: tc.field, Code: tc.code}), "%s problem = %+v", tc.field, problem)
+	}
 
-	txCreateRec := requestBody(http.MethodPost, "/api/v1/transactions", sessionB, txHeaders, txBody, http.StatusCreated)
+	txCreateRec := requestBody(http.MethodPost, "/api/v1/transactions", nil, bearerA, txBody, http.StatusCreated)
 	var createdTx map[string]any
 	must(json.NewDecoder(txCreateRec.Body).Decode(&createdTx))
-	require(len(createdTx) == 1 && createdTx["id"] != "", "created tx = %v", createdTx)
+	createdID, _ := createdTx["id"].(string)
+	require(len(createdTx) == 1 && createdID != "" && txCreateRec.Header().Get("Content-Type") == "application/json", "created tx = %v", createdTx)
 	txReplayRec := requestBody(http.MethodPost, "/api/v1/transactions", sessionB, txHeaders, txBody, http.StatusOK)
 	var replayedTx map[string]any
 	must(json.NewDecoder(txReplayRec.Body).Decode(&replayedTx))
 	require(len(replayedTx) == 1 && replayedTx["id"] == createdTx["id"], "replayed tx = %v", replayedTx)
-	txConflictRec := requestBody(http.MethodPost, "/api/v1/transactions", sessionB, txHeaders, strings.Replace(txBody, "1250", "1300", 1), http.StatusConflict)
-	require(strings.Contains(txConflictRec.Body.String(), `"code":"idempotency_conflict"`), "tx conflict = %s", txConflictRec.Body.String())
 
 	request(http.MethodGet, "/api/v1/entry-suggestions", nil, nil, http.StatusUnauthorized)
 	request(http.MethodGet, "/api/v1/entry-suggestions", sessionB, http.Header{"Authorization": {"Bearer token"}}, http.StatusUnauthorized)
@@ -328,7 +367,8 @@ func TestIntegration(t *testing.T) {
 	idTxHeaders := http.Header{"Origin": {canonical}, "X-Csrf-Token": {csrfB}, "Content-Type": {"application/json"}, "Idempotency-Key": {"22222222-2222-4222-8222-222222222222"}}
 	idBody := `{"type":"expense","amount_cents":500,"currency":"EUR","transaction_date":"2026-01-16","category_id":"` + expCatID + `","counterparty_id":"` + cpID + `"}`
 	requestBody(http.MethodPost, "/api/v1/transactions", sessionB, idTxHeaders, strings.Replace(idBody, `"}`, `","counterparty_name":""}`, 1), http.StatusBadRequest)
-	missRec := requestBody(http.MethodPost, "/api/v1/transactions", sessionB, idTxHeaders, strings.Replace(idBody, cpID, "33333333-3333-4333-8333-333333333333", 1), http.StatusUnprocessableEntity)
+	missingBody := strings.Replace(idBody, cpID, missingID, 1)
+	missRec := requestBody(http.MethodPost, "/api/v1/transactions", sessionB, idTxHeaders, missingBody, http.StatusUnprocessableEntity)
 	require(strings.Contains(missRec.Body.String(), `"code":"invalid_counterparty"`), "missing cp = %s", missRec.Body.String())
 	idCreateRec := requestBody(http.MethodPost, "/api/v1/transactions", sessionB, idTxHeaders, idBody, http.StatusCreated)
 	var idTx, idReplayed generated.CreatedTransaction
@@ -357,26 +397,16 @@ func TestIntegration(t *testing.T) {
 	must(json.NewDecoder(request(http.MethodGet, "/api/v1/tokens", sessionB, nil, http.StatusOK).Body).Decode(&afterRevoke))
 	require(afterRevoke.Tokens[0].Id == tokB.Id && afterRevoke.Tokens[0].RevokedAt == nil && afterRevoke.Tokens[1].Id == tokA.Id && afterRevoke.Tokens[1].Name == "Home Script" && afterRevoke.Tokens[1].RevokedAt != nil, "tokens after revoke = %+v", afterRevoke)
 
-	var fix struct {
-		ExpectedActiveCategories []struct{ ID, Name, Group string } `json:"expected_active_categories"`
-		Cases                    []struct {
-			Name, Method, Path, Auth, Body, Code string
-			IdempotencyKey                       string `json:"idempotency_key"`
-			ContentType                          string `json:"content_type"`
-			Status                               int
-		} `json:"cases"`
-	}
-	fixRaw, err := os.ReadFile(filepath.Join("..", "..", "api", "fixtures", "automation-categories.json"))
-	must(err)
-	must(json.Unmarshal(fixRaw, &fix))
-	rep := strings.NewReplacer("{alpha_id}", alphaCat["id"], "{cafe_id}", expCatID, "{token_id}", tokB.Id, "{category_id}", expCatID, "{transaction_id}", idTx.Id)
+	rep := strings.NewReplacer("{alpha_id}", alphaCat["id"], "{cafe_id}", expCatID, "{token_id}", tokB.Id, "{category_id}", expCatID, "{transaction_id}", idTx.Id,
+		"{key}", txKey, "{submission}", txBody, "{changed}", strings.Replace(txBody, "1250", "1300", 1),
+		"{id_key}", idTxHeaders.Get("Idempotency-Key"), "{selected}", idBody, "{missing}", missingBody)
 	for _, tc := range fix.Cases {
 		hdr := http.Header{}
 		if tc.Body != "" {
 			hdr.Set("Content-Type", "application/json")
 		}
 		if tc.IdempotencyKey != "" {
-			hdr.Set("Idempotency-Key", tc.IdempotencyKey)
+			hdr.Set("Idempotency-Key", rep.Replace(tc.IdempotencyKey))
 		}
 		var ck *http.Cookie
 		switch tc.Auth {
@@ -394,7 +424,11 @@ func TestIntegration(t *testing.T) {
 		var payload map[string]any
 		must(json.Unmarshal(rec.Body.Bytes(), &payload))
 		if tc.Status >= 400 {
-			require(payload["code"] == tc.Code && payload["status"] == float64(tc.Status) && payload["type"] == "about:blank", "%s problem = %v", tc.Name, payload)
+			require(len(payload) == 4 && payload["title"] == http.StatusText(tc.Status) && payload["code"] == tc.Code && payload["status"] == float64(tc.Status) && payload["type"] == "about:blank", "%s problem = %v", tc.Name, payload)
+			continue
+		}
+		if tc.Method == http.MethodPost {
+			require(len(payload) == 1 && payload["id"] == createdID && rec.Header().Get("Content-Type") == tc.ContentType, "%s replay = %v", tc.Name, payload)
 			continue
 		}
 		items, _ := payload["categories"].([]any)
@@ -629,6 +663,24 @@ func TestIntegration(t *testing.T) {
 	must(json.NewDecoder(requestBody(http.MethodPost, "/api/v1/transactions", sessionB, txHeaders, txBody, http.StatusOK).Body).Decode(&replayAfterEmpty))
 	require(replayAfterEmpty.Id == createdTx["id"].(string) && scalar("SELECT count(*) FROM transactions") == 0, "replay after empty trash = %+v", replayAfterEmpty)
 	requestBody(http.MethodDelete, cpURL+renCP.Id, sessionB, withMatch(renCP.Etag), "", http.StatusNoContent)
+
+	categoryIDs := map[string]string{}
+	for _, group := range []string{"expense", "income", "investment"} {
+		var cat generated.ActiveCategory
+		rec := requestBody(http.MethodPost, "/api/v1/categories", sessionB, jsonHeaders, `{"name":"Sample","group":"`+group+`"}`, http.StatusCreated)
+		must(json.NewDecoder(rec.Body).Decode(&cat))
+		categoryIDs[group] = cat.Id
+	}
+	for i, tc := range []struct{ kind, group, date string }{
+		{"refund", "expense", "1900-01-01"},
+		{"income", "income", "2100-12-31"},
+		{"investment_contribution", "investment", "2026-01-01"},
+		{"investment_withdrawal", "investment", "2026-01-02"},
+	} {
+		hdr := http.Header{"Authorization": {"Bearer " + tokB.Secret}, "Content-Type": {"application/json"}, "Idempotency-Key": {fmt.Sprintf("aaaaaaab-1111-4111-8111-%012d", i)}}
+		body := fmt.Sprintf(`{"type":%q,"amount_cents":1,"currency":"EUR","transaction_date":%q,"category_id":%q,"counterparty_name":"%s"}`, tc.kind, tc.date, categoryIDs[tc.group], strings.Repeat(escaped, 200))
+		requestBody(http.MethodPost, "/api/v1/transactions", nil, hdr, body, http.StatusCreated)
+	}
 
 	providerDown.Store(false)
 	now = base.Add(15*time.Minute + 7*24*time.Hour)
