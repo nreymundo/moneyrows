@@ -48,6 +48,28 @@ func main() {
 	}
 	var err error
 	switch command {
+	case "backup", "validate":
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
+		switch {
+		case command == "backup" && len(os.Args) == 4 && (os.Args[2] == "live" || os.Args[2] == "stopped"):
+			err = database.Backup(ctx, dbPath, os.Args[3], os.Args[2] == "live")
+		case command == "validate" && len(os.Args) == 3:
+			err = database.ValidateSnapshot(ctx, os.Args[2])
+		default:
+			logger.Error("moneyrows failed", "code", "invalid_command", "message", "use backup live DIR, backup stopped DIR or validate DIR")
+			os.Exit(2)
+		}
+		cancel()
+		stop()
+		if err != nil {
+			if command == "validate" {
+				logger.Error("moneyrows failed", "code", "snapshot_invalid", "message", "verify the standalone copy and use a compatible image")
+			} else {
+				logger.Error("moneyrows failed", "code", "backup_failed", "message", "check backup mode, locks, storage and image compatibility; retry with a new directory")
+			}
+			os.Exit(1)
+		}
 	case "init":
 		var db *database.DB
 		db, err = database.Init(context.Background(), dbPath)
@@ -73,7 +95,7 @@ func main() {
 			err = run(ctx, dbPath, appListener, probesListener, authConfig, metrics, nil)
 		}
 	default:
-		logger.Error("moneyrows failed", "code", "invalid_command", "message", "use the init or serve command")
+		logger.Error("moneyrows failed", "code", "invalid_command", "message", "use init, serve, backup or validate")
 		os.Exit(2)
 	}
 	if err != nil {

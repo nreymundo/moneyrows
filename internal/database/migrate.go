@@ -29,6 +29,10 @@ var (
 var migrations embed.FS
 
 func migrateFS(ctx context.Context, writer *sql.DB, fsys fs.FS, initialize bool) error {
+	return processMigrations(ctx, writer, fsys, initialize, true)
+}
+
+func processMigrations(ctx context.Context, writer *sql.DB, fsys fs.FS, initialize, apply bool) error {
 	names, err := fs.Glob(fsys, "migrations/*.sql")
 	if err != nil {
 		return fmt.Errorf("read migrations: %w", err)
@@ -81,6 +85,12 @@ func migrateFS(ctx context.Context, writer *sql.DB, fsys fs.FS, initialize bool)
 			}
 		}
 	}
+	if !apply {
+		if len(applied) != len(names) {
+			return ErrInvalidHistory
+		}
+		return checkSchema(ctx, writer, scripts)
+	}
 	for i := len(applied); i < len(names); i++ {
 		if err := applyMigration(ctx, writer, int64(i+1), scripts[i], checksums[i]); err != nil {
 			return fmt.Errorf("%w: version %d: %w", ErrMigrationFailed, i+1, err)
@@ -88,6 +98,31 @@ func migrateFS(ctx context.Context, writer *sql.DB, fsys fs.FS, initialize bool)
 	}
 	if len(applied) < len(names) {
 		slog.Info("migrations applied")
+	}
+	return nil
+}
+
+func checkSchema(ctx context.Context, db *sql.DB, scripts [][]byte) (err error) {
+	reference, err := openPool(ctx, ":memory:", 1)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, reference.Close()) }()
+	for _, script := range scripts {
+		if _, err := reference.ExecContext(ctx, string(script)); err != nil {
+			return err
+		}
+	}
+	const schema = `SELECT json_group_array(sql ORDER BY name) FROM sqlite_schema WHERE sql IS NOT NULL`
+	var got, want string
+	if err := reference.QueryRowContext(ctx, schema).Scan(&want); err != nil {
+		return err
+	}
+	if err := db.QueryRowContext(ctx, schema).Scan(&got); err != nil {
+		return err
+	}
+	if got != want {
+		return ErrInvalidHistory
 	}
 	return nil
 }
@@ -115,7 +150,7 @@ func applyMigration(ctx context.Context, writer *sql.DB, version int64, script [
 	return tx.Commit()
 }
 
-func checkIntegrity(ctx context.Context, writer *sql.DB) error {
+func checkIntegrity(ctx context.Context, writer *sql.DB, check string) error {
 	var violation bool
 	if err := writer.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)`).Scan(&violation); err != nil {
 		return fmt.Errorf("%w: foreign_key_check: %w", ErrIntegrityCheck, err)
@@ -124,11 +159,11 @@ func checkIntegrity(ctx context.Context, writer *sql.DB) error {
 		return ErrIntegrityCheck
 	}
 	var result string
-	if err := writer.QueryRowContext(ctx, `PRAGMA quick_check`).Scan(&result); err != nil {
-		return fmt.Errorf("%w: quick_check: %w", ErrIntegrityCheck, err)
+	if err := writer.QueryRowContext(ctx, `PRAGMA `+check).Scan(&result); err != nil {
+		return fmt.Errorf("%w: %s: %w", ErrIntegrityCheck, check, err)
 	}
 	if result != "ok" {
-		return fmt.Errorf("%w: quick_check: %s", ErrIntegrityCheck, result)
+		return ErrIntegrityCheck
 	}
 	return nil
 }
