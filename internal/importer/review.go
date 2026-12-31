@@ -2,6 +2,7 @@ package importer
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/csv"
 	"encoding/json/v2"
@@ -44,11 +45,8 @@ func (s *Source) UnmarshalJSON(data []byte) error {
 }
 
 type Transaction struct {
-	CreatedAt, Date, Counterparty, Category, Notes, Currency string
-	AmountCents                                              int64
-	Type                                                     transactions.TransactionType
-	Group                                                    transactions.CategoryGroup
-	categoryKey, counterpartyKey                             string
+	transactions.HistoricalTransaction
+	categoryKey, counterpartyKey string
 }
 
 type Row struct {
@@ -60,6 +58,7 @@ type Row struct {
 	Original         Source
 	Decision         Decision
 	Expected         Transaction
+	Persisted        *transactions.Transaction `json:",omitempty"`
 	Findings         []string
 	Impact           *Impact
 	Issues           []string
@@ -74,6 +73,35 @@ type Report struct {
 	Unused     []int
 	Ready      bool
 	Rows       []Row
+}
+
+func Import(ctx context.Context, service *transactions.Service, data []byte, format Format, checked *Report, fresh bool) (Report, error) {
+	report, err := Review(data, format, checked, fresh)
+	if err != nil {
+		return Report{}, err
+	}
+	expected, err := json.Marshal(checked)
+	actual, reviewErr := json.Marshal(report)
+	if !report.Ready || err != nil || reviewErr != nil || !bytes.Equal(expected, actual) {
+		return Report{}, errors.New("import requires a matching ready review of this snapshot")
+	}
+	var batch []transactions.HistoricalTransaction
+	var included []*Row
+	for i := range report.Rows {
+		row := &report.Rows[i]
+		if row.Decision.Action != "exclude" {
+			batch = append(batch, row.Expected.HistoricalTransaction)
+			included = append(included, row)
+		}
+	}
+	saved, err := service.ImportBatch(ctx, batch)
+	if err != nil {
+		return Report{}, err
+	}
+	for i, row := range included {
+		row.Persisted = &saved[i]
+	}
+	return report, nil
 }
 
 func Review(data []byte, format Format, previous *Report, fresh bool) (Report, error) {
@@ -230,7 +258,8 @@ func fingerprint(s Source) string {
 }
 
 func parse(s Source, format Format, zone *time.Location, corrected bool) (Transaction, []string) {
-	tx := Transaction{Currency: "EUR", Notes: s.Notes}
+	var tx Transaction
+	tx.Currency, tx.Notes = "EUR", s.Notes
 	var issues []string
 	date, err := time.Parse(format.Date, s.Date)
 	if err != nil || transactions.ValidateCalendarDate(date.Format(time.DateOnly)) != "" {

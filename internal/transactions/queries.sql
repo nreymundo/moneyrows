@@ -1,3 +1,9 @@
+-- name: HasFinancialData :one
+SELECT CAST(EXISTS (SELECT 1 FROM transactions)
+         OR EXISTS (SELECT 1 FROM categories)
+         OR EXISTS (SELECT 1 FROM counterparties)
+         OR EXISTS (SELECT 1 FROM submissions) AS INTEGER);
+
 -- name: ListActiveCategories :many
 SELECT id, name, category_group
 FROM categories

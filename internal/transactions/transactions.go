@@ -290,18 +290,13 @@ func (s *Service) CreateTransaction(ctx context.Context, input CreateTransaction
 	}
 
 	nowMs := s.now().UnixMilli()
-	cpID, err := resolveOrCreateCounterparty(txCtx, q, normTx, nowMs)
-	txID, idErr := uuid.NewRandom()
-	fp, fpErr := submissionFingerprint(currentFingerprintVersion, normTx)
-	if err = errors.Join(err, idErr, fpErr); err == nil {
-		err = q.CreateTransaction(txCtx, sqlcdb.CreateTransactionParams{
-			ID: txID.String(), TransactionType: string(normTx.txType), AmountCents: normTx.amountCents,
-			Currency: "EUR", TransactionDate: normTx.date, CounterpartyID: cpID,
-			CategoryID: normTx.categoryID, Notes: normTx.notes, CreatedAt: nowMs, UpdatedAt: nowMs,
-		})
+	fp, err := submissionFingerprint(currentFingerprintVersion, normTx)
+	if err != nil {
+		return fail(err)
 	}
+	txID, err := insertTransaction(txCtx, q, normTx, nowMs)
 	if err == nil {
-		err = q.CreateSubmission(txCtx, normTx.key, fp[:], currentFingerprintVersion, txID.String(), nowMs)
+		err = q.CreateSubmission(txCtx, normTx.key, fp[:], currentFingerprintVersion, txID, nowMs)
 	}
 	if err == nil {
 		err = tx.Commit()
@@ -309,7 +304,23 @@ func (s *Service) CreateTransaction(ctx context.Context, input CreateTransaction
 	if err != nil {
 		return fail(err)
 	}
-	return CreateTransactionResult{ID: txID.String()}, nil
+	return CreateTransactionResult{ID: txID}, nil
+}
+
+func insertTransaction(ctx context.Context, q *sqlcdb.Queries, normTx normalizedTransaction, createdAt int64) (string, error) {
+	cpID, err := resolveOrCreateCounterparty(ctx, q, normTx, createdAt)
+	if err != nil {
+		return "", err
+	}
+	id, err := uuid.NewRandom()
+	if err != nil {
+		return "", err
+	}
+	return id.String(), q.CreateTransaction(ctx, sqlcdb.CreateTransactionParams{
+		ID: id.String(), TransactionType: string(normTx.txType), AmountCents: normTx.amountCents,
+		Currency: "EUR", TransactionDate: normTx.date, CounterpartyID: cpID,
+		CategoryID: normTx.categoryID, Notes: normTx.notes, CreatedAt: createdAt, UpdatedAt: createdAt,
+	})
 }
 
 func (s *Service) EntrySuggestions(ctx context.Context) (EntrySuggestions, error) {
