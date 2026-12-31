@@ -1,0 +1,92 @@
+name: Publish approved release
+
+on:
+  push:
+    branches: [main]
+    paths: [version.txt]
+
+concurrency: moneyrows-publication
+
+permissions:
+  contents: read
+
+jobs:
+  approval:
+    if: github.repository == 'nreymundo/moneyrows' && github.ref_protected
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      version: ${{ steps.approved.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: approved
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_PLEASE_LOGIN: ${{ vars.RELEASE_PLEASE_LOGIN }}
+        run: python3 scripts/release.py approve
+
+  images:
+    needs: approval
+    if: needs.approval.outputs.version != ''
+    uses: ./.github/workflows/verify-images.yml
+    with:
+      revision: ${{ github.sha }}
+      version: ${{ needs.approval.outputs.version }}
+
+  publish:
+    needs: [approval, images]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      attestations: write
+      contents: write
+      id-token: write
+      packages: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_PLEASE_LOGIN: ${{ vars.RELEASE_PLEASE_LOGIN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: verified-*
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
+        with:
+          cosign-release: v3.1.5
+      - name: Install regctl and authenticate to GHCR
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLo regctl https://github.com/regclient/regclient/releases/download/v0.12.1/regctl-linux-amd64
+          echo "8dce4cda2c628b0eda89665f7dbaf7fbbeeef0a9cd4b248a31d310ecad447fe6  regctl" | sha256sum -c
+          chmod +x regctl
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - id: stage
+        run: python3 scripts/release.py stage
+      - name: Sign index
+        env:
+          DIGEST: ${{ steps.stage.outputs.digest }}
+        run: cosign sign --yes "ghcr.io/nreymundo/moneyrows@$DIGEST"
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-name: ghcr.io/nreymundo/moneyrows
+          subject-digest: ${{ steps.stage.outputs.digest }}
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-path: moneyrows-*.spdx.json
+      - name: Verify evidence, attach contract and SBOMs, tag and publish
+        env:
+          DIGEST: ${{ steps.stage.outputs.digest }}
+        run: python3 scripts/release.py publish

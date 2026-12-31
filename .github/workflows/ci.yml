@@ -161,6 +161,7 @@ jobs:
       - name: Aggregate status and docs-only detection regressions
         run: bash scripts/test-ci-aggregate.sh
       - run: python3 scripts/test-image-scan.py
+      - run: python3 -B scripts/test-release.py
 
   ci:
     name: ci

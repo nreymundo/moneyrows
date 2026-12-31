@@ -40,13 +40,18 @@ Agents may never bypass or weaken checks to pass. Only the owner may override CI
 
 ## Releases and images
 
-Release Please maintains a version and changelog PR from `main`. Start at `0.1.0`. Use SemVer: `fix` and `perf` patch, `feat` minor, breaking changes minor before 1.0 and major thereafter. Other nonbreaking types alone do not trigger releases. Explicitly decide when to promote to 1.0. No fixed cadence.
+[Release Please](../../.github/workflows/release-please.yml) maintains a version and changelog PR from `main` and skips release creation. The [configuration](../../release-please-config.json) starts at `0.1.0` (`0.0.0` means unreleased). Use SemVer: `fix` and `perf` patch, `feat` minor, breaking changes minor before 1.0 and major thereafter. Other nonbreaking types alone do not trigger releases. Promotion to 1.0 requires an explicit owner decision and corresponding gate change. No fixed cadence.
 
 The owner merges the release PR to authorize automated Git tagging, GitHub Release and image publication. Publish only approved releases to `ghcr.io/nreymundo/moneyrows:<version>`. Never overwrite version tags or publish floating tags. Include OCI source, revision and version metadata and record the digest in the release. Match repository visibility: explicitly verify public package access on first publication because [GHCR defaults to private](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry#pushing-container-images). Deploy independently outside this repository by exact version or digest.
 
-Follow the [quality gates](https://github.com/nreymundo/moneyrows/issues/15#issuecomment-8126460696) and [release verification and publication order](https://github.com/nreymundo/moneyrows/issues/20#issuecomment-8127903603). Configure Release Please so approval cannot publish a completed GitHub Release or versioned image before verification. Resume interrupted publication against the approved commit and existing digests.
+### Owner setup and approval
 
-After owner approval and verification, before finalizing the release, run `bash scripts/attach-contract.sh <release-tag> <approved-full-commit-sha>` with GitHub CLI release write access. The draft must target that exact SHA. The script uploads `api/openapi.yaml` from the commit as `openapi.yaml` and verifies the downloaded bytes, reusing an identical attachment on resume. Stop on failure. Approval, draft creation and finalization belong to #59.
+Proposal automation stays disabled while both App variables are unset. Setting either activates it on the next push to `main`; incomplete credentials or a mismatched bot login fail the job.
+
+1. Install a dedicated GitHub App on this repository only. Grant Contents, Pull requests and Issues read/write for signed proposal commits, PRs and labels. Set Actions variables `RELEASE_PLEASE_CLIENT_ID` and `RELEASE_PLEASE_LOGIN` (the App slug followed by `[bot]`) and secret `RELEASE_PLEASE_PRIVATE_KEY`. The short-lived installation token allows PR CI to run. Keep branch rules and default Actions restrictions in place. Grant the repository Actions write access to the GHCR package and keep the serialized publication workflow its sole writer: GHCR has no atomic create-only tag operation.
+2. Before approval, check the [quality gates](https://github.com/nreymundo/moneyrows/issues/15#issuecomment-8126460696), real Authentik admission, denial and logout, scan findings and any exceptions. Retain private evidence separately. Review the bot's `release-please--branches--main` PR, version, changelog, `autorelease: pending` label and passing required checks. Only `nreymundo` may squash-merge it into protected `main`.
+3. [Publication](../../.github/workflows/release.yml) checks the merged PR, exact SHA, changelog, version and successful `main` push CI including `ci`. It follows the [publication order](https://github.com/nreymundo/moneyrows/issues/20#issuecomment-8127903603) below. Run `python3 -B scripts/test-release.py` for synthetic gate tests without credentials.
+4. On first publication, open the GitHub package settings and explicitly set visibility to **Public**. Confirm anonymous access from a clean host by running `DOCKER_CONFIG="$(mktemp -d)" docker pull "ghcr.io/nreymundo/moneyrows@$digest"` using the published index digest. Record the result before deployment.
 
 ### Production image verification
 
@@ -54,7 +59,36 @@ For deployment, upgrades and recovery, follow [Production operations](../operati
 
 Every non-docs PR and main push requires [both native Linux runners](../../.github/workflows/verify-images.yml). Locally `make check-ci` runs the host architecture through `make test-image-smoke`; reproduce the other on a matching Docker host or with existing emulation using `bash scripts/test-image-smoke.sh arm64` or `amd64`. The smoke test checks OCI metadata, static linkage, non-root read-only operation, initialization, upgrade from migration 1, storage refusals, probes, assets, version, shutdown and restart. Trivy scans the saved image without Docker socket access.
 
-For release, #59 must call `./.github/workflows/verify-images.yml` with `revision` set to the approved full commit SHA and `version` to the approved version (e.g. `0.1.0`, without `v`). Require success before any push. Consume `image.tar` from each of the same run’s `verified-amd64` and `verified-arm64` artifacts. Stop on missing evidence; never rebuild between verification and publication. Omitting `version` selects CI verification with a short SHA and produces no release artifacts. This workflow has read-only repository permissions and publishes nothing to GHCR.
+For releases the read-only verification workflow takes the full approved SHA and version without `v`. Both platforms must pass before any push. The publisher builds the index from the same run's `verified-amd64` and `verified-arm64` archives, checks Trivy's SPDX documents against their image IDs, revision and version, and records the intended digests in a draft before pushing by digest. It signs the index with keyless Cosign, creates GitHub provenance for the index and SBOMs, verifies the evidence, then [attaches and byte-checks](../../scripts/attach-contract.sh) both SBOMs and `openapi.yaml` from the approved commit. Only then can it assign the image version, create `v<version>` and publish. Omitting `version` selects CI verification with a short SHA and produces no release artifacts.
+
+On interruption inspect the original run and draft. For an evidenced infrastructure failure use **Re-run failed jobs** on that run. Preserve the verified artifacts, pending label and draft; never rebuild after staging. Resume requires the original SHA, digests and identical attachments; matching tags are reused. Stop and investigate any conflict, lost artifacts or missing evidence. If only pending-label cleanup failed after finalization, verify the release below before removing `autorelease: pending` manually. Never deploy a draft or an unverified tag.
+
+### Before deployment
+
+Read the approved merge SHA from the PR and index digest from the finalized release. In an empty directory with authenticated GitHub CLI, regctl and Cosign 3, set `sha`, `version` (without `v`) and `digest` (`sha256:…`). Run with Bash:
+
+```bash
+set -euo pipefail
+repo=nreymundo/moneyrows
+image=ghcr.io/$repo
+identity=https://github.com/$repo/.github/workflows/release.yml@refs/heads/main
+test "$(gh api "repos/$repo/git/ref/tags/v$version" --jq .object.sha)" = "$sha"
+test "$(regctl manifest digest "$image:$version")" = "$digest"
+cosign verify --certificate-identity "$identity" --certificate-github-workflow-sha "$sha" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com "$image@$digest"
+gh release download "v$version" -R "$repo" -p '*.spdx.json' -p openapi.yaml
+for subject in "oci://$image@$digest" moneyrows-{amd64,arm64}.spdx.json; do
+  gh attestation verify "$subject" --repo "$repo" --source-digest "$sha" \
+    --source-ref refs/heads/main --cert-identity "$identity"
+done
+regctl manifest get "$image@$digest"
+sha256sum moneyrows-*.spdx.json
+gh api "repos/$repo/contents/api/openapi.yaml?ref=$sha" -H 'Accept: application/vnd.github.raw+json' | cmp - openapi.yaml
+```
+
+Match both platform digests and SBOM checksums to the release. Stop on failure. Deploy independently by verified digest or exact verified version following [Production operations](../operations.md).
+
+### Scan findings and exceptions
 
 Inspect every finding in the scan step, including those with no fix. Scanner errors and incomplete reports always fail verification. PRs and main report fixable HIGH/CRITICAL findings as release blockers. Supplying a release version (locally `bash scripts/test-image-smoke.sh amd64 0.1.0`) enforces that block. Only the owner may approve a temporary exception. Record the exact finding, package, installed version, mitigation and expiry in an owner-authored issue comment. The owner sets the repository Actions variable `TRIVY_EXCEPTIONS` to a JSON array, for example:
 
