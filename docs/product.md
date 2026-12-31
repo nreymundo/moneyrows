@@ -94,6 +94,8 @@ Compute savings rate from period totals, never the mean of monthly rates. It can
 
 ## Historical migration
 
+Use the [private CSV review procedure](historical-review.md) to inspect a snapshot and resolve exceptions before writing any transactions.
+
 The source is one continuous worksheet with a consistent layout: submission timestamp, income/expense type, transaction date, store/vendor, amount, category and optional notes. The original form required all other user inputs. Its 31 expense and eight income categories include unused options and overlapping names. They describe the source, not a fixed catalog. Take an independent CSV snapshot and use a one-time migration utility. No Google integration is needed.
 
 **Pass 1 — faithful migration with financial corrections (P0).** Rehearse privately against an empty dataset before importing a fresh export into production. Validate records before writing, flag ambiguous or invalid values and potential duplicates, and summarize counts, date range and financial totals. Preserve the original timestamp and transaction date independently. Interpret timestamps in the source timezone and dates according to the export, whose example uses US month/day order. Preserve category assignments except for agreed transformations:
