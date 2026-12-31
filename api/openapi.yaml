@@ -544,12 +544,16 @@ components:
     ReportCategory:
       type: object
       additionalProperties: false
-      required: [id, name, group, archived]
+      required: [id, name, group, archived, total_cents, average_cents, share_bps, count]
       properties:
         id: {$ref: "#/components/schemas/UUIDv4"}
         name: {type: string, minLength: 1, maxLength: 200}
         group: {type: string, enum: [income, expense]}
         archived: {type: boolean}
+        total_cents: {type: integer, format: int64, minimum: -9007199254740991, maximum: 9007199254740991, description: Income or expenses less refunds.}
+        average_cents: {type: [integer, "null"], format: int64, minimum: -9007199254740991, maximum: 9007199254740991, description: Monthly average over the same complete months as the report.}
+        share_bps: {type: [integer, "null"], format: int64, minimum: 0, maximum: 10000, description: Independently rounded share of positive net totals within this group. Null for negative totals or no positive totals.}
+        count: {type: integer, format: int64, minimum: 0, description: All contributing active transactions including partial months.}
     CategoryActivity:
       type: object
       additionalProperties: false

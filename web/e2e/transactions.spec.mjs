@@ -142,10 +142,6 @@ test("browse transactions: inclusive range, clear, empty, responsive sort/expand
   await expect(page).toHaveURL(/\/transactions$/);
   await expect(page.getByText(oldCp)).toBeVisible();
 
-  const origin = new URL(page.url()).origin;
-  const { csrf_token: csrf } = await (
-    await page.request.get("/api/v1/session")
-  ).json();
   const list = await (
     await page.request.get(
       `/api/v1/transactions?date_from=${yr}-06-15&date_to=${yr}-06-15`,
@@ -159,8 +155,7 @@ test("browse transactions: inclusive range, clear, empty, responsive sort/expand
     `/api/v1/transactions/${staleTarget.id}/trash`,
     {
       headers: {
-        Origin: origin,
-        "X-CSRF-Token": csrf,
+        ...(await h.writeHeaders(page)),
         "If-Match": staleTarget.etag,
       },
     },

@@ -7,9 +7,14 @@ import AxeBuilder from "@axe-core/playwright";
 export { expect };
 export const test = base.extend({
   baseURL: async ({}, use, testInfo) => {
-    const slotURL = testInfo.config.metadata.baseURLs?.[testInfo.parallelIndex];
-    if (!slotURL)
-      throw new Error(`Missing E2E baseURL for slot ${testInfo.parallelIndex}`);
+    const slot =
+      testInfo.config.workers === 1
+        ? testInfo.config.projects.findIndex(
+            (p) => p.name === testInfo.project.name,
+          )
+        : testInfo.parallelIndex;
+    const slotURL = testInfo.config.metadata.baseURLs?.[slot];
+    if (!slotURL) throw new Error(`Missing E2E baseURL for slot ${slot}`);
     await use(slotURL);
   },
   context: async ({ baseURL, browser, playwright }, use, testInfo) => {
@@ -68,7 +73,13 @@ export const expectFits = async (locator) => {
 const isPost = (path) => (r) =>
   r.url().endsWith(path) && r.request().method() === "POST";
 export const isTxPost = isPost("/api/v1/transactions");
-const createCategory = async (page, name) => {
+export const writeHeaders = async (page) => {
+  const { csrf_token } = await (
+    await page.request.get("/api/v1/session")
+  ).json();
+  return { Origin: new URL(page.url()).origin, "X-CSRF-Token": csrf_token };
+};
+export const createCategory = async (page, name) => {
   await field(page, "Category name").fill(name);
   const [catRes] = await Promise.all([
     page.waitForResponse(isPost("/api/v1/categories")),
@@ -76,6 +87,7 @@ const createCategory = async (page, name) => {
   ]);
   expect(catRes.status()).toBe(201);
   await expect(page.getByText("Category created.")).toBeVisible();
+  return (await catRes.json()).id;
 };
 export const startEntry = async (page, ...categories) => {
   await page.goto("/entry");

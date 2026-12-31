@@ -593,12 +593,24 @@ type ReportAverages struct {
 
 // ReportCategory defines model for ReportCategory.
 type ReportCategory struct {
-	Archived bool                `json:"archived"`
-	Group    ReportCategoryGroup `json:"group"`
+	Archived bool `json:"archived"`
+
+	// AverageCents Monthly average over the same complete months as the report.
+	AverageCents *int64 `json:"average_cents"`
+
+	// Count All contributing active transactions including partial months.
+	Count int64               `json:"count"`
+	Group ReportCategoryGroup `json:"group"`
 
 	// Id Stable canonical lowercase UUIDv4 identifier.
 	Id   UUIDv4 `json:"id"`
 	Name string `json:"name"`
+
+	// ShareBps Independently rounded share of positive net totals within this group. Null for negative totals or no positive totals.
+	ShareBps *int64 `json:"share_bps"`
+
+	// TotalCents Income or expenses less refunds.
+	TotalCents int64 `json:"total_cents"`
 }
 
 // ReportCategoryGroup defines model for ReportCategory.Group.

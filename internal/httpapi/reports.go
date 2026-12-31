@@ -84,7 +84,10 @@ func (h *Handler) GetReport(w http.ResponseWriter, r *http.Request) {
 	a, t := rep.Monthly.Averages, rep.Totals
 	categories := make([]generated.ReportCategory, len(rep.Categories))
 	for i, c := range rep.Categories {
-		categories[i] = generated.ReportCategory{Id: c.ID, Name: c.Name, Group: generated.ReportCategoryGroup(c.Group), Archived: c.Archived}
+		categories[i] = generated.ReportCategory{
+			Id: c.ID, Name: c.Name, Group: generated.ReportCategoryGroup(c.Group), Archived: c.Archived,
+			TotalCents: c.TotalCents, AverageCents: c.AverageCents, ShareBps: c.ShareBps, Count: c.Count,
+		}
 	}
 	var category *generated.CategoryTrend
 	if c := rep.Category; c != nil {

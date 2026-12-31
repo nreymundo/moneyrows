@@ -227,6 +227,36 @@ nav a[aria-current="page"] {
   min-width: 0;
   padding-bottom: 8px;
 }
+.category-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  cursor: pointer;
+}
+.category-ranking {
+  padding-left: 2rem;
+}
+.category-bar {
+  position: relative;
+  height: 12px;
+  background: var(--mantine-color-gray-1);
+  margin: 4px 0 12px;
+}
+.category-bar span,
+.category-bar i {
+  position: absolute;
+  height: 100%;
+  background: var(--mantine-color-blue-8);
+}
+.category-bar i {
+  width: 2px;
+  transform: translateX(-50%);
+  background: var(--mantine-color-gray-9);
+}
+.category-ranking + .dash-table-wrap th {
+  min-width: 7rem;
+}
 .dash-table-wrap {
   margin-top: 12px;
   max-width: 100%;

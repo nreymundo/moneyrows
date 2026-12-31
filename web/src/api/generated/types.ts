@@ -641,6 +641,26 @@ export interface components {
             /** @enum {string} */
             group: "income" | "expense";
             archived: boolean;
+            /**
+             * Format: int64
+             * @description Income or expenses less refunds.
+             */
+            total_cents: number;
+            /**
+             * Format: int64
+             * @description Monthly average over the same complete months as the report.
+             */
+            average_cents: number | null;
+            /**
+             * Format: int64
+             * @description Independently rounded share of positive net totals within this group. Null for negative totals or no positive totals.
+             */
+            share_bps: number | null;
+            /**
+             * Format: int64
+             * @description All contributing active transactions including partial months.
+             */
+            count: number;
         };
         CategoryActivity: {
             /**
