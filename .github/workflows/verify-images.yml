@@ -48,7 +48,9 @@ jobs:
         if: inputs.version != ''
         with:
           name: verified-${{ matrix.arch }}
-          path: ${{ runner.temp }}/image.tar
+          path: |
+            ${{ runner.temp }}/image.tar
+            ${{ runner.temp }}/image.spdx.json
           if-no-files-found: error
       - id: verified
         run: echo "${{ matrix.arch }}=success" >> "$GITHUB_OUTPUT"

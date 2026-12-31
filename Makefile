@@ -124,6 +124,7 @@ check: prepare ## Run inner quality checks and host-only safety regressions.
 	@bash "$(WORKTREE_ROOT)/scripts/test-lifecycle.sh"
 	@bash "$(WORKTREE_ROOT)/scripts/test-ci-aggregate.sh"
 	@python3 "$(WORKTREE_ROOT)/scripts/test-image-scan.py"
+	@python3 -B "$(WORKTREE_ROOT)/scripts/test-release.py"
 	@echo "All applicable checks passed; tracked sources were not formatted by this target."
 
 check-ci: check ## Reproduce every CI check locally, including race tests and the production image smoke test.
