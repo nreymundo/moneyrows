@@ -210,6 +210,23 @@ func TestDuplicateReviewAndChangedContext(t *testing.T) {
 	if !reordered.Ready || reordered.Rows[0].Impact.NetCashFlowCents != 123 || reordered.Rows[1].Expected.AmountCents != 123 {
 		t.Fatalf("%+v", reordered)
 	}
+	bill := reordered.Rows[1].Original
+	bill.Amount = "2.34"
+	reordered.Rows[1].Decision.Correction = &bill
+	split := review(t, expense+second, &reordered)
+	if split.Ready || split.Rows[1].Decision.Action != "" {
+		t.Fatal("kept exclusion after a correction split the duplicate pair")
+	}
+	split.Rows[0].Decision.Action = "keep"
+	split.Rows[1].Decision = importer.Decision{Action: "keep", Reason: "distinct receipt"}
+	confirmed := review(t, second+expense, &split)
+	if !confirmed.Ready {
+		t.Fatal("could not reconfirm distinct purchases")
+	}
+	bill.Amount = "3.45"
+	if review(t, expense+second, &confirmed).Ready {
+		t.Fatal("reused approval after another correction")
+	}
 	changed := review(t, second+strings.Replace(expense, "Food", "Lunch", 1), &r)
 	if changed.Ready || len(changed.Unused) == 0 || changed.Rows[0].Decision.Action != "" {
 		t.Fatal("used stale duplicate approval")

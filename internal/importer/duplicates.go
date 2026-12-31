@@ -29,10 +29,24 @@ func (row *Row) values(corrected bool) (Transaction, Source) {
 	return row.source, row.Original
 }
 
+func groupKey(keys []string) string {
+	slices.Sort(keys)
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(keys, ","))))
+}
+
 func (r *Report) duplicates(corrected bool) {
 	groups := make(map[candidate][]int)
+	changes := make(map[string][]string)
+	keys := make([]string, len(r.Rows))
 	for i, row := range r.Rows {
-		tx, _ := row.values(corrected)
+		tx, values := row.values(corrected)
+		keys[i] = row.Key
+		if values != row.Original {
+			keys[i] += fingerprint(values)
+			if row.DuplicateGroup != "" {
+				changes[row.DuplicateGroup] = append(changes[row.DuplicateGroup], keys[i])
+			}
+		}
 		if tx.Date != "" && tx.AmountCents != 0 && tx.counterpartyKey != "" && (tx.Type == transactions.TypeExpense || tx.Type == transactions.TypeIncome) {
 			k := candidate{tx.Date, tx.Type, tx.AmountCents, tx.counterpartyKey}
 			groups[k] = append(groups[k], i)
@@ -43,7 +57,7 @@ func (r *Report) duplicates(corrected bool) {
 			continue
 		}
 		group := Duplicate{Corrected: corrected}
-		var keys []string
+		var members []string
 		_, first := r.Rows[indexes[0]].values(corrected)
 		changed := false
 		var timestamp, category, notes bool
@@ -51,12 +65,8 @@ func (r *Report) duplicates(corrected bool) {
 			row := r.Rows[i]
 			group.Rows = append(group.Rows, row.Number)
 			_, values := row.values(corrected)
-			key := row.Key
-			if values != row.Original {
-				changed = true
-				key += fingerprint(values)
-			}
-			keys = append(keys, key)
+			changed = changed || keys[i] != row.Key
+			members = append(members, keys[i])
 			timestamp = timestamp || values.Timestamp != first.Timestamp
 			category = category || values.Category != first.Category
 			notes = notes || values.Notes != first.Notes
@@ -73,8 +83,7 @@ func (r *Report) duplicates(corrected bool) {
 		if notes {
 			group.Differences = append(group.Differences, "Notes")
 		}
-		slices.Sort(keys)
-		key := fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(keys, ","))))
+		key := groupKey(members)
 		for _, i := range indexes {
 			row := &r.Rows[i]
 			if !corrected {
@@ -84,6 +93,14 @@ func (r *Report) duplicates(corrected bool) {
 			}
 		}
 		r.Duplicates = append(r.Duplicates, group)
+	}
+	contexts := make(map[string]string)
+	for original, keys := range changes {
+		contexts[original] = ":" + groupKey(keys)
+	}
+	for i := range r.Rows {
+		row := &r.Rows[i]
+		row.CorrectedGroup += contexts[row.DuplicateGroup]
 	}
 	slices.SortFunc(r.Duplicates, func(a, b Duplicate) int { return a.Rows[0] - b.Rows[0] })
 }
