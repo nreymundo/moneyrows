@@ -27,7 +27,7 @@ For **new storage only**, fence the volume, exclude other operations and run `/m
 
 Before opening traffic:
 
-- Allow startup time for migrations. On the private listener check `GET /health/startup` (startup checks complete), `/health/live` (process responds) and `/health/ready` (startup complete, SQLite responds and no shutdown). Expect 200 for success, 503 otherwise. Confirm the intended version in `/metrics` (`moneyrows_build_info`) and the serving event on stdout. Monitor HTTP errors and latency, SQLite contention, latency and pools, authentication failures and process health.
+- Allow startup time for migrations. On the private listener check `GET /health/startup` (startup checks complete), `/health/live` (process responds) and `/health/ready` (startup complete, SQLite responds and no shutdown). Expect 200 for success, 503 otherwise. Confirm the intended version in `/metrics` (`moneyrows_build_info`). At `INFO` or `DEBUG`, also check for the `serving` event on stdout. Monitor HTTP errors and latency, SQLite contention, latency and pools, authentication failures and process health.
 - Verify HTTPS redirects, embedded assets and CSP, denied anonymous API access, real Authentik admission, denial, callback and logout. Confirm diagnostics are unreachable through ingress. Authentik outages leave readiness, valid sessions and valid tokens working, even after restart; new sign-ins require manual retry.
 - Inspect JSON stdout and ingress, proxy and monitoring output with synthetic requests. Use bounded route templates and status codes. Exclude financial values and counts, names, notes, record IDs, submission keys, raw URLs, queries, bodies, SQL, credentials, cookies, OIDC claims and codes, IPs and user agents at every level. Disable ingress access logs unless verified safe.
 - Automate [daily snapshots, independent transfer, verification, retention, retries and age alerts](snapshots.md#fencing-and-scheduling). Verify the transferred copy and test failure alerts on the actual path. Measure age from the verified data cutoff. Automated SQLite tests cannot verify storage or transfer guarantees.
@@ -41,8 +41,4 @@ Before opening traffic:
 
 ## Recover after loss or failed upgrade
 
-Follow the [recovery decision](https://github.com/nreymundo/moneyrows/issues/21#issuecomment-8128114219). Stop and fence as above. Preserve the affected database and all associated files. Select a verified independent copy and validate it with its matching image. Older backups can bring back permanently deleted records.
-
-Use only a compatible release with a documented recovery command. **If unavailable, stay offline.** Never serve a snapshot directly. Require exclusive recovery into a clean location free of stale WAL and shared memory. Verify full SQLite integrity, foreign keys, migration history, schema compatibility and expected records and financial totals against the private metadata. Preserve submission keys. Invalidate all browser sessions and pending logins and revoke every automation token, including resurrected credentials, before access. Keep access closed on any failure.
-
-Start the compatible image, confirm readiness and require fresh sign-in and [replacement tokens](automation.md). Treat post-cutoff outcomes as unknown: reconcile privately before retrying uncertain submissions. Preserve the original key and payload for identical retries. Resume backups and integrations only after validation. No operator restore rehearsal is required.
+Follow the [snapshot recovery procedure](snapshots.md#recovery). The [recovery policy](https://github.com/nreymundo/moneyrows/issues/21#issuecomment-8128114219) requires no operator restore rehearsal before production or on a schedule.
