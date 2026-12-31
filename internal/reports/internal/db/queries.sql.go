@@ -7,6 +7,7 @@ package db
 
 import (
 	"context"
+	"database/sql"
 )
 
 const getActiveDateBounds = `-- name: GetActiveDateBounds :one
@@ -29,27 +30,72 @@ func (q *Queries) GetActiveDateBounds(ctx context.Context) (GetActiveDateBoundsR
 	return i, err
 }
 
+const listReportCategories = `-- name: ListReportCategories :many
+SELECT id, name, category_group, archived_at
+FROM categories
+WHERE category_group IN ('income', 'expense')
+ORDER BY category_group, normalized_name, id
+`
+
+type ListReportCategoriesRow struct {
+	ID            string
+	Name          string
+	CategoryGroup string
+	ArchivedAt    sql.NullInt64
+}
+
+func (q *Queries) ListReportCategories(ctx context.Context) ([]ListReportCategoriesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listReportCategories)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListReportCategoriesRow
+	for rows.Next() {
+		var i ListReportCategoriesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.CategoryGroup,
+			&i.ArchivedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const sumByMonthAndType = `-- name: SumByMonthAndType :many
 SELECT
   CAST(SUBSTR(transaction_date, 1, 7) AS TEXT) AS month,
   transaction_type,
+  COUNT(*) AS transaction_count,
   CAST(COALESCE(SUM(amount_cents), 0) AS INTEGER) AS total_cents
 FROM transactions
 WHERE deleted_at IS NULL
   AND transaction_date >= ?1
   AND transaction_date <= ?2
+  AND (category_id = ?3 OR ?3 = '')
 GROUP BY SUBSTR(transaction_date, 1, 7), transaction_type
 ORDER BY month ASC, transaction_type ASC
 `
 
 type SumByMonthAndTypeRow struct {
-	Month           string
-	TransactionType string
-	TotalCents      int64
+	Month            string
+	TransactionType  string
+	TransactionCount int64
+	TotalCents       int64
 }
 
-func (q *Queries) SumByMonthAndType(ctx context.Context, startDate string, endDate string) ([]SumByMonthAndTypeRow, error) {
-	rows, err := q.db.QueryContext(ctx, sumByMonthAndType, startDate, endDate)
+func (q *Queries) SumByMonthAndType(ctx context.Context, startDate string, endDate string, categoryID string) ([]SumByMonthAndTypeRow, error) {
+	rows, err := q.db.QueryContext(ctx, sumByMonthAndType, startDate, endDate, categoryID)
 	if err != nil {
 		return nil, err
 	}
@@ -57,7 +103,12 @@ func (q *Queries) SumByMonthAndType(ctx context.Context, startDate string, endDa
 	var items []SumByMonthAndTypeRow
 	for rows.Next() {
 		var i SumByMonthAndTypeRow
-		if err := rows.Scan(&i.Month, &i.TransactionType, &i.TotalCents); err != nil {
+		if err := rows.Scan(
+			&i.Month,
+			&i.TransactionType,
+			&i.TransactionCount,
+			&i.TotalCents,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

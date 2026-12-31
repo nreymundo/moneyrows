@@ -21,6 +21,7 @@ const rep = (o: Partial<Report> = {}) =>
   h.jsonRes({
     today: "2026-07-10",
     currency: "EUR",
+    categories: [],
     period: "year_to_date",
     state: "active",
     start_date: "2026-03-17",
@@ -140,6 +141,6 @@ it("reports: periods, bookmark, invalid input, overflow, midnight, expiry and pr
   reply = () => new Response(null, { status: 401 });
   await to("/reports?period=last_3_months");
   await waitFor(() => expect(pend()).toContain("?period=last_3_months"));
-  const key = ["reports", "2026-07-11", "last_3_months", "", ""];
+  const key = ["reports", "2026-07-11", "last_3_months", "", "", ""];
   expect(qc.getQueryData(key)).toBeUndefined();
 });

@@ -15,7 +15,13 @@ export const REF_ERR: Record<string, string> = {
   category_archived: "Archived category exists in this group.",
   counterparty_exists: "Counterparty already exists.",
 };
-const KEYS = ["categories", "entry-suggestions", "references", "transactions"];
+const KEYS = [
+  "categories",
+  "entry-suggestions",
+  "references",
+  "transactions",
+  "reports",
+];
 
 export const invalidateReferenceViews = (qc: QueryClient) =>
   Promise.all(KEYS.map((k) => qc.invalidateQueries({ queryKey: [k] })));
