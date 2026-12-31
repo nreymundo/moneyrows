@@ -19,6 +19,7 @@ import (
 )
 
 const (
+	MaxAmountCents                  = 999_999_999
 	currentFingerprintVersion int64 = 1
 	DefaultPageSize           int   = 25
 	MaxPageSize               int   = 100
@@ -120,6 +121,16 @@ func ValidateCalendarDate(raw string) string {
 	return ""
 }
 
+func ValidateNotes(notes string) string {
+	if !utf8.ValidString(notes) || strings.ContainsRune(notes, 0) {
+		return "invalid_notes"
+	}
+	if utf8.RuneCountInString(notes) > 4000 {
+		return "too_long"
+	}
+	return ""
+}
+
 func validateTransactionInput(in CreateTransactionInput, requireKey bool) (normalizedTransaction, error) {
 	key, ok := validate.ParseUUIDv4(in.IdempotencyKey, true)
 	if requireKey && !ok {
@@ -142,7 +153,7 @@ func validateTransactionInput(in CreateTransactionInput, requireKey bool) (norma
 	if g, gErr := EligibleGroup(in.Type); req(in.Type == "", gErr != nil, "type", "invalid_type") {
 		out.txType, out.group = in.Type, g
 	}
-	if req(in.AmountCents == nil, in.AmountCents != nil && (*in.AmountCents < 1 || *in.AmountCents > 999_999_999), "amount_cents", "out_of_range") {
+	if req(in.AmountCents == nil, in.AmountCents != nil && (*in.AmountCents < 1 || *in.AmountCents > MaxAmountCents), "amount_cents", "out_of_range") {
 		out.amountCents = *in.AmountCents
 	}
 	req(in.Currency == "", in.Currency != "EUR", "currency", "invalid_currency")
@@ -157,15 +168,14 @@ func validateTransactionInput(in CreateTransactionInput, requireKey bool) (norma
 			out.cpID = *in.CounterpartyID
 		}
 	case in.CounterpartyName != nil:
-		if d, n, code := normalizeName(*in.CounterpartyName); req(false, code != "", "counterparty_name", code) {
+		if d, n, code := NormalizeName(*in.CounterpartyName); req(false, code != "", "counterparty_name", code) {
 			out.cpDisplay, out.cpNorm = d, n
 		}
 	default:
 		req(true, false, "counterparty_name", "required")
 	}
 	if in.Notes != nil {
-		if req(false, !utf8.ValidString(*in.Notes) || strings.ContainsRune(*in.Notes, 0), "notes", "invalid_notes") &&
-			req(false, utf8.RuneCountInString(*in.Notes) > 4000, "notes", "too_long") {
+		if code := ValidateNotes(*in.Notes); req(false, code != "", "notes", code) {
 			out.notes = *in.Notes
 		}
 	}
