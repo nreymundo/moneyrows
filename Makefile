@@ -123,6 +123,7 @@ check: prepare ## Run inner quality checks and host-only safety regressions.
 	@bash "$(WORKTREE_ROOT)/scripts/test-destroy-guard.sh"
 	@bash "$(WORKTREE_ROOT)/scripts/test-lifecycle.sh"
 	@bash "$(WORKTREE_ROOT)/scripts/test-ci-aggregate.sh"
+	@python3 "$(WORKTREE_ROOT)/scripts/test-image-scan.py"
 	@echo "All applicable checks passed; tracked sources were not formatted by this target."
 
 check-ci: check ## Reproduce every CI check locally, including race tests and the production image smoke test.
@@ -139,7 +140,7 @@ web-build fmt lint generate check-generated check-compatibility _check-format te
 	@$(_RUN_DEV) $@
 
 image: ## Build the production OCI image from the host.
-	@docker build --target production --build-arg VERSION="$(shell git -C "$(WORKTREE_ROOT)" rev-parse --short HEAD 2>/dev/null || echo unknown)" --tag "moneyrows:local-$(WORKTREE_ID)" "$(WORKTREE_ROOT)"
+	@bash "$(WORKTREE_ROOT)/scripts/build-image.sh" "moneyrows:local-$(WORKTREE_ID)"
 	@echo "Built moneyrows:local-$(WORKTREE_ID)"
 
 ##@ Cleanup

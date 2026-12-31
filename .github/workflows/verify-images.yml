@@ -1,0 +1,67 @@
+name: Verify production images
+
+on:
+  workflow_call:
+    inputs:
+      revision:
+        type: string
+        required: true
+      version:
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    outputs:
+      amd64: ${{ steps.verified.outputs.amd64 }}
+      arm64: ${{ steps.verified.outputs.arm64 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.revision }}
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+        with:
+          version: v0.39.1
+          driver-opts: image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+      - name: Build, smoke-test and scan
+        env:
+          REVISION: ${{ inputs.revision }}
+          VERSION: ${{ inputs.version }}
+          TRIVY_EXCEPTIONS: ${{ vars.TRIVY_EXCEPTIONS }}
+        run: |
+          [[ "$(git rev-parse HEAD)" == "$REVISION" ]]
+          [[ -z "$VERSION" || "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          bash scripts/test-image-smoke.sh "${{ matrix.arch }}" "$VERSION" "$RUNNER_TEMP/image.tar"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: inputs.version != ''
+        with:
+          name: verified-${{ matrix.arch }}
+          path: ${{ runner.temp }}/image.tar
+          if-no-files-found: error
+      - id: verified
+        run: echo "${{ matrix.arch }}=success" >> "$GITHUB_OUTPUT"
+
+  verified:
+    needs: image
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - env:
+          CI_REQUIRED_JOBS: image amd64 arm64
+          CI_RESULT_IMAGE: ${{ needs.image.result }}
+          CI_RESULT_AMD64: ${{ needs.image.outputs.amd64 }}
+          CI_RESULT_ARM64: ${{ needs.image.outputs.arm64 }}
+        run: bash scripts/ci-aggregate.sh

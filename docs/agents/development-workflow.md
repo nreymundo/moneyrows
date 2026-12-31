@@ -47,3 +47,17 @@ The owner merges the release PR to authorize automated Git tagging, GitHub Relea
 Follow the [quality gates](https://github.com/nreymundo/moneyrows/issues/15#issuecomment-8126460696) and [release verification and publication order](https://github.com/nreymundo/moneyrows/issues/20#issuecomment-8127903603). Configure Release Please so approval cannot publish a completed GitHub Release or versioned image before verification. Resume interrupted publication against the approved commit and existing digests.
 
 After owner approval and verification, before finalizing the release, run `bash scripts/attach-contract.sh <release-tag> <approved-full-commit-sha>` with GitHub CLI release write access. The draft must target that exact SHA. The script uploads `api/openapi.yaml` from the commit as `openapi.yaml` and verifies the downloaded bytes, reusing an identical attachment on resume. Stop on failure. Approval, draft creation and finalization belong to #59.
+
+### Production image verification
+
+Every non-docs PR and main push requires [both native Linux runners](../../.github/workflows/verify-images.yml). Locally `make check-ci` runs the host architecture through `make test-image-smoke`; reproduce the other on a matching Docker host or with existing emulation using `bash scripts/test-image-smoke.sh arm64` or `amd64`. The smoke test checks OCI metadata, static linkage, non-root read-only operation, initialization, upgrade from migration 1, storage refusals, probes, assets, version, shutdown and restart. Trivy scans the saved image without Docker socket access.
+
+For release, #59 must call `./.github/workflows/verify-images.yml` with `revision` set to the approved full commit SHA and `version` to the approved version (e.g. `0.1.0`, without `v`). Require success before any push. Consume `image.tar` from each of the same run’s `verified-amd64` and `verified-arm64` artifacts. Stop on missing evidence; never rebuild between verification and publication. Omitting `version` selects CI verification with a short SHA and produces no release artifacts. This workflow has read-only repository permissions and publishes nothing to GHCR.
+
+Inspect every finding in the scan step, including those with no fix. Scanner errors and incomplete reports always fail verification. PRs and main report fixable HIGH/CRITICAL findings as release blockers. Supplying a release version (locally `bash scripts/test-image-smoke.sh amd64 0.1.0`) enforces that block. Only the owner may approve a temporary exception. Record the exact finding, package, installed version, mitigation and expiry in an owner-authored issue comment. The owner sets the repository Actions variable `TRIVY_EXCEPTIONS` to a JSON array, for example:
+
+```json
+[{"id":"CVE-2099-1234","package":"example","installed":"1","approval":"https://github.com/nreymundo/moneyrows/issues/58#issuecomment-1","justification":"Synthetic mitigation","expires":"2099-01-01"}]
+```
+
+Verify authorship and scope against the comment during release review. The gate checks the link format, justification, exact match and expiry (inactive from 00:00 UTC on that date). Remove resolved entries. To reproduce locally export the same JSON. [Weekly rescans](../../.github/workflows/rescan.yml) pull both platforms of the latest public GitHub Release by immutable version, open a GitHub issue mentioning the owner for findings or errors, and skip only while there is no stable release.
