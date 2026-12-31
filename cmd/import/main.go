@@ -12,7 +12,9 @@ import (
 	"time"
 
 	"github.com/nreymundo/moneyrows/internal/database"
+	"github.com/nreymundo/moneyrows/internal/diagnostics"
 	"github.com/nreymundo/moneyrows/internal/importer"
+	"github.com/nreymundo/moneyrows/internal/reports"
 	"github.com/nreymundo/moneyrows/internal/transactions"
 )
 
@@ -48,6 +50,7 @@ func run() (result error) {
 	}
 	var report importer.Report
 	var service *transactions.Service
+	var reporting *reports.Service
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 	if *destination == "" {
@@ -76,14 +79,16 @@ func run() (result error) {
 				result = errors.Join(result, errors.New("database close failed; keep fenced and inspect before proceeding"))
 			}
 		}()
-		service = transactions.NewService(db.Writer(), db.Reader(), time.Now, nil)
+		metrics := diagnostics.NewMetrics()
+		service = transactions.NewService(db.Writer(), db.Reader(), time.Now, metrics)
+		reporting = reports.NewService(db.Reader(), metrics)
 	}
 	file, err := os.OpenFile(*output, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return errors.New("cannot create review; choose a new private file")
 	}
 	if service != nil {
-		report, err = importer.Import(ctx, service, data, format, previous, *fresh)
+		report, err = importer.Import(ctx, service, reporting, data, format, previous, *fresh)
 		if err != nil {
 			_ = file.Close()
 			if errors.Is(err, transactions.ErrNonemptyDestination) {
@@ -98,6 +103,9 @@ func run() (result error) {
 			return errors.New("import committed but evidence incomplete; keep fenced and do not rerun")
 		}
 		return errors.New("incomplete review; discard output")
+	}
+	if service != nil && !report.Reconciliation.Matched {
+		return errors.New("import committed; reconciliation failed, keep fenced and do not rerun")
 	}
 	if !report.Ready {
 		return errors.New("review written; resolve issues or inspect unused decisions")

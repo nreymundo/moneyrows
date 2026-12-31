@@ -11,7 +11,9 @@ import (
 	"unicode/utf8"
 
 	"github.com/nreymundo/moneyrows/internal/database"
+	"github.com/nreymundo/moneyrows/internal/diagnostics"
 	"github.com/nreymundo/moneyrows/internal/importer"
+	"github.com/nreymundo/moneyrows/internal/reports"
 	"github.com/nreymundo/moneyrows/internal/transactions"
 )
 
@@ -161,25 +163,26 @@ func TestHistoricalClassificationsRequireVerifiedProceeds(t *testing.T) {
 	}
 }
 
-func importService(t *testing.T) (*database.DB, *transactions.Service) {
+func importService(t *testing.T) (*database.DB, *transactions.Service, *reports.Service) {
 	t.Helper()
 	db, err := database.Init(t.Context(), filepath.Join(t.TempDir(), "history.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	return db, transactions.NewService(db.Writer(), db.Reader(), time.Now, nil)
+	metrics := diagnostics.NewMetrics()
+	return db, transactions.NewService(db.Writer(), db.Reader(), time.Now, metrics), reports.NewService(db.Reader(), metrics)
 }
 
 func TestImportRechecksReviewBeforeWriting(t *testing.T) {
-	db, svc := importService(t)
+	db, svc, reporting := importService(t)
 	for _, data := range []string{expense + sale, expense + strings.Replace(refund, ",13,", ",0,", 1), expense} {
 		checked := review(t, data, nil)
 		checked.Ready = true
 		if data == expense {
 			checked.Rows[0].Expected.AmountCents++
 		}
-		if _, err := importer.Import(t.Context(), svc, []byte(header+data), format, &checked, false); err == nil {
+		if _, err := importer.Import(t.Context(), svc, reporting, []byte(header+data), format, &checked, false); err == nil {
 			t.Fatal("accepted unresolved, invalid or changed review")
 		}
 	}
@@ -191,7 +194,7 @@ func TestImportRechecksReviewBeforeWriting(t *testing.T) {
 
 func TestImportReviewedRows(t *testing.T) {
 	ctx := t.Context()
-	db, svc := importService(t)
+	db, svc, reporting := importService(t)
 	if _, err := db.Writer().Exec("INSERT INTO browser_sessions VALUES ('hash','issuer','subject','csrf',1,2)"); err != nil {
 		t.Fatal(err)
 	}
@@ -210,15 +213,34 @@ func TestImportReviewedRows(t *testing.T) {
 	r := review(t, data, nil)
 	r.Rows[1].Decision = importer.Decision{Action: "exclude", Reason: "verified transfer"}
 	r.Rows[2].Decision = importer.Decision{Action: "keep", Reason: "sale", Proceeds: "personal", Evidence: "statement"}
+	investment := r.Rows[3].Original
+	investment.Amount = "11.50"
+	r.Rows[3].Decision = importer.Decision{Action: "keep", Reason: "corrected receipt", Correction: &investment}
 	r.Rows[5].Decision = importer.Decision{Action: "keep", Reason: "grant", Proceeds: "employer", Evidence: "award"}
 	r.Rows[6].Decision = importer.Decision{Action: "keep", Reason: "verified receipt"}
 	checked := review(t, data, &r)
-	got, err := importer.Import(ctx, svc, []byte(header+data), format, &checked, false)
+	got, err := importer.Import(ctx, svc, reporting, []byte(header+data), format, &checked, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(got.Rows) != 7 || got.Rows[1].Persisted != nil {
 		t.Fatal("lost exclusion")
+	}
+	c := got.Reconciliation
+	if !c.Matched || c.Excluded != 1 || c.Persisted.Count != 6 || c.Persisted.First != "2024-03-30" || c.Persisted.Last != "2024-04-01" ||
+		c.Original["expense/Loan"].AmountCents != 1000 || c.Original["expense/Investments"].AmountCents != 1200 ||
+		c.Expected.BySource["expense/Investments"].AmountCents != 1150 ||
+		c.Persisted.BySource["income/Investments"] != (importer.CountAmount{Count: 2, AmountCents: 2600}) ||
+		c.Persisted.ByCategory["expense/Food"] != (importer.CountAmount{Count: 2, AmountCents: 323}) ||
+		c.Persisted.ByType[transactions.TypeRefund].AmountCents != 1300 {
+		t.Fatalf("unexpected reconciliation: %+v", c)
+	}
+	if c.AllTime.AdjustedIncomeCents != 3900 || c.AllTime.AdjustedExpensesCents != 1473 ||
+		c.AllTime.ContributionsCents != 1150 || c.AllTime.WithdrawalsCents != 1200 ||
+		c.AllTime.Expected != (importer.Totals{IncomeCents: 1400, GrossExpensesCents: 323, RefundsCents: 1300,
+			NetExpensesCents: -977, SavingsCents: 2377, NetInvestmentsCents: -50, NetCashFlowCents: 2427}) ||
+		len(c.Months) != 2 || c.Months["2024-03"].Reported.SavingsCents != -200 || c.Months["2024-04"].Reported.NetCashFlowCents != 2627 {
+		t.Fatalf("unexpected financial reconciliation: %+v", c)
 	}
 	for i, row := range got.Rows {
 		if i == 1 {
@@ -240,13 +262,47 @@ func TestImportReviewedRows(t *testing.T) {
 	if _, err := db.Writer().Exec("UPDATE transactions SET deleted_at=1"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := importer.Import(ctx, svc, []byte(header+data), format, &checked, false); !errors.Is(err, transactions.ErrNonemptyDestination) {
+	if _, err := importer.Import(ctx, svc, reporting, []byte(header+data), format, &checked, false); !errors.Is(err, transactions.ErrNonemptyDestination) {
 		t.Fatal("expected rerun refusal with all records in trash", err)
 	}
 	var count, original, submissions int
 	err = db.Reader().QueryRow(`SELECT count(*),sum(id=?), (SELECT count(*) FROM submissions) FROM transactions WHERE deleted_at=1`, first.ID).Scan(&count, &original, &submissions)
 	if err != nil || count != 6 || original != 1 || submissions != 0 || state() != before {
 		t.Fatal("import or rerun changed the committed dataset, submissions, authentication or schema history", err)
+	}
+}
+
+func TestImportDetectsOffsettingChangesAfterFirstReadback(t *testing.T) {
+	db, svc, reporting := importService(t)
+	if _, err := db.Writer().Exec(`CREATE TRIGGER offset AFTER INSERT ON transactions
+		WHEN NEW.amount_cents=200 BEGIN
+		UPDATE transactions SET amount_cents=323-amount_cents; END`); err != nil {
+		t.Fatal(err)
+	}
+	data := expense + strings.Replace(expense, `"1,23"`, "2", 1)
+	checked := review(t, data, nil)
+	got, err := importer.Import(t.Context(), svc, reporting, []byte(header+data), format, &checked, false)
+	if err != nil || got.Reconciliation.Matched || len(got.Reconciliation.DifferentRows) != 2 ||
+		got.Rows[0].Persisted.AmountCents != 200 || got.Rows[1].Persisted.AmountCents != 123 {
+		t.Fatal("missed swapped amounts with identical group and period totals", err)
+	}
+}
+
+func TestImportRejectsReportingDifferenceDespiteMatchingRows(t *testing.T) {
+	_, svc, _ := importService(t)
+	_, other, reporting := importService(t)
+	checked := review(t, expense, nil)
+	different := checked.Rows[0].Expected.HistoricalTransaction
+	different.AmountCents++
+	if _, err := other.ImportBatch(t.Context(), []transactions.HistoricalTransaction{different}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := importer.Import(t.Context(), svc, reporting, []byte(header+expense), format, &checked, false)
+	c := got.Reconciliation
+	if err != nil || c.Matched || len(c.DifferentRows) != 0 || !c.Complete ||
+		c.AllTime.Expected.NetCashFlowCents != -123 || c.AllTime.Reported.NetCashFlowCents != -124 ||
+		c.Months["2024-04"].Matched || c.AllTime.Matched {
+		t.Fatal("missed one-cent reporting discrepancy", err)
 	}
 }
 
@@ -258,12 +314,12 @@ func TestImportRefusesNonemptyDestinations(t *testing.T) {
 		"submission":   `INSERT INTO submissions VALUES (?1,zeroblob(32),1,?1,1)`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			db, svc := importService(t)
+			db, svc, reporting := importService(t)
 			if _, err := db.Writer().Exec(seed, id); err != nil {
 				t.Fatal(err)
 			}
 			checked := review(t, expense, nil)
-			if _, err := importer.Import(t.Context(), svc, []byte(header+expense), format, &checked, false); !errors.Is(err, transactions.ErrNonemptyDestination) {
+			if _, err := importer.Import(t.Context(), svc, reporting, []byte(header+expense), format, &checked, false); !errors.Is(err, transactions.ErrNonemptyDestination) {
 				t.Fatal("expected populated destination refusal", err)
 			}
 		})
@@ -271,13 +327,13 @@ func TestImportRefusesNonemptyDestinations(t *testing.T) {
 }
 
 func TestImportLateFailureRollsBackReferencesAndRows(t *testing.T) {
-	db, svc := importService(t)
+	db, svc, reporting := importService(t)
 	if _, err := db.Writer().Exec(`CREATE TRIGGER fail_second BEFORE INSERT ON transactions
 		WHEN EXISTS (SELECT 1 FROM transactions) BEGIN SELECT RAISE(ABORT, 'late failure'); END`); err != nil {
 		t.Fatal(err)
 	}
 	checked := review(t, expense+refund, nil)
-	got, err := importer.Import(t.Context(), svc, []byte(header+expense+refund), format, &checked, false)
+	got, err := importer.Import(t.Context(), svc, reporting, []byte(header+expense+refund), format, &checked, false)
 	if err == nil || !strings.Contains(err.Error(), "late failure") || len(got.Rows) != 0 {
 		t.Fatal("expected second insert failure without persisted evidence", err)
 	}

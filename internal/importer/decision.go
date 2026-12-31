@@ -96,28 +96,33 @@ func classify(tx *Transaction, d Decision, ordinary []string) string {
 	return ""
 }
 
+func (row *Row) originalAmount() (int64, bool) {
+	raw, negative := strings.CutPrefix(strings.TrimSpace(row.Original.Amount), "-")
+	cents, ok := exactCents(raw)
+	if !ok || cents > reports.MaxSafeInt {
+		return 0, false
+	}
+	if negative {
+		cents = -cents
+	}
+	return cents, true
+}
+
 func (row *Row) impact() *Impact {
-	before, after := row.source, row.Expected
-	if before.AmountCents == 0 {
-		raw, negative := strings.CutPrefix(strings.TrimSpace(row.Original.Amount), "-")
-		cents, ok := exactCents(raw)
-		if !ok || cents > reports.MaxSafeInt {
-			return nil
-		}
-		if negative {
-			cents = -cents
-		}
-		before.AmountCents = cents
+	amount, ok := row.originalAmount()
+	if !ok {
+		return nil
 	}
 	var delta reports.TypeSums
-	switch before.Type {
+	switch row.source.Type {
 	case transactions.TypeIncome:
-		delta.Income = -before.AmountCents
+		delta.Income = -amount
 	case transactions.TypeExpense:
-		delta.Expense = -before.AmountCents
+		delta.Expense = -amount
 	default:
 		return nil
 	}
+	after := row.Expected
 	switch after.Type {
 	case transactions.TypeIncome:
 		delta.Income += after.AmountCents
