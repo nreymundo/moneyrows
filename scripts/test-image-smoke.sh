@@ -192,7 +192,7 @@ docker stop --time 40 "$container_id" >/dev/null
 exit_zero 'graceful shutdown did not exit zero'
 docker start "$container_id" >/dev/null
 port="$(loopback_port 8080 restarted)"
-curl --silent --show-error --fail --noproxy '*' --retry 10 --retry-connrefused --retry-delay 1 --max-time 3 \
+curl --silent --show-error --fail --noproxy '*' --retry 10 --retry-all-errors --retry-delay 1 --max-time 3 \
   "http://127.0.0.1:$port/" -o /dev/null || {
   docker logs "$container_id" >&2 || true
   fail 'restarted server did not become ready'
