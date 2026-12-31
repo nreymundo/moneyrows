@@ -67,10 +67,12 @@ func TestIntegration(t *testing.T) {
 	slog.SetDefault(diagnostics.NewLogger(&logBuf, slog.LevelDebug, "test"))
 	t.Cleanup(func() { slog.SetDefault(prevLogger) })
 	metrics := diagnostics.NewMetrics()
-	a := auth.NewAuthenticator(config, db.Writer(), clock, metrics)
-	txService := transactions.NewService(db.Writer(), db.Reader(), clock, metrics)
-	repService := reports.NewService(db.Reader(), metrics)
-	handler := httpapi.NewHandler(nil, a, txService, repService)
+	var a *auth.Authenticator
+	newHandler := func() http.Handler {
+		a = auth.NewAuthenticator(config, db.Writer(), clock, metrics)
+		return httpapi.NewHandler(nil, a, transactions.NewService(db.Writer(), db.Reader(), clock, metrics), reports.NewService(db.Reader(), metrics))
+	}
+	handler := newHandler()
 	requestBody := func(method, path string, cookie *http.Cookie, headers http.Header, body string, want int) *httptest.ResponseRecorder {
 		t.Helper()
 		rec := httptest.NewRecorder()
@@ -220,10 +222,7 @@ func TestIntegration(t *testing.T) {
 	must(db.Close())
 	db, err = database.Open(t.Context(), dbPath)
 	must(err)
-	a = auth.NewAuthenticator(config, db.Writer(), clock, metrics)
-	txService = transactions.NewService(db.Writer(), db.Reader(), clock, metrics)
-	repService = reports.NewService(db.Reader(), metrics)
-	handler = httpapi.NewHandler(nil, a, txService, repService)
+	handler = newHandler()
 	request(http.MethodGet, "/api/v1/session", sessionB, nil, http.StatusOK)
 	bearerA := http.Header{"Authorization": {"Bearer " + tokA.Secret}}
 	request(http.MethodGet, "/api/v1/categories", nil, bearerA, http.StatusOK)
@@ -699,6 +698,38 @@ func TestIntegration(t *testing.T) {
 	must(a.CleanupExpired(t.Context()))
 	require(scalar("SELECT count(*) FROM login_attempts") == 0 && scalar("SELECT count(*) FROM browser_sessions") == 0, "expired rows survived cleanup")
 	request(http.MethodGet, "/api/v1/categories", nil, http.Header{"Authorization": {"Bearer " + tokB.Secret}}, http.StatusOK)
+	callback, binding = login("/tokens", "")
+	oldSession := finish(callback, binding, "/tokens")
+	callback, binding = login("/entry", "")
+	backup, dst := t.TempDir()+"/snapshot", t.TempDir()+"/restored.db"
+	must(database.Backup(t.Context(), dbPath, backup, true))
+	headers := http.Header{"Origin": {canonical}, "X-Csrf-Token": {csrf(oldSession)}}
+	request(http.MethodPost, "/api/v1/tokens/"+tokB.Id+"/revoke", oldSession, headers, http.StatusNoContent)
+	request(http.MethodPost, "/api/v1/logout", oldSession, headers, http.StatusNoContent)
+	must(db.Close())
+	must(database.Restore(t.Context(), dbPath, backup, dst))
+	db, err = database.Open(t.Context(), dst)
+	must(err)
+	handler = newHandler()
+	probes := &httpapi.Probes{Metrics: metrics}
+	probes.Reader.Store(db.Reader())
+	ready := httptest.NewRecorder()
+	probes.Handler().ServeHTTP(ready, httptest.NewRequest(http.MethodGet, "/health/ready", nil))
+	require(ready.Code == http.StatusOK, "recovered readiness = %d", ready.Code)
+	request(http.MethodGet, "/api/v1/session", oldSession, nil, http.StatusUnauthorized)
+	request(http.MethodGet, "/api/v1/categories", nil, http.Header{"Authorization": {"Bearer " + tokB.Secret}}, http.StatusUnauthorized)
+	finish(callback, binding, failure)
+	callback, binding = login("/tokens", "")
+	fresh := finish(callback, binding, "/tokens")
+	headers.Set("X-Csrf-Token", csrf(fresh))
+	headers.Set("Content-Type", "application/json")
+	var replacement generated.CreatedAutomationToken
+	must(json.NewDecoder(requestBody(http.MethodPost, "/api/v1/tokens", fresh, headers, `{"name":"Replacement"}`, http.StatusCreated).Body).Decode(&replacement))
+	retry := http.Header{"Authorization": {"Bearer " + replacement.Secret}, "Content-Type": {"application/json"}, "Idempotency-Key": {txKey}}
+	var recovered generated.CreatedTransaction
+	must(json.NewDecoder(requestBody(http.MethodPost, "/api/v1/transactions", nil, retry, txBody, http.StatusOK).Body).Decode(&recovered))
+	require(recovered.Id == replayAfterEmpty.Id, "restored submission changed identity")
+	request(http.MethodGet, "/api/v1/transactions/"+recovered.Id, fresh, nil, http.StatusNotFound)
 	metricsRec := httptest.NewRecorder()
 	metrics.Handler().ServeHTTP(metricsRec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	body := metricsRec.Body.String()
@@ -715,7 +746,7 @@ func TestIntegration(t *testing.T) {
 	require(strings.Contains(body, "moneyrows_auth_sign_in_failures_total") && !strings.Contains(body, "moneyrows_auth_sign_in_failures_total 0"), "sign-in failure counter not incremented")
 	logs := logBuf.String()
 	require(strings.Contains(logs, `"msg":"automation token created"`) && strings.Contains(logs, `"msg":"automation token revoked"`), "token lifecycle logs missing: %s", logs)
-	for _, secret := range []string{sessionB.Value, sessionR.Value, sessionC.Value, csrfA, syntheticSubject, tokA.Secret, tokB.Secret, tokAHash, tokA.Id, tokB.Id, "Home Script", "Backup Sync", "Café", "Coffee", "Corner Grocer", "Updated Shop", archivedCat["id"], renCat.Etag, renCP.Etag, txKey, txSentinel, editSentinel, "Corner Market", cpID, createdTx["id"].(string), idTx.Id} {
+	for _, secret := range []string{oldSession.Value, fresh.Value, replacement.Secret, sessionB.Value, sessionR.Value, sessionC.Value, csrfA, syntheticSubject, tokA.Secret, tokB.Secret, tokAHash, tokA.Id, tokB.Id, "Home Script", "Backup Sync", "Café", "Coffee", "Corner Grocer", "Updated Shop", archivedCat["id"], renCat.Etag, renCP.Etag, txKey, txSentinel, editSentinel, "Corner Market", cpID, createdTx["id"].(string), idTx.Id} {
 		require(!strings.Contains(body, secret), "sensitive value leaked into metrics")
 		require(!strings.Contains(logs, secret), "sensitive value leaked into logs")
 	}

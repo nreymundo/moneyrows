@@ -2,6 +2,8 @@
 
 In **More → Integration tokens**, issue a separate token for each client and save its one-time secret in a secret store. Use HTTPS and send `Authorization: Bearer <secret>` on every request. Omit browser cookies and CSRF headers. Keep credentials, keys, payloads and responses out of logs. Tokens remain valid across logout, restart and identity-provider group removal until explicitly revoked. To rotate, issue a replacement, switch the client, then revoke the old token.
 
+After [database recovery](snapshots.md#recovery), replace every integration token and reconcile uncertain submissions before resuming retries.
+
 Only the two operations marked `x-moneyrows-automation: true` in [OpenAPI](../api/openapi.yaml) carry the external v1 guarantee for authentication, payloads, errors and retries. Clients should ignore additional response fields. Breaking changes require a new API version. History, search, reports, changes to existing records and administration are browser-only.
 
 ## Discover and submit
