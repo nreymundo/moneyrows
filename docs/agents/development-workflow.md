@@ -50,6 +50,8 @@ After owner approval and verification, before finalizing the release, run `bash 
 
 ### Production image verification
 
+For deployment, upgrades and recovery, follow [Production operations](../operations.md). Keep [populated upgrade coverage](../../internal/database/migrate_test.go) for every released schema when adding migrations.
+
 Every non-docs PR and main push requires [both native Linux runners](../../.github/workflows/verify-images.yml). Locally `make check-ci` runs the host architecture through `make test-image-smoke`; reproduce the other on a matching Docker host or with existing emulation using `bash scripts/test-image-smoke.sh arm64` or `amd64`. The smoke test checks OCI metadata, static linkage, non-root read-only operation, initialization, upgrade from migration 1, storage refusals, probes, assets, version, shutdown and restart. Trivy scans the saved image without Docker socket access.
 
 For release, #59 must call `./.github/workflows/verify-images.yml` with `revision` set to the approved full commit SHA and `version` to the approved version (e.g. `0.1.0`, without `v`). Require success before any push. Consume `image.tar` from each of the same run’s `verified-amd64` and `verified-arm64` artifacts. Stop on missing evidence; never rebuild between verification and publication. Omitting `version` selects CI verification with a short SHA and produces no release artifacts. This workflow has read-only repository permissions and publishes nothing to GHCR.

@@ -6,10 +6,12 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"sync/atomic"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"modernc.org/sqlite"
 )
@@ -53,15 +55,14 @@ func TestOpenRejectsInvalidStorage(t *testing.T) {
 		"checksum tamper": {`UPDATE schema_migrations SET checksum = 'tampered'`, ErrChecksumMismatch},
 		"ctas replacement": {`ALTER TABLE schema_migrations RENAME TO old;
 			CREATE TABLE schema_migrations AS SELECT * FROM old; DROP TABLE old`, ErrInvalidHistory},
-		"empty history": {`DELETE FROM schema_migrations`, ErrInvalidHistory},
-		"missing table": {`DROP TABLE schema_migrations`, ErrInvalidHistory},
+		"empty history":       {`DELETE FROM schema_migrations`, ErrInvalidHistory},
+		"missing table":       {`DROP TABLE schema_migrations`, ErrInvalidHistory},
+		"incompatible schema": {`ALTER TABLE browser_sessions DROP COLUMN csrf_token`, ErrInvalidHistory},
 		"nullable columns": {`ALTER TABLE schema_migrations RENAME TO old;
 			CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, checksum TEXT, applied_at INTEGER) STRICT;
 			INSERT INTO schema_migrations SELECT * FROM old; DROP TABLE old`, ErrInvalidHistory},
-		"foreign key violation": {`PRAGMA foreign_keys=OFF; CREATE TABLE child (version INTEGER REFERENCES schema_migrations(version)) STRICT;
-			INSERT INTO child VALUES (999)`, ErrIntegrityCheck},
-		"quick_check violation": {`PRAGMA ignore_check_constraints=ON;
-			CREATE TABLE t (x INTEGER CHECK(x > 0)) STRICT; INSERT INTO t VALUES (-1)`, ErrIntegrityCheck},
+		"foreign key violation": {financialRecords + `; PRAGMA foreign_keys=OFF; DELETE FROM categories`, ErrIntegrityCheck},
+		"quick_check violation": {financialRecords + `; PRAGMA ignore_check_constraints=ON; UPDATE transactions SET amount_cents=-1`, ErrIntegrityCheck},
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := testPath(t)
@@ -70,6 +71,48 @@ func TestOpenRejectsInvalidStorage(t *testing.T) {
 			checkErr(t, err)
 			checkErr(t, db.Close())
 			refuse(t, Open, path, tc.want)
+		})
+	}
+}
+
+func TestOpenUpgradesFinancialRecords(t *testing.T) {
+	names, err := fs.Glob(migrations, "migrations/*.sql")
+	checkErr(t, err)
+	prefix := fstest.MapFS{}
+	for i, name := range names[:len(names)-1] {
+		data, err := migrations.ReadFile(name)
+		checkErr(t, err)
+		prefix[name] = &fstest.MapFile{Data: data}
+		if i+1 < 4 {
+			continue
+		}
+		t.Run(fmt.Sprintf("schema_%d", i+1), func(t *testing.T) {
+			ctx, path := t.Context(), testPath(t)
+			checkErr(t, os.WriteFile(path, nil, 0o600))
+			writer := sqlDB(t, buildDSN(path, writerQuery))
+			checkErr(t, checkWAL(ctx, writer, true))
+			checkErr(t, migrateFS(ctx, writer, prefix, true))
+			_, err := writer.ExecContext(ctx, financialRecords)
+			checkErr(t, err)
+			checkErr(t, writer.Close())
+
+			db := openDB(t, Open, path)
+			expectHistory(t, db.Reader(), len(names))
+			var linked int
+			checkErr(t, db.Reader().QueryRowContext(ctx, `SELECT count(*) FROM transactions t
+				JOIN categories c ON c.id=t.category_id AND c.name='Food'
+				JOIN counterparties p ON p.id=t.counterparty_id AND p.name='Shop'
+				JOIN submissions s ON s.transaction_id=t.id AND s.submission_key=t.id
+				WHERE (t.id=printf('%036d',3) AND t.deleted_at IS NULL)
+				   OR (t.id=printf('%036d',4) AND t.deleted_at=2 AND t.transaction_type='refund' AND t.amount_cents=678)`).Scan(&linked))
+			if linked != 2 {
+				t.Fatalf("preserved %d linked records, want active expense and trashed refund", linked)
+			}
+			m, err := snapshotTotals(ctx, db.Reader(), time.Time{})
+			checkErr(t, err)
+			if m.Totals["expense"] != 12345 || m.Totals["refund"] != 0 {
+				t.Fatalf("active totals after upgrade = %v, want expense 12345 only", m.Totals)
+			}
 		})
 	}
 }

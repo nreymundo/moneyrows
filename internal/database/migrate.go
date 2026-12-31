@@ -85,11 +85,13 @@ func processMigrations(ctx context.Context, writer *sql.DB, fsys fs.FS, initiali
 			}
 		}
 	}
-	if !apply {
-		if len(applied) != len(names) {
-			return ErrInvalidHistory
+	if !apply && len(applied) != len(names) {
+		return ErrInvalidHistory
+	}
+	if len(applied) > 0 {
+		if err := checkSchema(ctx, writer, scripts[:len(applied)]); err != nil || !apply {
+			return err
 		}
-		return checkSchema(ctx, writer, scripts)
 	}
 	for i := len(applied); i < len(names); i++ {
 		if err := applyMigration(ctx, writer, int64(i+1), scripts[i], checksums[i]); err != nil {

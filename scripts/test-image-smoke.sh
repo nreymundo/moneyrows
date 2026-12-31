@@ -31,6 +31,9 @@ expect_fail() {
   logs="$(docker logs "$id" 2>&1 || true)"
   docker rm -f "$id" >/dev/null 2>&1 || true
   [[ "$status" =~ ^[1-9][0-9]*$ ]] || fail "$code: exit $status"
+  if grep -qF '"msg":"serving"' <<<"$logs"; then
+    fail "$code: started serving before refusal"
+  fi
   if ! grep -qF "\"code\":\"$code\"" <<<"$logs" || \
      grep -qE '/data/|moneyrows\.db|SELECT |INSERT |CREATE |PRAGMA |ALTER |DROP |snapshot\.db|metadata\.json|totals_cents|private-fixture' <<<"$logs"; then
     fail "$code: unsanitized output: $logs"
@@ -79,6 +82,13 @@ docker run --rm "${run_args[@]}" --user "$(id -u):$(id -g)" --volume "$tmp/ro:/d
 snapshot_args=(--read-only --user "$(id -u):$(id -g)")
 expect_fail backup_failed "${snapshot_args[@]}" --volume "$tmp/ro:/data" --tmpfs /output:size=16k,mode=1777 "$image" backup stopped /output/full
 docker run --rm "${snapshot_args[@]}" --volume "$tmp/ro:/data" "$image" backup stopped /data/stopped
+python3 - "$tmp/ro/moneyrows.db" <<'PY'
+import sqlite3, sys
+
+with sqlite3.connect(sys.argv[1]) as db:
+    db.execute("INSERT INTO schema_migrations SELECT max(version)+1, 'private-fixture', 1 FROM schema_migrations")
+PY
+expect_fail database_invalid "${snapshot_args[@]}" "${auth_args[@]}" --volume "$tmp/ro:/data" "$image" serve
 rm -f "$tmp/ro/moneyrows.db.lock" "$tmp/ro/moneyrows.db.maintenance" "$tmp/ro/moneyrows.db-wal" "$tmp/ro/moneyrows.db-shm"
 chmod 0444 "$tmp/ro/moneyrows.db"
 expect_fail storage_invalid "${run_args[@]}" "${auth_args[@]}" --volume "$tmp/ro:/data" "$image" serve

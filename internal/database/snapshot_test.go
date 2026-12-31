@@ -109,6 +109,14 @@ func TestBackupRefusesIncompatibleStorageWithoutMigration(t *testing.T) {
 	}
 }
 
+const financialRecords = `
+		INSERT INTO categories VALUES (printf('%036d',1),'expense','Food','food',1,1,NULL);
+		INSERT INTO counterparties VALUES (printf('%036d',2),'Shop','shop',1,1);
+		INSERT INTO transactions VALUES
+			(printf('%036d',3),'expense',12345,'EUR','2026-01-01',printf('%036d',2),printf('%036d',1),'',1,1,1,NULL),
+			(printf('%036d',4),'refund',678,'EUR','2026-01-01',printf('%036d',2),printf('%036d',1),'',2,1,1,2);
+		INSERT INTO submissions SELECT id, zeroblob(32), 1, id, 1 FROM transactions`
+
 func TestLiveBackup(t *testing.T) {
 	ctx, path := t.Context(), testPath(t)
 	checkErr(t, openDB(t, Init, path).Close())
@@ -118,13 +126,7 @@ func TestLiveBackup(t *testing.T) {
 		PRAGMA wal_checkpoint(TRUNCATE);
 		INSERT INTO browser_sessions VALUES ('session','issuer','subject','csrf',1,1);
 		INSERT INTO login_attempts VALUES ('state','browser','nonce','verifier','/',1);
-		INSERT INTO automation_tokens VALUES (printf('%036d',1),'token','hash','issuer','subject',1,NULL);
-		INSERT INTO categories VALUES (printf('%036d',1),'expense','Food','food',1,1,NULL);
-		INSERT INTO counterparties VALUES (printf('%036d',2),'Shop','shop',1,1);
-		INSERT INTO transactions VALUES
-			(printf('%036d',3),'expense',12345,'EUR','2026-01-01',printf('%036d',2),printf('%036d',1),'',1,1,1,NULL),
-			(printf('%036d',4),'refund',678,'EUR','2026-01-01',printf('%036d',2),printf('%036d',1),'',2,1,1,2);
-		INSERT INTO submissions SELECT id, zeroblob(32), 1, id, 1 FROM transactions`)
+		INSERT INTO automation_tokens VALUES (printf('%036d',1),'token','hash','issuer','subject',1,NULL);`+financialRecords)
 	checkErr(t, err)
 	main := sqlDB(t, buildDSN(path, readerQuery+"&immutable=1"))
 	var n int
