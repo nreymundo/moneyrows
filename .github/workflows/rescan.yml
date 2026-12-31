@@ -1,0 +1,51 @@
+name: Rescan latest release
+
+on:
+  schedule:
+    - cron: '17 6 * * 1'
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  rescan:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - id: latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          count="$(gh release list --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq length)"
+          if [[ "$count" == 0 ]]; then
+            echo 'No published release yet'
+            exit 0
+          fi
+          tag="$(gh release view --json tagName --jq .tagName)"
+          [[ "$tag" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+      - if: steps.latest.outputs.version != ''
+        env:
+          IMAGE: ghcr.io/nreymundo/moneyrows:${{ steps.latest.outputs.version }}
+        run: |
+          failed=0
+          for arch in amd64 arm64; do
+            echo "Scanning $IMAGE linux/$arch"
+            docker pull --platform "linux/$arch" "$IMAGE" &&
+              docker save --platform "linux/$arch" -o "$RUNNER_TEMP/image.tar" "$IMAGE" &&
+              bash scripts/scan-image.sh "$RUNNER_TEMP/image.tar" review | tee -a "$RUNNER_TEMP/findings" || failed=1
+          done
+          exit "$failed"
+        shell: bash
+      - if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STATUS: ${{ job.status }}
+        run: |
+          if [[ "$STATUS" != success || -s "$RUNNER_TEMP/findings" ]]; then
+            gh issue create --title "Review weekly Trivy scan $(date -u +%F)" \
+              --body "@nreymundo Review findings or scan errors for both platforms: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          fi

@@ -119,8 +119,13 @@ jobs:
       - uses: ./.github/actions/ci-setup
       - name: Production executable build
         run: CI_CACHE_DIR="$HOME/.cache/moneyrows-ci" bash scripts/ci-run.sh "$DEV_IMAGE" build
-      - name: Production image build and smoke test
-        run: bash scripts/test-image-smoke.sh
+
+  images:
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
+    uses: ./.github/workflows/verify-images.yml
+    with:
+      revision: ${{ github.sha }}
 
   e2e:
     needs: [changes, dev-image]
@@ -155,10 +160,11 @@ jobs:
         run: bash scripts/test-destroy-guard.sh
       - name: Aggregate status and docs-only detection regressions
         run: bash scripts/test-ci-aggregate.sh
+      - run: python3 scripts/test-image-scan.py
 
   ci:
     name: ci
-    needs: [changes, dev-image, quality, backend, frontend, generated, build, e2e, lifecycle]
+    needs: [changes, dev-image, quality, backend, frontend, generated, build, images, e2e, lifecycle]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -166,7 +172,7 @@ jobs:
       - name: Aggregate required job results (fail closed)
         env:
           CI_DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
-          CI_REQUIRED_JOBS: changes dev-image quality backend frontend generated build e2e lifecycle
+          CI_REQUIRED_JOBS: changes dev-image quality backend frontend generated build images e2e lifecycle
           CI_RESULT_CHANGES: ${{ needs.changes.result }}
           CI_RESULT_DEV_IMAGE: ${{ needs.dev-image.result }}
           CI_RESULT_QUALITY: ${{ needs.quality.result }}
@@ -174,6 +180,7 @@ jobs:
           CI_RESULT_FRONTEND: ${{ needs.frontend.result }}
           CI_RESULT_GENERATED: ${{ needs.generated.result }}
           CI_RESULT_BUILD: ${{ needs.build.result }}
+          CI_RESULT_IMAGES: ${{ needs.images.result }}
           CI_RESULT_E2E: ${{ needs.e2e.result }}
           CI_RESULT_LIFECYCLE: ${{ needs.lifecycle.result }}
         run: bash scripts/ci-aggregate.sh

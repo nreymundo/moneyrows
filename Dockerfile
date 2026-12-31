@@ -25,7 +25,7 @@ RUN go mod download \
 COPY scripts/dev-services.sh /usr/local/bin/dev-services.sh
 RUN chmod 0755 /usr/local/bin/dev-services.sh
 
-FROM node:24.24.0-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS frontend
+FROM --platform=$BUILDPLATFORM node:24.24.0-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS frontend
 ENV COREPACK_HOME=/usr/local/share/corepack \
     COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 RUN corepack enable pnpm && corepack prepare pnpm@10.28.2 --activate
@@ -35,20 +35,22 @@ RUN pnpm install --frozen-lockfile
 COPY web/ ./
 RUN pnpm build
 
-FROM golang:1.27.0-bookworm@sha256:ded31c68586d2e49e760acc2e65a884b23d032e9bbbed0ae0c55abd3fcaf4452 AS backend
-ARG VERSION=unknown
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates tzdata \
-    && rm -rf /var/lib/apt/lists/*
+FROM --platform=$BUILDPLATFORM golang:1.27.0-bookworm@sha256:ded31c68586d2e49e760acc2e65a884b23d032e9bbbed0ae0c55abd3fcaf4452 AS backend
 WORKDIR /build
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 COPY --from=frontend /build/web/dist ./web/dist
-RUN CGO_ENABLED=0 GOOS=linux GOFLAGS=-mod=readonly go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /moneyrows ./cmd/moneyrows
+ARG VERSION
+ARG TARGETARCH
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH GOFLAGS=-mod=readonly go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /moneyrows ./cmd/moneyrows
 
 FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab AS production
-COPY --from=backend /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
-COPY --from=backend /usr/share/zoneinfo /usr/share/zoneinfo
+ARG VERSION
+ARG REVISION
+LABEL org.opencontainers.image.source="https://github.com/nreymundo/moneyrows" \
+      org.opencontainers.image.revision=$REVISION \
+      org.opencontainers.image.version=$VERSION
 COPY --from=backend /moneyrows /moneyrows
 USER 65532:65532
 EXPOSE 8080
