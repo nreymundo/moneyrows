@@ -1,6 +1,8 @@
 package database
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -9,14 +11,21 @@ import (
 	"time"
 )
 
-func TestBackupFencing(t *testing.T) {
+func TestBackupAndRestoreFencing(t *testing.T) {
 	ctx, path, dir := t.Context(), testPath(t), testPath(t)
 	init := openDB(t, Init, path)
+	dst := testPath(t)
+	if err := Restore(ctx, path, dir, dst); !errors.Is(err, ErrLockContended) {
+		t.Fatalf("restore during initialization: %v", err)
+	}
 	if err := Backup(ctx, path, dir, true); !errors.Is(err, ErrLockContended) {
 		t.Fatalf("live backup during initialization: %v", err)
 	}
 	checkErr(t, init.Close())
 	serving := openDB(t, Open, path)
+	if err := Restore(ctx, path, dir, dst); !errors.Is(err, ErrLockContended) {
+		t.Fatalf("restore while serving: %v", err)
+	}
 	if err := Backup(ctx, path, dir, false); !errors.Is(err, ErrLockContended) {
 		t.Fatalf("stopped backup while serving: %v", err)
 	}
@@ -25,6 +34,16 @@ func TestBackupFencing(t *testing.T) {
 		t.Fatal("live backup without serving process")
 	}
 	checkErr(t, Backup(ctx, path, dir, false))
+	maintenance, err := lockFile(path + ".maintenance")
+	checkErr(t, err)
+	if err := Restore(ctx, path, dir, dst); !errors.Is(err, ErrLockContended) {
+		t.Fatalf("restore while snapshot retains maintenance lock: %v", err)
+	}
+	checkErr(t, maintenance.Close())
+	checkErr(t, os.WriteFile(dst+"-shm", []byte("stale"), 0o600))
+	if err := Restore(ctx, path, dir, dst); !errors.Is(err, ErrStaleSidecars) {
+		t.Fatalf("restore over shared memory: %v", err)
+	}
 	if err := Backup(ctx, path, dir, false); !errors.Is(err, os.ErrExist) {
 		t.Fatalf("reused destination: %v", err)
 	}
@@ -32,6 +51,37 @@ func TestBackupFencing(t *testing.T) {
 	if err := ValidateSnapshot(ctx, dir); !errors.Is(err, ErrStaleSidecars) {
 		t.Fatalf("non-standalone snapshot: %v", err)
 	}
+}
+
+func TestRestoreRefusesIncompleteOrIncompatibleSnapshot(t *testing.T) {
+	ctx, path, dir, dst := t.Context(), testPath(t), testPath(t), testPath(t)
+	checkErr(t, openDB(t, Init, path).Close())
+	checkErr(t, Backup(ctx, path, dir, false))
+	refuse := func(ctx context.Context, want error) {
+		t.Helper()
+		if err := Restore(ctx, path, dir, dst); !errors.Is(err, want) {
+			t.Fatalf("restore: %v, want %v", err, want)
+		}
+		if _, err := os.Lstat(dst); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("failed restore published a database")
+		}
+	}
+	interrupted, cancel := context.WithCancel(ctx)
+	cancel()
+	refuse(interrupted, context.Canceled)
+	metadata := filepath.Join(dir, "metadata.json")
+	data, err := os.ReadFile(metadata)
+	checkErr(t, err)
+	for _, field := range []string{`"browser_sessions":`, `"expense":`} {
+		checkErr(t, os.WriteFile(metadata, bytes.Replace(data, []byte(field+"0"), []byte(field+"1"), 1), 0o600))
+		refuse(ctx, ErrIntegrityCheck)
+	}
+	checkErr(t, os.WriteFile(metadata, data, 0o600))
+	raw := sqlDB(t, buildDSN(filepath.Join(dir, "snapshot.db"), writerQuery))
+	_, err = raw.Exec(`DELETE FROM schema_migrations WHERE version=5`)
+	checkErr(t, err)
+	checkErr(t, raw.Close())
+	refuse(ctx, ErrInvalidHistory)
 }
 
 func TestBackupRefusesIncompatibleStorageWithoutMigration(t *testing.T) {
@@ -141,5 +191,32 @@ func TestLiveBackup(t *testing.T) {
 	}
 	if metadata.Totals["expense"] != expense || metadata.Totals["refund"] != 0 || len(metadata.Totals) != 5 {
 		t.Fatalf("active totals = %v, want expense %d only", metadata.Totals, expense)
+	}
+	dst := testPath(t)
+	affected := []string{path, path + "-wal"}
+	for _, file := range affected {
+		checkErr(t, os.WriteFile(file, []byte("damaged"), 0o600))
+	}
+	checkErr(t, Restore(ctx, path, dir, dst))
+	for _, file := range affected {
+		data, err := os.ReadFile(file)
+		checkErr(t, err)
+		if string(data) != "damaged" {
+			t.Fatal("affected storage changed")
+		}
+	}
+	restored := openDB(t, Open, dst)
+	checkErr(t, restored.Reader().QueryRow(`SELECT sum(amount_cents) FROM transactions
+		JOIN categories ON categories.id=category_id JOIN counterparties ON counterparties.id=counterparty_id
+		JOIN submissions ON transaction_id=transactions.id
+		HAVING count(deleted_at)=1 AND sum(amount_cents) FILTER (WHERE deleted_at IS NULL)=?`, expense).Scan(&n))
+	if n != 13023 {
+		t.Fatal("restored transactions differ")
+	}
+	checkErr(t, restored.Reader().QueryRow(`SELECT count(*) FROM automation_tokens
+		WHERE secret_hash IS NULL AND revoked_at IS NOT NULL
+		AND NOT EXISTS (SELECT 1 FROM browser_sessions) AND NOT EXISTS (SELECT 1 FROM login_attempts)`).Scan(&n))
+	if n != 1 {
+		t.Fatal("credentials survived recovery or token metadata lost")
 	}
 }

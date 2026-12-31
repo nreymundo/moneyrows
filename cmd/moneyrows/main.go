@@ -48,7 +48,7 @@ func main() {
 	}
 	var err error
 	switch command {
-	case "backup", "validate":
+	case "backup", "validate", "restore":
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 		switch {
@@ -56,16 +56,21 @@ func main() {
 			err = database.Backup(ctx, dbPath, os.Args[3], os.Args[2] == "live")
 		case command == "validate" && len(os.Args) == 3:
 			err = database.ValidateSnapshot(ctx, os.Args[2])
+		case command == "restore" && len(os.Args) == 4:
+			err = database.Restore(ctx, dbPath, os.Args[2], os.Args[3])
 		default:
-			logger.Error("moneyrows failed", "code", "invalid_command", "message", "use backup live DIR, backup stopped DIR or validate DIR")
+			logger.Error("moneyrows failed", "code", "invalid_command", "message", "use backup live DIR, backup stopped DIR, validate DIR or restore DIR NEW_DATABASE_PATH")
 			os.Exit(2)
 		}
 		cancel()
 		stop()
 		if err != nil {
-			if command == "validate" {
+			switch command {
+			case "restore":
+				logger.Error("moneyrows failed", "code", "restore_failed", "message", "keep access fenced; check locks, snapshot, image compatibility and clean destination")
+			case "validate":
 				logger.Error("moneyrows failed", "code", "snapshot_invalid", "message", "verify the standalone copy and use a compatible image")
-			} else {
+			default:
 				logger.Error("moneyrows failed", "code", "backup_failed", "message", "check backup mode, locks, storage and image compatibility; retry with a new directory")
 			}
 			os.Exit(1)
@@ -95,7 +100,7 @@ func main() {
 			err = run(ctx, dbPath, appListener, probesListener, authConfig, metrics, nil)
 		}
 	default:
-		logger.Error("moneyrows failed", "code", "invalid_command", "message", "use init, serve, backup or validate")
+		logger.Error("moneyrows failed", "code", "invalid_command", "message", "use init, serve, backup, validate or restore")
 		os.Exit(2)
 	}
 	if err != nil {
