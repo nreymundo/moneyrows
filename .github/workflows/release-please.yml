@@ -4,6 +4,10 @@ on:
   push:
     branches: [main]
 
+concurrency:
+  group: release-please
+  cancel-in-progress: false
+
 permissions:
   contents: read
 
@@ -18,14 +22,70 @@ jobs:
           client-id: ${{ vars.RELEASE_PLEASE_CLIENT_ID }}
           private-key: ${{ secrets.RELEASE_PLEASE_PRIVATE_KEY }}
           permission-contents: write
-          permission-issues: write
           permission-pull-requests: write
-      - env:
-          BOT_TOKEN: ${{ steps.app.outputs.token }}
+      - id: ready
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
           APP_SLUG: ${{ steps.app.outputs.app-slug }}
           BOT_LOGIN: ${{ vars.RELEASE_PLEASE_LOGIN }}
-        run: '[[ -n "$BOT_TOKEN" && -n "$APP_SLUG" && "$BOT_LOGIN" == "${APP_SLUG}[bot]" ]]'
-      - uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc
+        run: |
+          [[ -n "$GH_TOKEN" && -n "$APP_SLUG" && "$BOT_LOGIN" == "${APP_SLUG}[bot]" ]]
+          version="$(gh api "repos/$GITHUB_REPOSITORY/contents/.release-please-manifest.json?ref=$GITHUB_SHA" -H 'Accept: application/vnd.github.raw+json' | jq -er '."." | select(type == "string" and test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))')"
+          if [[ "$version" != "0.0.0" ]]; then
+            if output="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$version" --jq '.draft' 2>&1)"; then
+              [[ "$output" == "false" ]]
+            elif [[ "$output" == *"HTTP 404"* ]]; then
+              echo "run=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            else
+              printf '%s\n' "$output" >&2
+              exit 1
+            fi
+          fi
+          echo "run=true" >> "$GITHUB_OUTPUT"
+      - id: release
+        if: steps.ready.outputs.run == 'true'
+        uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc
         with:
           token: ${{ steps.app.outputs.token }}
           skip-github-release: true
+      - id: auto-merge
+        if: steps.ready.outputs.run == 'true' && steps.release.outputs.prs_created == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          BOT_LOGIN: ${{ vars.RELEASE_PLEASE_LOGIN }}
+          PR_NUMBER: ${{ fromJSON(steps.release.outputs.pr).number }}
+          PR_TITLE: ${{ fromJSON(steps.release.outputs.pr).title }}
+        run: |
+          [[ "$PR_NUMBER" =~ ^[0-9]+$ ]]
+          if [[ "$PR_NUMBER" == "0" ]]; then
+            exit 0
+          fi
+          pr_json="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER")"
+          pr_state="$(jq -er \
+            --arg repo "$GITHUB_REPOSITORY" \
+            --arg bot "$BOT_LOGIN" \
+            --arg expected_title "$PR_TITLE" \
+            '
+            select(
+              .state == "open"
+              and .draft == false
+              and .base.ref == "main"
+              and (.head.repo.full_name // "") == $repo
+              and .head.ref == "release-please--branches--main"
+              and .user.login == $bot
+              and .title == $expected_title
+              and (.title | test("^chore\\(main\\): release [0-9]+\\.[0-9]+\\.[0-9]+$"))
+              and ([.labels[].name] | index("autorelease: pending") != null)
+              and (.head.sha | test("^[0-9a-f]{40}$"))
+            )
+            | [
+                .head.sha,
+                ((.auto_merge != null) and (.auto_merge.merge_method == "squash") and ((.auto_merge.enabled_by.login // "") == $bot or (.auto_merge.enabled_by.login // "") == "nreymundo"))
+              ]
+            | @tsv
+            ' <<< "$pr_json")"
+          IFS=$'\t' read -r head_sha auto_merge_ok <<< "$pr_state"
+          if [[ "$auto_merge_ok" != "true" ]]; then
+            gh pr merge "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --auto --squash --match-head-commit "$head_sha"
+          fi
