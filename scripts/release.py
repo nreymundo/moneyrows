@@ -48,12 +48,13 @@ def release_notes(previous, version, changelog):
 
 
 def authorize(pr, ci, sha, version, bot):
-    require(pr["merged"] and pr["merge_commit_sha"] == sha and pr["merged_by"]["login"] == "nreymundo"
+    require(pr["merged"] and pr["merge_commit_sha"] == sha
+            and bot and pr["merged_by"]["login"] in {"nreymundo", bot}
             and pr["base"]["ref"] == "main" and pr["head"]["repo"]["full_name"] == REPO
             and pr["head"]["ref"] == "release-please--branches--main"
-            and bot and pr["user"]["login"] == bot and pr["title"] == f"chore(main): release {version}"
+            and pr["user"]["login"] == bot and pr["title"] == f"chore(main): release {version}"
             and any(label["name"] == "autorelease: pending" for label in pr["labels"]),
-            "Expected owner merge of a pending Release Please PR")
+            "Expected owner or Release Please merge of a pending Release Please PR")
     require(ci["head_sha"] == sha and ci["event"] == "push" and ci["head_branch"] == "main"
             and ci["path"] == ".github/workflows/ci.yml" and ci["conclusion"] == "success",
             "Missing successful main CI on the approved commit")

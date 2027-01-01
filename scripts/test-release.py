@@ -30,11 +30,12 @@ class Approval(unittest.TestCase):
         self.ci = dict(head_sha=self.sha, head_branch="main", event="push", conclusion="success",
                        path=".github/workflows/ci.yml")
 
-    def test_only_owner_merged_release_with_main_ci_for_same_commit(self):
+    def test_only_owner_or_bot_merged_release_with_main_ci_for_same_commit(self):
         def approve(pr, ci):
             release.authorize(pr, ci, self.sha, "0.1.0", "release-bot")
 
         approve(self.pr, self.ci)
+        approve(self.pr | dict(merged_by=dict(login="release-bot")), self.ci)
         for change in [dict(merged_by=dict(login="other")), dict(merge_commit_sha="b" * 40),
                        dict(user=dict(login="other")), dict(labels=[]), dict(title="fix: unrelated")]:
             with self.subTest(change=change), self.assertRaises(ValueError):
