@@ -1,11 +1,13 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "description": "Hosted Renovate GitHub App configuration per #14. Activation (installing the hosted app on this repository) is the owner step tracked in #32; until then this file has no effect. Generator updates regenerate committed sources: run `make generate` and commit the regenerated outputs as a separate commit in the same PR (see AGENTS.md). The golangci-lint pin in the Dockerfile is updated by deliberate PRs; Renovate does not track it yet.",
+  "description": "Hosted Renovate GitHub App configuration per #14. Generator updates regenerate committed sources: run `make generate` and commit the regenerated outputs as a separate commit in the same PR (see AGENTS.md). The golangci-lint pin in the Dockerfile is updated by deliberate PRs; Renovate does not track it yet.",
   "extends": ["config:recommended"],
   "timezone": "UTC",
   "schedule": ["before 6am on Monday"],
   "labels": ["dependencies"],
-  "dependencyDashboard": true,
+  "dependencyDashboard": {
+    "enabled": true
+  },
   "prConcurrentLimit": 3,
   "automerge": false,
   "vulnerabilityAlerts": {
