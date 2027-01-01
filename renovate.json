@@ -5,7 +5,9 @@
   "timezone": "UTC",
   "schedule": ["before 6am on Monday"],
   "labels": ["dependencies"],
-  "dependencyDashboard": true,
+  "dependencyDashboard": {
+    "enabled": true
+  },
   "prConcurrentLimit": 3,
   "automerge": false,
   "vulnerabilityAlerts": {
