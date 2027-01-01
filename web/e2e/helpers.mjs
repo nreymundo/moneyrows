@@ -46,6 +46,11 @@ export const shot = async (page, project, name) => {
     path: `${project.outputDir}/${name}-${project.name}.png`,
   });
 };
+export const openSecondaryNav = async (page, project) => {
+  if (project.name === "webkit-iphone") {
+    await page.getByRole("button", { name: "Open navigation menu" }).click();
+  }
+};
 export const field = (page, l) => page.getByLabel(l, { exact: true });
 export const expectNoHorizontalOverflow = async (page) =>
   expect(

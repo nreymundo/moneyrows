@@ -135,7 +135,8 @@ it("dashboard: exact formatting, states, overflow, return and local midnight ref
 
   const beforeNonRoot = dashCalls.length;
   await router.navigate("/other");
-  await screen.findByRole("link", { name: "Entry" });
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  await screen.findByRole("link", { name: /entry/i });
   expect(dashCalls).toHaveLength(beforeNonRoot);
   expect(screen.queryByRole("heading", { name: "Month to date" })).toBeNull();
 
@@ -155,7 +156,7 @@ it("dashboard: exact formatting, states, overflow, return and local midnight ref
 
   qc.removeQueries({ queryKey: ["dashboard"] });
   const releaseInit = holdStale();
-  await user.click(screen.getByRole("link", { name: "Dashboard" }));
+  await user.click(await screen.findByRole("link", { name: "Dashboard" }));
   await waitFor(() => expect(releaseInit()).toBeDefined());
   const postFocus = { income_cents: 250_000, savings_cents: 250_000 };
   dashResponse = () =>
@@ -172,7 +173,7 @@ it("dashboard: exact formatting, states, overflow, return and local midnight ref
   dashResponse = () =>
     jsonRes(emptyDash("2026-06-13", "active", worked, worked));
   const beforeEntry = dashCalls.length;
-  await user.click(screen.getByRole("link", { name: "Entry" }));
+  await user.click(screen.getByRole("link", { name: /entry/i }));
   await screen.findByLabelText("Amount (EUR)");
   expect(dashCalls).toHaveLength(beforeEntry);
   await fillEntry(user, "20", "Bakery");

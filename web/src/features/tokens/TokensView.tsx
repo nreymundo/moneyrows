@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api } from "../../api/client.ts";
 import type { components } from "../../api/generated/types.ts";
+import { Badge } from "../../components/ui.tsx";
 import { formatLocalInstant } from "../../shared/formatting/format.ts";
 import {
   ACCESS_DENIED_MSG,
@@ -176,7 +177,7 @@ export default function TokensView(
   return (
     <Stack gap="lg" maw={680} w="100%">
       {!revokeTarget && sessionAlert}
-      <p>
+      <p className="dash-card m-0 p-4 text-sm text-muted-foreground">
         Integration tokens have no automatic expiry and stay active across
         browser logout and identity-provider group removal until individually
         revoked. To replace a token, create a new one, update your integration,
@@ -197,7 +198,7 @@ export default function TokensView(
           <p role={banner[0] === "ok" ? "status" : "alert"}>{banner[1]}</p>
         )
       )}
-      <form noValidate onSubmit={onSubmit}>
+      <form noValidate onSubmit={onSubmit} className="dash-card p-4">
         <Group align="flex-end" wrap="wrap" gap="sm">
           <TextInput
             ref={nameRef}
@@ -221,18 +222,27 @@ export default function TokensView(
           </Button>
         </Group>
       </form>
-      <section aria-labelledby="tokens-list-heading">
+      <section className="dash-card" aria-labelledby="tokens-list-heading">
         <h2 id="tokens-list-heading">Issued tokens</h2>
         {tokens.isLoading ? (
-          <p role="status">Loading integration tokens…</p>
+          <p role="status" className="mt-2 mb-0 text-sm text-muted-foreground">
+            Loading integration tokens…
+          </p>
         ) : tokens.data?.length ? (
-          <ul style={{ listStyle: "none", margin: 0, padding: 0 }}>
+          <ul className="m-0 mt-3 list-none divide-y divide-border p-0">
             {tokens.data.map((tok) => (
-              <li key={tok.id} style={{ paddingBlock: 8 }}>
+              <li key={tok.id} className="py-3 first:pt-0 last:pb-0">
                 <Group justify="space-between" wrap="wrap" gap="xs">
-                  <div>
-                    <strong>{tok.name}</strong>
-                    <div>{`ID ${shortId(tok.id)} · Created ${formatLocalInstant(tok.created_at)} · ${tok.revoked_at ? `Revoked ${formatLocalInstant(tok.revoked_at)}` : "Active"}`}</div>
+                  <div className="min-w-0 space-y-1">
+                    <strong className="block">{tok.name}</strong>
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                      <span>{`ID ${shortId(tok.id)} · Created ${formatLocalInstant(tok.created_at)}`}</span>
+                      <Badge variant={tok.revoked_at ? "secondary" : "success"}>
+                        {tok.revoked_at
+                          ? `Revoked ${formatLocalInstant(tok.revoked_at)}`
+                          : "Active"}
+                      </Badge>
+                    </div>
                   </div>
                   {!tok.revoked_at && (
                     <Button

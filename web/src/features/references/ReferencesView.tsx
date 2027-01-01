@@ -2,6 +2,7 @@ import { Group, Modal, Stack, TextInput } from "@mantine/core";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState, type FormEvent } from "react";
 import { api } from "../../api/client.ts";
+import { Badge } from "../../components/ui.tsx";
 import {
   ACCESS_DENIED_MSG,
   onAuth,
@@ -147,26 +148,33 @@ export default function ReferencesView(
   const close = () => !pending && setDialog(null);
   const sessionAlert = <SessionAlert {...props} />;
   const dir = (kind: RefKind, items: ManagedRef[]) => (
-    <section aria-labelledby={`${kind}-heading`}>
+    <section className="dash-card" aria-labelledby={`${kind}-heading`}>
       <h2 id={`${kind}-heading`}>{cap(kind)}</h2>
       {!items.length ? (
-        <p>{`No ${kind} yet.`}</p>
+        <p className="mt-2 mb-0 text-sm text-muted-foreground">{`No ${kind} yet.`}</p>
       ) : (
-        <ul style={{ listStyle: "none", margin: 0, padding: 0 }}>
+        <ul className="m-0 mt-3 list-none divide-y divide-border p-0">
           {items.map((item) => {
             const op: Op = item.archived_at ? "restore" : "archive";
             const cat = kind === "categories";
             const open = (o: Op) => () =>
               setDialog({ kind, op: o, item, draft: item.name, error: null });
-            const meta = cat ? `${grp(item)} · ${refStatus(item)} · ` : "";
             const tog = () => run({ kind, op, item });
             const noDel = off || item.in_use;
             return (
-              <li key={item.id} style={{ paddingBlock: 8 }}>
+              <li key={item.id} className="py-3 first:pt-0 last:pb-0">
                 <Group justify="space-between" wrap="wrap" gap="xs">
-                  <div>
-                    <strong>{item.name}</strong>
-                    <div>{`${meta}${item.in_use ? "In use" : "Unused"}`}</div>
+                  <div className="min-w-0 space-y-1">
+                    <strong className="block">{item.name}</strong>
+                    <div className="flex flex-wrap gap-1.5 text-xs text-muted-foreground">
+                      {cat && <Badge variant="outline">{grp(item)}</Badge>}
+                      {cat && (
+                        <Badge variant="secondary">{refStatus(item)}</Badge>
+                      )}
+                      <Badge variant="outline">
+                        {item.in_use ? "In use" : "Unused"}
+                      </Badge>
+                    </div>
                   </div>
                   <Group gap="xs">
                     {btn("Rename", open("rename"), "", off)}

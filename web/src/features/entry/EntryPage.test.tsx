@@ -25,6 +25,7 @@ import {
   sampleTx1,
   set,
   stubEntryApi,
+  typeBtn,
   unloadPrevented,
   waitCategorySheetClosed,
 } from "../../test/harness.tsx";
@@ -131,8 +132,7 @@ it("entry: five-type compatibility, draft preservation and gated category creati
   );
 
   const { qc } = renderApp("/entry");
-  const typeEl =
-    await screen.findByLabelText<HTMLSelectElement>("Transaction type");
+  await screen.findByRole("group", { name: "Transaction type" });
   const catEl = screen.getByLabelText<HTMLButtonElement>("Category");
   const nameEl = screen.getByLabelText<HTMLInputElement>("Category name");
   const groupEl = screen.getByLabelText<HTMLSelectElement>("Category group");
@@ -158,43 +158,52 @@ it("entry: five-type compatibility, draft preservation and gated category creati
   };
 
   await release(() => expect(createBtn.disabled).toBe(true));
-  expect(typeEl.value).toBe("expense");
+  expect(typeBtn("Expense").getAttribute("aria-pressed")).toBe("true");
   await waitEnabled();
   expect(catEl.textContent).toBe("Select a category");
   expect(await listSheetCategories(user)).toEqual(["Groceries"]);
 
   await pickCategory(user, "Groceries");
   expect(catEl.textContent).toBe("Groceries");
-  await user.selectOptions(typeEl, "refund");
+  await user.click(typeBtn("Refund"));
   expect(catEl.textContent).toBe("Groceries");
   expect(screen.getByLabelText("Refunded by")).toBeTruthy();
 
   focusWindow();
   const retryBtn = await findBtn("Retry session check");
-  expect([typeEl.value, createBtn.disabled]).toEqual(["refund", true]);
+  expect([
+    typeBtn("Refund").getAttribute("aria-pressed"),
+    createBtn.disabled,
+  ]).toEqual(["true", true]);
   await user.click(retryBtn);
   await waitEnabled();
-  expect([typeEl.value, catEl.textContent]).toEqual(["refund", "Groceries"]);
+  expect([
+    typeBtn("Refund").getAttribute("aria-pressed"),
+    catEl.textContent,
+  ]).toEqual(["true", "Groceries"]);
 
   focusWindow();
   await expectExpired();
   focusWindow();
   await waitEnabled();
   await waitFor(() =>
-    expect([typeEl.value, catEl.textContent]).toEqual(["refund", "Groceries"]),
+    expect([
+      typeBtn("Refund").getAttribute("aria-pressed"),
+      catEl.textContent,
+    ]).toEqual(["true", "Groceries"]),
   );
 
-  await user.selectOptions(typeEl, "income");
+  await user.click(typeBtn("Income"));
   expect(catEl.textContent).toBe("Select a category");
   expect(await listSheetCategories(user)).toEqual(["Salary"]);
   expect(screen.getByLabelText("Source")).toBeTruthy();
-  await user.selectOptions(typeEl, "investment_contribution");
+  await user.click(typeBtn("Investment contribution"));
   expect(await listSheetCategories(user)).toEqual(["Index Fund"]);
   expect(screen.getByLabelText("Investment provider")).toBeTruthy();
   await pickCategory(user, "Index Fund");
-  await user.selectOptions(typeEl, "investment_withdrawal");
+  await user.click(typeBtn("Investment withdrawal"));
   expect(catEl.textContent).toBe("Index Fund");
-  await user.selectOptions(typeEl, "expense");
+  await user.click(typeBtn("Expense"));
   expect(catEl.textContent).toBe("Select a category");
 
   await setName(" \u0085 ");
@@ -308,7 +317,6 @@ it("entry: exact parsing, bounds, validation focus, locking, delayed confirmatio
 
   renderApp("/entry");
   const amt = await screen.findByLabelText<HTMLInputElement>("Amount (EUR)");
-  const typeEl = lbl<HTMLSelectElement>("Transaction type");
   const dateEl = lbl<HTMLInputElement>("Transaction date");
   const cp = lbl<HTMLInputElement>("Merchant");
   const cat = lbl<HTMLButtonElement>("Category");
@@ -325,9 +333,9 @@ it("entry: exact parsing, bounds, validation focus, locking, delayed confirmatio
 
   fireEvent.blur(cp);
   await screen.findByText("Enter a merchant name.");
-  await user.selectOptions(typeEl, "income");
+  await user.click(typeBtn("Income"));
   expect(screen.queryByText(/merchant name/i)).toBeNull();
-  await user.selectOptions(typeEl, "expense");
+  await user.click(typeBtn("Expense"));
 
   set(amt, "1234,56");
   set(cp, "  Cafe\u0301   Shop  ");
@@ -342,7 +350,7 @@ it("entry: exact parsing, bounds, validation focus, locking, delayed confirmatio
   set(notes, "");
   await user.click(save);
   await waitFor(() => expect(resume).toBeDefined());
-  expect([amt.disabled, typeEl.disabled, save.disabled]).toEqual([
+  expect([amt.disabled, typeBtn("Expense").disabled, save.disabled]).toEqual([
     true,
     true,
     true,
@@ -379,7 +387,7 @@ it("entry: exact parsing, bounds, validation focus, locking, delayed confirmatio
     /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
   );
 
-  await user.selectOptions(typeEl, "investment_withdrawal");
+  await user.click(typeBtn("Investment withdrawal"));
   expect(lbl("Investment provider")).toBe(cp);
   set(amt, "100");
   set(dateEl, "15/06/2027");
@@ -389,11 +397,11 @@ it("entry: exact parsing, bounds, validation focus, locking, delayed confirmatio
   expect((await screen.findByRole("status")).textContent).toBe(
     "Saved €100.00 from Broker in Investments.",
   );
-  expect([typeEl.value, dateEl.value, cat.textContent]).toEqual([
-    "expense",
-    localToday(),
-    "Select a category",
-  ]);
+  expect([
+    typeBtn("Expense").getAttribute("aria-pressed"),
+    dateEl.value,
+    cat.textContent,
+  ]).toEqual(["true", localToday(), "Select a category"]);
   expect(lbl("Merchant")).toBe(cp);
   expect(posts.at(-1)?.body).toEqual({
     type: "investment_withdrawal",
@@ -414,7 +422,7 @@ it("entry: exact parsing, bounds, validation focus, locking, delayed confirmatio
   await fillEntry(user, "7", "Corner Market");
   await user.click(roleBtn("Save transaction"));
   await expectAlert(/may have been saved.*reloading/i);
-  expect([amt.disabled, typeEl.disabled]).toEqual([true, true]);
+  expect([amt.disabled, typeBtn("Expense").disabled]).toEqual([true, true]);
   expect(screen.queryByRole("button", { name: "Save transaction" })).toBeNull();
   const abandonedKey = posts.at(-1)?.key;
   await user.click(roleBtn("Abandon"));
@@ -449,7 +457,7 @@ it("entry: guards dirty navigation, browser back, pending save, uncertain leave 
   await screen.findByRole("heading", { name: "Dashboard" });
   expect(unloadPrevented()).toBe(false);
 
-  await user.click(screen.getByRole("link", { name: "Entry" }));
+  await user.click(screen.getByRole("link", { name: /entry/i }));
   amt = await screen.findByLabelText<HTMLInputElement>("Amount (EUR)");
   await waitFor(() => expect(roleBtn("Save transaction").disabled).toBe(false));
   let finishPending: (() => void) | undefined;

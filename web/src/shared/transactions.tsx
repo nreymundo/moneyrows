@@ -1,6 +1,7 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { api } from "../api/client.ts";
 import type { components } from "../api/generated/types.ts";
+import { Badge, cn } from "../components/ui.tsx";
 import { formatCalendarDate, formatEurCents } from "./formatting/format.ts";
 import { normName, parseAmount } from "./validation.ts";
 
@@ -9,8 +10,8 @@ type CategoryGroup = S["CategoryGroup"];
 type TransactionType = S["TransactionType"];
 
 export const TYPES = {
-  income: ["Income", "income", "Source", "Source", "from"],
   expense: ["Expense", "expense", "Merchant", "Merchant name", "at"],
+  income: ["Income", "income", "Source", "Source", "from"],
   refund: ["Refund", "expense", "Refunded by", "Refunding party", "from"],
   investment_contribution: [
     "Investment contribution",
@@ -127,6 +128,54 @@ export const diffRows = (
   return rows.filter(([, sv, dv, changed]) => changed ?? sv !== dv);
 };
 
+export const CategoryLabel = ({
+  name,
+  archived,
+}: {
+  name: string;
+  archived: boolean;
+}) => (
+  <>
+    {name}
+    {archived && (
+      <>
+        {" "}
+        <Badge variant="secondary">Archived</Badge>
+      </>
+    )}
+  </>
+);
+
+export const TxAmount = ({
+  tx,
+}: {
+  tx: Pick<S["Transaction"], "type" | "amount_cents">;
+}) => (
+  <span
+    className={cn(
+      "font-semibold tabular-nums whitespace-nowrap",
+      (tx.type === "income" || tx.type === "refund") &&
+        "text-emerald-700 dark:text-emerald-400",
+    )}
+  >
+    {formatEurCents(tx.amount_cents)}
+  </span>
+);
+
+export const TxCategoryBadge = ({
+  tx,
+}: {
+  tx: Pick<S["Transaction"], "category_name" | "category_archived">;
+}) => (
+  <Badge variant="outline" className="whitespace-normal">
+    <CategoryLabel name={tx.category_name} archived={tx.category_archived} />
+  </Badge>
+);
+
+export const TxTypeBadge = ({ type }: { type: TransactionType }) => (
+  <Badge variant="secondary">{TYPES[type][0]}</Badge>
+);
+
 export const TxDiffs = (p: {
   diffs: Array<[string, string, string, boolean?]>;
   left: string;
@@ -137,7 +186,7 @@ export const TxDiffs = (p: {
       {p.diffs.map(([k, sv, dv]) => (
         <div key={k}>
           <dt>
-            {k} <span className="archived-tag">Changed</span>
+            {k} <Badge variant="secondary">Changed</Badge>
           </dt>
           <dd>
             {p.left}: {sv} · {p.right}: {dv}

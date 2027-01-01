@@ -1,8 +1,14 @@
-import { Button, Group, Stack } from "@mantine/core";
+import { Button, Stack } from "@mantine/core";
+import {
+  IconCircleCheckFilled,
+  IconPencil,
+  IconTrash,
+} from "@tabler/icons-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../api/client.ts";
 import type { components } from "../../api/generated/types.ts";
+import { Badge } from "../../components/ui.tsx";
 import {
   formatAmountInput,
   formatCalendarDate,
@@ -69,7 +75,7 @@ function EntryPostSave(
   const [editTx, setEditTx] = useState<S["Transaction"] | null>(null);
   const [editDraft, setEditDraft] = useState<DraftState>("clean");
   const abortRef = useRef<AbortController | null>(null);
-  const statusRef = useRef<HTMLParagraphElement>(null);
+  const cardRef = useRef<HTMLDivElement>(null);
   const editRef = useRef<HTMLButtonElement>(null);
   const trashRef = useRef<HTMLButtonElement>(null);
   const focusRef = useRef<"edit" | "trash" | null>(null);
@@ -83,7 +89,7 @@ function EntryPostSave(
   useEffect(() => setDraft(postDraft), [postDraft, setDraft]);
   useEffect(() => () => abortRef.current?.abort(), []);
   useEffect(() => {
-    statusRef.current?.scrollIntoView?.({ block: "nearest" });
+    cardRef.current?.scrollIntoView?.({ block: "start" });
   }, [p.confirmed.summary]);
   useEffect(() => {
     if (dialog || editTx || !focusRef.current) return;
@@ -213,25 +219,79 @@ function EntryPostSave(
 
   return (
     <>
-      <p ref={statusRef} tabIndex={-1} role="status">
-        {p.confirmed.summary}
-      </p>
-      {!dialog && waitMsg && <p role="alert">{waitMsg}</p>}
-      <Group gap="xs" wrap="wrap">
-        {(["edit", "trash"] as const).map((kind) => (
-          <Button
-            key={kind}
-            ref={kind === "edit" ? editRef : trashRef}
-            type="button"
-            variant="default"
-            disabled={actOff}
-            loading={busy === kind}
-            onClick={() => void loadTx(kind)}
-          >
-            {kind === "edit" ? "Edit original" : "Delete to trash"}
-          </Button>
-        ))}
-      </Group>
+      <div
+        ref={cardRef}
+        className="rounded-xl border-2 border-emerald-500/80 bg-emerald-50 p-4 text-emerald-950 shadow-xs dark:border-emerald-500/60 dark:bg-emerald-950/55 dark:text-emerald-50"
+      >
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <IconCircleCheckFilled
+              className="size-5 shrink-0 text-emerald-700 dark:text-emerald-400"
+              aria-hidden="true"
+            />
+            <span className="text-sm font-semibold">
+              {p.confirmed.heading ?? "Transaction saved"}
+            </span>
+          </div>
+          <span className="whitespace-nowrap text-lg font-bold tabular-nums text-emerald-950 dark:text-emerald-100">
+            {formatEurCents(p.confirmed.amountCents)}
+          </span>
+        </div>
+        <div className="mt-2 space-y-1 text-sm text-emerald-900 dark:text-emerald-100">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Badge variant="success">{TYPES[p.confirmed.type][0]}</Badge>
+            <span className="line-clamp-2 font-semibold text-emerald-950 dark:text-white">
+              {p.confirmed.draft.cpName}
+            </span>
+            <span aria-hidden="true">·</span>
+            <span className="line-clamp-2">
+              {formatCategoryLabel(
+                p.confirmed.draft.catName,
+                p.confirmed.draft.catArchived,
+              )}
+            </span>
+          </div>
+          <div className="line-clamp-2 text-xs text-emerald-900/90 dark:text-emerald-200/90">
+            {p.confirmed.draft.date}
+            {p.confirmed.draft.notes ? ` · ${p.confirmed.draft.notes}` : ""}
+          </div>
+        </div>
+        <p tabIndex={-1} role="status" className="sr-only">
+          {p.confirmed.summary}
+        </p>
+        {!dialog && waitMsg && (
+          <p role="alert" className="mt-2 mb-0 text-xs text-destructive">
+            {waitMsg}
+          </p>
+        )}
+        <div className="mt-3 grid grid-cols-2 gap-2">
+          {(["edit", "trash"] as const).map((kind) => (
+            <Button
+              key={kind}
+              ref={kind === "edit" ? editRef : trashRef}
+              type="button"
+              variant="default"
+              disabled={actOff}
+              loading={busy === kind}
+              leftSection={
+                kind === "edit" ? (
+                  <IconPencil className="size-4" aria-hidden="true" />
+                ) : (
+                  <IconTrash className="size-4" aria-hidden="true" />
+                )
+              }
+              className={
+                kind === "trash"
+                  ? "border-emerald-600/35 bg-white/90 text-destructive hover:bg-white dark:bg-emerald-950/60"
+                  : "border-emerald-600/35 bg-white/90 text-emerald-950 hover:bg-white dark:bg-emerald-950/60 dark:text-emerald-50"
+              }
+              onClick={() => void loadTx(kind)}
+            >
+              {kind === "edit" ? "Edit original" : "Delete to trash"}
+            </Button>
+          ))}
+        </div>
+      </div>
       {dialog && (
         <ConfirmModal
           opened
@@ -302,6 +362,8 @@ function EntryPostSave(
           onSaved={(m, tx) =>
             finishEdit({
               id: tx.id,
+              amountCents: tx.amount_cents,
+              heading: m.replace(/\.$/, ""),
               summary: `${m} ${txLine(tx)}.`,
               type: tx.type,
               draft: draftFromTx(tx),
@@ -333,7 +395,7 @@ export default function EntryPage(p: EntrySessionProps & { isPhone: boolean }) {
   }, [banner]);
 
   return (
-    <Stack gap="sm" maw={480} w="100%">
+    <Stack gap="md" className="mx-auto w-full max-w-[480px]">
       {confirmed ? (
         <EntryPostSave
           {...p}
@@ -347,6 +409,7 @@ export default function EntryPage(p: EntrySessionProps & { isPhone: boolean }) {
             ref={bannerRef}
             tabIndex={-1}
             role={banner[0] === "ok" ? "status" : "alert"}
+            className="m-0 rounded-lg border border-border bg-muted/60 px-3.5 py-2.5 text-sm"
           >
             {banner[1]}
           </p>

@@ -25,7 +25,13 @@ test("record expense, recents, searchable category sheet, rotation and 44px cont
   await h.startEntry(page, cat, alphaCat);
 
   await f("Amount (EUR)").fill("12,50");
-  await expect(f("Transaction type")).toHaveValue("expense");
+  const typeGroup = page.getByRole("group", { name: "Transaction type" });
+  const expBtn = typeGroup.getByRole("button", {
+    name: "Expense",
+    exact: true,
+  });
+  await expect(expBtn).toHaveAttribute("aria-pressed", "true");
+  await expect(typeGroup.getByRole("button")).toHaveCount(5);
   await expect(f("Transaction date")).toHaveValue(/^\d{2}\/\d{2}\/\d{4}$/);
   await f("Merchant").fill(cp);
   await h.pickCategory(page, cat);
@@ -35,7 +41,14 @@ test("record expense, recents, searchable category sheet, rotation and 44px cont
   await h.submitTx(page);
 
   const msg = `Saved €12.50 at ${cp} in ${cat}.`;
-  await expect(page.getByText(msg)).toBeInViewport();
+  await expect(page.getByText("Transaction saved")).toBeInViewport();
+  await expect(page.getByText("€12.50", { exact: true })).toBeInViewport();
+  await expect(page.getByText(cp, { exact: true }).first()).toBeInViewport();
+  await expect(page.getByRole("status").filter({ hasText: msg })).toHaveCount(
+    1,
+  );
+  for (const n of ["Edit original", "Delete to trash"])
+    await h.expectFits(page.getByRole("button", { name: n }));
   for (const l of ["Amount (EUR)", "Merchant"])
     await expect(f(l)).toHaveValue("");
   await expect(f("Category")).toHaveText("Select a category");
@@ -46,7 +59,11 @@ test("record expense, recents, searchable category sheet, rotation and 44px cont
   await expect(recentCpBtn).toBeVisible();
   for (const loc of [
     f("Amount (EUR)"),
-    f("Transaction type"),
+    expBtn,
+    typeGroup.getByRole("button", {
+      name: "Investment contribution",
+      exact: true,
+    }),
     f("Transaction date"),
     f("Merchant"),
     recentCpBtn,
@@ -123,9 +140,12 @@ test("record expense, recents, searchable category sheet, rotation and 44px cont
   const payload = res2.request().postDataJSON();
   expect(typeof payload.counterparty_id).toBe("string");
   expect(payload.counterparty_name).toBeUndefined();
+  await expect(page.getByText("€8.25", { exact: true })).toBeInViewport();
   await expect(
-    page.getByText(`Saved €8.25 at ${cp} in ${alphaCat}.`),
-  ).toBeInViewport();
+    page
+      .getByRole("status")
+      .filter({ hasText: `Saved €8.25 at ${cp} in ${alphaCat}.` }),
+  ).toHaveCount(1);
   expect(dashOnEntry()).toBe(0);
 
   await page.emulateMedia({ reducedMotion: "reduce" });
@@ -276,11 +296,13 @@ test("recover from lost save response after commit without duplicating", async (
   expect((await retryRes.json()).id).toBe(committedId);
   expect(postCount).toBe(2);
 
+  await expect(page.getByText("Transaction saved")).toBeInViewport();
+  await expect(page.getByText("€19.75", { exact: true })).toBeInViewport();
   await expect(
     page
       .getByRole("status")
       .filter({ hasText: `Saved €19.75 at ${cp} in ${cat}.` }),
-  ).toBeInViewport();
+  ).toHaveCount(1);
   await expect(h.field(page, "Amount (EUR)")).toHaveValue("");
   for (const n of ["Edit original", "Delete to trash"])
     await h.expectFits(btn(n));
@@ -309,6 +331,10 @@ test("recover from lost save response after commit without duplicating", async (
   await btn("Confirm reapply").click();
   await expect(editDlg).toHaveCount(0);
   await expect(page).toHaveURL(/\/entry$/);
+  await expect(
+    page.getByText("Transaction updated", { exact: true }),
+  ).toBeVisible();
+  await expect(page.getByText("€26.50", { exact: true })).toBeVisible();
   await seeStatus("€26.50");
   await expect(btn("Edit original")).toBeFocused();
 

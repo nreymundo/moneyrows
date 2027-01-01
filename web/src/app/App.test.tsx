@@ -48,7 +48,7 @@ it("journey: open, navigate, focus, logout", async () => {
   await userEvent.click(screen.getByRole("link", { name: "Dashboard" }));
   await screen.findByRole("heading", { name: "Dashboard" });
 
-  await userEvent.click(screen.getByRole("link", { name: "Entry" }));
+  await userEvent.click(screen.getByRole("link", { name: /entry/i }));
   await waitFor(() => expect(document.activeElement?.tagName).toBe("H1"));
   focusWindow();
   await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(4));

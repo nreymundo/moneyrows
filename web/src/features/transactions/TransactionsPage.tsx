@@ -1,4 +1,4 @@
-import { Button, Group, Stack, TextInput } from "@mantine/core";
+import { Box, Button, Group, Stack, TextInput } from "@mantine/core";
 import { useForm } from "@mantine/form";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -26,8 +26,12 @@ import {
   type EntrySessionProps,
 } from "../../shared/interactions.tsx";
 import {
+  CategoryLabel,
   invalidateTransactionViews,
   transitionTransaction,
+  TxAmount,
+  TxCategoryBadge,
+  TxTypeBadge,
   TYPES,
 } from "../../shared/transactions.tsx";
 import {
@@ -58,20 +62,16 @@ const COLS: Array<readonly [SortBy, string, SortDir]> = [
 
 const optDate = (v: string) => (v.trim() ? validateDate(v) : null);
 
-const Cat = ({ tx }: { tx: S["Transaction"] }) => (
-  <>
-    {tx.category_name}{" "}
-    {tx.category_archived && <span className="archived-tag">Archived</span>}
-  </>
-);
-
 function TxDetails({ tx }: { tx: S["Transaction"] }) {
   const t = (iso: string) => (
     <time dateTime={iso}>{formatLocalInstant(iso)}</time>
   );
   const items: Array<[string, ReactNode]> = [
     [TYPES[tx.type][2], tx.counterparty_name],
-    ["Category", <Cat tx={tx} />],
+    [
+      "Category",
+      <CategoryLabel name={tx.category_name} archived={tx.category_archived} />,
+    ],
     ...(tx.notes ? ([["Notes", tx.notes]] as Array<[string, ReactNode]>) : []),
     ["Recorded", t(tx.created_at)],
     ["Last modified", t(tx.updated_at)],
@@ -429,6 +429,7 @@ export default function TransactionsPage(p: TransactionsPageProps) {
           aria-label="Filter transactions by date"
           noValidate
           onSubmit={applyRange}
+          className="dash-card p-4"
         >
           <Group gap="sm" align="flex-end" wrap="wrap">
             {dateField("from", "From date", fromRef)}
@@ -501,10 +502,14 @@ export default function TransactionsPage(p: TransactionsPageProps) {
                           </time>{" "}
                           · {TYPES[tx.type][0]}
                         </span>
-                        <strong>{formatEurCents(tx.amount_cents)}</strong>
+                        <TxAmount tx={tx} />
                       </span>
                       <span className="tx-row-sub">
-                        {tx.counterparty_name} · <Cat tx={tx} />
+                        {tx.counterparty_name} ·{" "}
+                        <CategoryLabel
+                          name={tx.category_name}
+                          archived={tx.category_archived}
+                        />
                         {isTrash && tx.deleted_at && (
                           <> · Deleted {formatLocalInstant(tx.deleted_at)}</>
                         )}
@@ -525,103 +530,114 @@ export default function TransactionsPage(p: TransactionsPageProps) {
               })}
             </Stack>
           ) : (
-            <table className="tx-table">
-              <thead>
-                <tr>
-                  {isTrash && <th scope="col">Deleted</th>}
-                  {COLS.map(([k, lbl, def]) => {
-                    if (isTrash)
+            <Box
+              className="dash-table-wrap bg-card"
+              role="region"
+              aria-label="Transactions"
+              tabIndex={0}
+            >
+              <table className="tx-table">
+                <thead>
+                  <tr>
+                    {isTrash && <th scope="col">Deleted</th>}
+                    {COLS.map(([k, lbl, def]) => {
+                      if (isTrash)
+                        return (
+                          <th key={k} scope="col">
+                            {lbl}
+                          </th>
+                        );
+                      const active = sort.by === k;
+                      const aria = active
+                        ? sort.dir === "asc"
+                          ? "ascending"
+                          : "descending"
+                        : "none";
                       return (
-                        <th key={k} scope="col">
-                          {lbl}
+                        <th key={k} scope="col" aria-sort={aria}>
+                          <button
+                            ref={(el) => {
+                              sortBtnsRef.current[k] = el;
+                            }}
+                            type="button"
+                            className="sort-btn"
+                            onClick={() => toggleSort(k, def)}
+                          >
+                            {lbl}
+                            {active && (
+                              <span aria-hidden="true">
+                                {sort.dir === "asc" ? " ↑" : " ↓"}
+                              </span>
+                            )}
+                          </button>
                         </th>
                       );
-                    const active = sort.by === k;
-                    const aria = active
-                      ? sort.dir === "asc"
-                        ? "ascending"
-                        : "descending"
-                      : "none";
+                    })}
+                    <th scope="col">Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((tx) => {
+                    const open = Boolean(openMap[tx.id]);
+                    const id = `tx-${tx.id}`;
                     return (
-                      <th key={k} scope="col" aria-sort={aria}>
-                        <button
-                          ref={(el) => {
-                            sortBtnsRef.current[k] = el;
-                          }}
-                          type="button"
-                          className="sort-btn"
-                          onClick={() => toggleSort(k, def)}
-                        >
-                          {lbl}
-                          {active && (
-                            <span aria-hidden="true">
-                              {sort.dir === "asc" ? " ↑" : " ↓"}
-                            </span>
+                      <Fragment key={tx.id}>
+                        <tr>
+                          {isTrash && (
+                            <td className="tx-word">
+                              {tx.deleted_at && (
+                                <time dateTime={tx.deleted_at}>
+                                  {formatLocalInstant(tx.deleted_at)}
+                                </time>
+                              )}
+                            </td>
                           )}
-                        </button>
-                      </th>
-                    );
-                  })}
-                  <th scope="col">Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((tx) => {
-                  const open = Boolean(openMap[tx.id]);
-                  const id = `tx-${tx.id}`;
-                  return (
-                    <Fragment key={tx.id}>
-                      <tr>
-                        {isTrash && (
-                          <td className="tx-word">
-                            {tx.deleted_at && (
-                              <time dateTime={tx.deleted_at}>
-                                {formatLocalInstant(tx.deleted_at)}
-                              </time>
-                            )}
+                          <td className="tx-nowrap">
+                            <time dateTime={tx.transaction_date}>
+                              {formatCalendarDate(tx.transaction_date)}
+                            </time>
                           </td>
-                        )}
-                        <td className="tx-nowrap">
-                          <time dateTime={tx.transaction_date}>
-                            {formatCalendarDate(tx.transaction_date)}
-                          </time>
-                        </td>
-                        <td className="tx-word">{TYPES[tx.type][0]}</td>
-                        <td>{tx.counterparty_name}</td>
-                        <td>
-                          <Cat tx={tx} />
-                        </td>
-                        <td className="tx-nowrap">
-                          {formatEurCents(tx.amount_cents)}
-                        </td>
-                        <td className="tx-actions">
-                          <Button
-                            type="button"
-                            variant="default"
-                            size="xs"
-                            aria-expanded={open}
-                            aria-controls={open ? id : undefined}
-                            onClick={() => toggleRow(tx.id)}
-                          >
-                            {open ? "Hide" : "Details"}
-                          </Button>
-                          {editBtn(tx)}
-                          {actionBtn(tx)}
-                          {deleteBtn(tx)}
-                        </td>
-                      </tr>
-                      {open && (
-                        <tr id={id}>
-                          <td colSpan={isTrash ? 7 : 6} className="tx-detail">
-                            <TxDetails tx={tx} />
+                          <td className="tx-word">
+                            <TxTypeBadge type={tx.type} />
+                          </td>
+                          <td className="font-medium">
+                            {tx.counterparty_name}
+                          </td>
+                          <td>
+                            <TxCategoryBadge tx={tx} />
+                          </td>
+                          <td className="tx-nowrap">
+                            <TxAmount tx={tx} />
+                          </td>
+                          <td className="tx-actions">
+                            <Button
+                              type="button"
+                              variant="default"
+                              size="xs"
+                              aria-expanded={open}
+                              aria-controls={open ? id : undefined}
+                              onClick={() => toggleRow(tx.id)}
+                            >
+                              {open ? "Hide" : "Details"}
+                            </Button>
+                            {editBtn(tx)}
+                            {actionBtn(tx)}
+                            {deleteBtn(tx)}
                           </td>
                         </tr>
-                      )}
-                    </Fragment>
-                  );
-                })}
-              </tbody>
-            </table>
+                        {open && (
+                          <tr id={id}>
+                            <td colSpan={isTrash ? 7 : 6} className="tx-detail">
+                              <TxDetails tx={tx} />
+                            </td>
+                          </tr>
+                        )}
+                      </Fragment>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </Box>
           )}
           <Group justify="space-between" align="center" wrap="wrap" gap="sm">
             <p ref={statusRef} tabIndex={-1} role="status">
