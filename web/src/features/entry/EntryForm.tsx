@@ -1,16 +1,21 @@
 import {
+  Box,
   Button,
   Combobox,
   Drawer,
   Group,
   Input,
-  NativeSelect,
   Stack,
   Textarea,
   TextInput,
   useCombobox,
 } from "@mantine/core";
 import { useForm } from "@mantine/form";
+import {
+  IconChevronDown,
+  IconChevronRight,
+  IconSearch,
+} from "@tabler/icons-react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   useEffect,
@@ -22,6 +27,7 @@ import {
 } from "react";
 import { api } from "../../api/client.ts";
 import type { components } from "../../api/generated/types.ts";
+import { cn } from "../../components/ui.tsx";
 import {
   formatAmountInput,
   formatCalendarDate,
@@ -38,6 +44,7 @@ import {
   type DraftState,
 } from "../../shared/interactions.tsx";
 import {
+  CategoryLabel,
   invalidateTransactionViews,
   type SubmittedDraft,
 } from "../../shared/transactions.tsx";
@@ -59,6 +66,8 @@ type Submission = {
 };
 export type ConfirmedEntry = {
   id: string;
+  amountCents: number;
+  heading?: string;
   summary: string;
   type: S["TransactionType"];
   draft: SubmittedDraft;
@@ -132,6 +141,9 @@ export default function EntryForm(p: {
   edit?: EditAdapter | undefined;
 }) {
   const qc = useQueryClient();
+  const amtFieldId = useId();
+  const typeLabelId = useId();
+  const cpFieldId = useId();
   const catFieldId = useId();
   const [notesOpen, setNotesOpen] = useState(Boolean(p.edit));
   const [sheetOpen, setSheetOpen] = useState(false);
@@ -229,6 +241,7 @@ export default function EntryForm(p: {
         setErrMsg("");
         return p.onConfirmed?.({
           id: r.data.id,
+          amountCents: v.body.amount_cents,
           summary: v.summary,
           type: v.body.type,
           draft: v.draft,
@@ -313,15 +326,24 @@ export default function EntryForm(p: {
     setErrMsg("");
     p.onNextDraft?.();
   };
-  const fp = (f: F) => ({
-    ...form.getInputProps(f),
-    name: f,
-    disabled: locked,
-    onChange: (e: { currentTarget: { value: string } }) => {
-      clearNotice();
-      form.setFieldValue(f, e.currentTarget.value);
-    },
-  });
+  const fp = (f: F) => {
+    const { value, onBlur, error } = form.getInputProps(f) as {
+      value: string;
+      onBlur?: () => void;
+      error?: ReactNode;
+    };
+    return {
+      value,
+      error,
+      name: f,
+      disabled: locked,
+      ...(onBlur ? { onBlur } : {}),
+      onChange: (e: { currentTarget: { value: string } }) => {
+        clearNotice();
+        form.setFieldValue(f, e.currentTarget.value);
+      },
+    };
+  };
 
   const onSubmit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -396,14 +418,6 @@ export default function EntryForm(p: {
   const editOnDraft = p.edit?.onDraftChange;
   const editDirty =
     form.isDirty() || Boolean(p.edit && selectedCp?.id !== p.edit.initialCp.id);
-  const catText = (name: string, archived: boolean) =>
-    archived ? (
-      <>
-        {name} <span className="archived-tag">Archived</span>
-      </>
-    ) : (
-      name
-    );
   const editCatName = selectedCat ? selectedCat.name : "None";
   useEffect(() => {
     editOnDraft?.({
@@ -459,36 +473,144 @@ export default function EntryForm(p: {
             }}
           >
             {active && <span aria-hidden="true">✓ </span>}
-            {catText(c.name, archived)}
+            <CategoryLabel name={c.name} archived={archived} />
           </Button>
         );
       })}
     </Stack>
   );
 
+  const { error: amtError, ...amtProps } = fp("amt");
   return (
-    <form ref={formRef} noValidate onSubmit={onSubmit}>
+    <form
+      ref={formRef}
+      noValidate
+      onSubmit={onSubmit}
+      className={cn(!p.edit && "dash-card p-4 sm:p-6")}
+    >
       <Stack gap="sm">
-        {alertText && <p role="alert">{alertText}</p>}
-        <TextInput label="Amount (EUR)" inputMode="decimal" {...fp("amt")} />
-        <NativeSelect
-          label="Transaction type"
-          value={p.txType}
-          disabled={locked}
-          data={p.typeOptions}
-          onChange={(e) => {
-            clearNotice();
-            form.clearFieldError("cp");
-            p.onTypeChange(e.currentTarget.value as S["TransactionType"], () =>
-              form.setFieldValue("cat", ""),
-            );
-          }}
-        />
+        {!p.edit && <h2 className="hidden md:block">Record transaction</h2>}
+        {alertText && (
+          <p
+            role="alert"
+            className="m-0 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive"
+          >
+            {alertText}
+          </p>
+        )}
+        <div className="space-y-1.5">
+          <label htmlFor={amtFieldId} className="block text-sm font-medium">
+            Amount (EUR)
+          </label>
+          <div
+            className={cn(
+              "flex items-center rounded-xl border-2 bg-background px-3.5 transition-colors focus-within:border-ring",
+              amtError ? "border-destructive" : "border-input",
+            )}
+          >
+            <span
+              aria-hidden="true"
+              className="mr-2 select-none text-2xl font-bold text-muted-foreground"
+            >
+              €
+            </span>
+            <input
+              id={amtFieldId}
+              type="text"
+              inputMode="decimal"
+              autoComplete="off"
+              placeholder="0.00"
+              {...amtProps}
+              aria-invalid={Boolean(amtError) || undefined}
+              aria-describedby={amtError ? `${amtFieldId}-err` : undefined}
+              className="min-h-12 w-full bg-transparent py-2 text-3xl font-bold tracking-tight tabular-nums outline-none placeholder:font-medium placeholder:text-muted-foreground/60 disabled:opacity-50"
+            />
+          </div>
+          {amtError && (
+            <p
+              id={`${amtFieldId}-err`}
+              className="m-0 text-xs font-medium text-destructive"
+            >
+              {amtError}
+            </p>
+          )}
+        </div>
+        <div className="space-y-1.5">
+          <span id={typeLabelId} className="block text-sm font-medium">
+            Transaction type
+          </span>
+          <div
+            role="group"
+            aria-labelledby={typeLabelId}
+            className="flex flex-wrap gap-1 rounded-lg bg-muted p-1"
+          >
+            {p.typeOptions.map((o) => {
+              const active = p.txType === o.value;
+              return (
+                <button
+                  key={o.value}
+                  type="button"
+                  disabled={locked}
+                  aria-pressed={active}
+                  onClick={() => {
+                    clearNotice();
+                    form.clearFieldError("cp");
+                    p.onTypeChange(o.value as S["TransactionType"], () =>
+                      form.setFieldValue("cat", ""),
+                    );
+                  }}
+                  className={cn(
+                    "min-h-11 flex-[1_0_30%] rounded-md px-2 py-1.5 text-center text-xs font-medium leading-tight transition-colors disabled:opacity-50",
+                    active
+                      ? "bg-background font-semibold text-foreground shadow-xs"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {o.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
         <TextInput
           label="Transaction date"
           placeholder="DD/MM/YYYY"
           {...fp("date")}
         />
+        <label htmlFor={cpFieldId} className="block text-sm font-medium">
+          {p.typeMeta.role}
+        </label>
+        {p.recentCounterparties.length > 0 && (
+          <Box
+            className="flex flex-nowrap items-center gap-1.5 overflow-x-auto pb-1"
+            role="region"
+            aria-label="Recent counterparties"
+            tabIndex={0}
+          >
+            {p.recentCounterparties.map((c) => {
+              const active = selectedCp?.id === c.id;
+              return (
+                <button
+                  key={c.id}
+                  type="button"
+                  aria-pressed={active}
+                  disabled={locked}
+                  onClick={() => selectCp(c)}
+                  className={cn(
+                    "min-h-11 min-w-11 max-w-full shrink-0 rounded-full border px-3.5 py-1.5 text-left text-xs font-medium leading-snug whitespace-normal disabled:opacity-50",
+                    active
+                      ? "border-primary bg-primary text-primary-foreground shadow-xs"
+                      : "border-border bg-secondary/60 text-foreground hover:border-primary/50 hover:bg-secondary",
+                  )}
+                  style={{ overflowWrap: "anywhere" }}
+                >
+                  {active && <span aria-hidden="true">✓ </span>}
+                  {c.name}
+                </button>
+              );
+            })}
+          </Box>
+        )}
         <Combobox
           store={combobox}
           withinPortal={false}
@@ -501,8 +623,9 @@ export default function EntryForm(p: {
           <Combobox.Target>
             <TextInput
               {...cpInputProps}
+              id={cpFieldId}
               name="cp"
-              label={p.typeMeta.role}
+              placeholder={`Search or enter ${p.typeMeta.role.toLowerCase()}…`}
               disabled={locked}
               autoComplete="off"
               onChange={(e) => {
@@ -533,33 +656,6 @@ export default function EntryForm(p: {
             </Combobox.Options>
           </Combobox.Dropdown>
         </Combobox>
-        {p.recentCounterparties.length > 0 && (
-          <Group
-            gap="xs"
-            wrap="wrap"
-            role="group"
-            aria-label="Recent counterparties"
-          >
-            {p.recentCounterparties.map((c) => {
-              const active = selectedCp?.id === c.id;
-              return (
-                <Button
-                  key={c.id}
-                  className="entry-choice"
-                  type="button"
-                  size="sm"
-                  variant={active ? "filled" : "default"}
-                  aria-pressed={active}
-                  disabled={locked}
-                  onClick={() => selectCp(c)}
-                >
-                  {active && <span aria-hidden="true">✓ </span>}
-                  {c.name}
-                </Button>
-              );
-            })}
-          </Group>
-        )}
         <Input.Wrapper
           id={catFieldId}
           label="Category"
@@ -575,6 +671,12 @@ export default function EntryForm(p: {
             variant="default"
             fullWidth
             justify="space-between"
+            rightSection={
+              <IconChevronDown
+                className="size-4 shrink-0 text-muted-foreground"
+                aria-hidden="true"
+              />
+            }
             aria-haspopup="dialog"
             aria-expanded={sheetOpen && !locked}
             aria-invalid={Boolean(form.errors["cat"]) || undefined}
@@ -589,9 +691,14 @@ export default function EntryForm(p: {
               if (!sheetOpenRef.current) form.validateField("cat");
             }}
           >
-            {selectedCat
-              ? catText(selectedCat.name, selectedArchived)
-              : "Select a category"}
+            {selectedCat ? (
+              <CategoryLabel
+                name={selectedCat.name}
+                archived={selectedArchived}
+              />
+            ) : (
+              "Select a category"
+            )}
           </Button>
         </Input.Wrapper>
         <Drawer
@@ -611,6 +718,7 @@ export default function EntryForm(p: {
               maxHeight: "85dvh",
               display: "flex",
               flexDirection: "column",
+              borderRadius: "16px 16px 0 0",
             },
             body: { overflowY: "auto", flex: 1 },
           }}
@@ -619,6 +727,12 @@ export default function EntryForm(p: {
             <TextInput
               aria-label="Search categories"
               placeholder="Search categories"
+              leftSection={
+                <IconSearch
+                  className="size-4 text-muted-foreground"
+                  aria-hidden="true"
+                />
+              }
               value={catSearch}
               onChange={(e) => setCatSearch(e.currentTarget.value)}
             />
@@ -659,18 +773,25 @@ export default function EntryForm(p: {
           </Stack>
         </Drawer>
         {!p.edit && (
-          <Button
+          <button
             type="button"
-            variant="subtle"
             aria-expanded={notesOpen}
             disabled={locked}
             onClick={() => {
               clearNotice();
               setNotesOpen((o) => !o);
             }}
+            className="inline-flex min-h-11 items-center gap-1.5 self-start text-sm font-medium text-muted-foreground transition-colors hover:text-foreground disabled:opacity-50"
           >
-            {notesOpen ? "Hide notes" : "Add notes"}
-          </Button>
+            <IconChevronRight
+              className={cn(
+                "size-4 transition-transform",
+                notesOpen && "rotate-90",
+              )}
+              aria-hidden="true"
+            />
+            <span>{notesOpen ? "Hide notes" : "Add notes"}</span>
+          </button>
         )}
         {notesOpen && <Textarea label="Notes" {...fp("notes")} />}
         <Group gap="sm" justify={p.edit ? "flex-end" : undefined}>
@@ -678,6 +799,8 @@ export default function EntryForm(p: {
           {(!p.edit || p.edit.submitLabel) && (
             <Button
               type="submit"
+              fullWidth={!p.edit && !uncertain && !conflict}
+              size={p.edit ? "sm" : "md"}
               disabled={uncertain ? !canRetry : !canSave}
               loading={p.edit ? p.edit.saving : save.isPending}
             >

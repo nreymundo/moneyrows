@@ -1,6 +1,6 @@
 # Automation API v1
 
-In **More → Integration tokens**, issue a separate token for each client and save its one-time secret in a secret store. Use HTTPS and send `Authorization: Bearer <secret>` on every request. Omit browser cookies and CSRF headers. Keep credentials, keys, payloads and responses out of logs. Tokens remain valid across logout, restart and identity-provider group removal until explicitly revoked. To rotate, issue a replacement, switch the client, then revoke the old token.
+In **Integration tokens** (desktop sidebar or mobile navigation menu), issue a separate token for each client and save its one-time secret in a secret store. Use HTTPS and send `Authorization: Bearer <secret>` on every request. Omit browser cookies and CSRF headers. Keep credentials, keys, payloads and responses out of logs. Tokens remain valid across logout, restart and identity-provider group removal until explicitly revoked. To rotate, issue a replacement, switch the client, then revoke the old token.
 
 After [database recovery](snapshots.md#recovery), replace every integration token and reconcile uncertain submissions before resuming retries.
 

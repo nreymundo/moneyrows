@@ -126,15 +126,16 @@ export async function pickCategory(
 type User = ReturnType<typeof userEvent.setup>;
 export const roleBtn = (name: string) =>
   screen.getByRole<HTMLButtonElement>("button", { name });
+export const typeBtn = (name: string, root: HTMLElement = document.body) =>
+  within(
+    within(root).getByRole("group", { name: "Transaction type" }),
+  ).getByRole<HTMLButtonElement>("button", { name });
 export const jsonRes = (b: unknown, s = 200, h?: HeadersInit) =>
   Response.json(b, h ? { status: s, headers: h } : { status: s });
 export const focusWindow = () => window.dispatchEvent(new Event("focus"));
 export const expectAlert = async (re: RegExp) =>
   expect((await screen.findByRole("alert")).textContent).toMatch(re);
-export const clickLogout = async (u: User) => {
-  await u.click(roleBtn("More"));
-  await u.click(await screen.findByText("Log out"));
-};
+export const clickLogout = (u: User) => u.click(roleBtn("Log out"));
 export const unloadPrevented = () => {
   const ev = new Event("beforeunload", { cancelable: true });
   window.dispatchEvent(ev);
@@ -202,6 +203,13 @@ export function stubEntryApi(
     if (p === "/api/v1/entry-suggestions") return jsonRes(emptySuggestions);
     if (p === "/api/v1/dashboard")
       return onDashboard ? onDashboard(u, req) : jsonRes(emptyDash());
+    if (p === "/api/v1/transactions" && req.method === "GET")
+      return jsonRes({
+        transactions: [],
+        page: 1,
+        page_size: 8,
+        total_count: 0,
+      });
     if (p === "/api/v1/logout") {
       state.logoutCalls += 1;
       return new Response(null, { status: 204 });

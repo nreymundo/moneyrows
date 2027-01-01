@@ -4,10 +4,13 @@ import {
   type ChartReferenceLineProps,
 } from "@mantine/charts";
 import { Box, Button, Group, Stack } from "@mantine/core";
+import { IconTrendingDown, IconTrendingUp } from "@tabler/icons-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
+import { Link } from "react-router";
 import { api } from "../../api/client.ts";
 import type { components } from "../../api/generated/types.ts";
+import { Badge } from "../../components/ui.tsx";
 import {
   formatAxisEurCents,
   formatAxisTick,
@@ -19,6 +22,11 @@ import {
   localTodayISO,
   msUntilNextLocalMidnight,
 } from "../../shared/formatting/format.ts";
+import {
+  TxAmount,
+  TxCategoryBadge,
+  TxTypeBadge,
+} from "../../shared/transactions.tsx";
 
 type S = components["schemas"];
 type Period = S["DashboardPeriodSummary"];
@@ -112,9 +120,11 @@ function MonthTable(p: {
               <tr key={m.month}>
                 <th scope="row">{formatYearMonth(m.month)}</th>
                 <td>
-                  <span className={m.complete ? undefined : "archived-tag"}>
-                    {m.complete ? "Complete" : "Incomplete"}
-                  </span>
+                  {m.complete ? (
+                    "Complete"
+                  ) : (
+                    <Badge variant="secondary">Incomplete</Badge>
+                  )}
                 </td>
                 {vals.map((v, i) => (
                   <td key={p.cols[i]} className="tx-nowrap dash-val">
@@ -170,7 +180,7 @@ export function DashboardCharts(p: {
     h: isPhone ? 240 : 280,
     dataKey: "label",
     withLegend: true,
-    textColor: "gray.8",
+    textColor: "var(--muted-foreground)",
     valueFormatter: formatAxisEurCents,
     tooltipAnimationDuration: 0,
   };
@@ -402,33 +412,54 @@ function PeriodCard({
     period.savings_rate_bps === null && period.savings_rate_unavailable_reason
       ? RATE_REASON[period.savings_rate_unavailable_reason]
       : null;
-  const rows: Array<[string, string, string | null]> = [
-    ["Income", formatEurCents(period.income_cents), null],
-    ["Net expenses", formatEurCents(period.net_expenses_cents), null],
-    ["Savings", formatEurCents(period.savings_cents), null],
-    ["Savings rate", formatRateBps(period.savings_rate_bps), reason],
-    ["Net investments", formatEurCents(period.net_investments_cents), null],
-    ["Net cash flow", formatEurCents(period.net_cash_flow_cents), null],
+  const rows: Array<[string, string]> = [
+    ["Income", formatEurCents(period.income_cents)],
+    ["Net expenses", formatEurCents(period.net_expenses_cents)],
+    ["Net investments", formatEurCents(period.net_investments_cents)],
+    ["Net cash flow", formatEurCents(period.net_cash_flow_cents)],
   ];
   return (
-    <section className="dash-card" aria-labelledby={id}>
-      <h2 id={id}>{title}</h2>
-      <p className="dash-range">
-        <time dateTime={period.start_date}>
-          {formatCalendarDate(period.start_date)}
-        </time>
-        {" – "}
-        <time dateTime={period.end_date}>
-          {formatCalendarDate(period.end_date)}
-        </time>
-      </p>
-      <dl className="dash-metrics">
-        {rows.map(([label, val, note]) => (
-          <div key={label} className="dash-row">
-            <dt>{label}</dt>
-            <dd>
-              <span className="dash-val">{val}</span>
-              {note && <span className="dash-note">{note}</span>}
+    <section className="dash-card dash-kpi-card" aria-labelledby={id}>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h2 id={id}>{title}</h2>
+          <p className="dash-range">
+            <time dateTime={period.start_date}>
+              {formatCalendarDate(period.start_date)}
+            </time>
+            {" – "}
+            <time dateTime={period.end_date}>
+              {formatCalendarDate(period.end_date)}
+            </time>
+          </p>
+        </div>
+        <div className="text-right">
+          <div className="flex items-center justify-end gap-1.5">
+            <span className="text-xs text-muted-foreground">Savings rate</span>
+            <Badge variant="outline" className="tabular-nums">
+              {period.savings_cents >= 0 ? (
+                <IconTrendingUp aria-hidden="true" />
+              ) : (
+                <IconTrendingDown aria-hidden="true" />
+              )}
+              <span>{formatRateBps(period.savings_rate_bps)}</span>
+            </Badge>
+          </div>
+          {reason && <span className="dash-note mt-1">{reason}</span>}
+        </div>
+      </div>
+      <div className="mt-3">
+        <div className="text-xs font-medium text-muted-foreground">Savings</div>
+        <div className="mt-0.5 text-2xl font-semibold tracking-tight tabular-nums sm:text-3xl">
+          {formatEurCents(period.savings_cents)}
+        </div>
+      </div>
+      <dl className="mt-4 mb-0 grid grid-cols-2 gap-x-4 gap-y-2.5 border-t border-border pt-3 text-sm">
+        {rows.map(([label, val]) => (
+          <div key={label} className="min-w-0">
+            <dt className="text-xs text-muted-foreground">{label}</dt>
+            <dd className="m-0 mt-0.5 min-w-0 overflow-wrap-anywhere font-semibold tabular-nums">
+              {val}
             </dd>
           </div>
         ))}
@@ -437,16 +468,37 @@ function PeriodCard({
   );
 }
 
+type ApiFetch<T> = (signal: AbortSignal) => Promise<{
+  response: Response;
+  data?: T | undefined;
+  error?: unknown;
+}>;
+
+async function fetchReportData<T>(
+  fetchFn: ApiFetch<T>,
+  signal: AbortSignal,
+  onSessionExpired: () => void,
+) {
+  const r = await fetchFn(signal);
+  if (r.response.status === 200 && r.data) return r.data;
+  if (r.response.status === 401) {
+    onSessionExpired();
+    throw new Error("unauthorized");
+  }
+  if (
+    r.response.status === 422 &&
+    (r.error as S["Problem"] | undefined)?.code === "monetary_overflow"
+  )
+    throw new Error("monetary_overflow");
+  throw new Error("unavailable");
+}
+
 export function useReportQuery<T>(
   queryKey: readonly unknown[],
   today: string,
   setToday: (next: string) => void,
   onSessionExpired: () => void,
-  fetchFn: (signal: AbortSignal) => Promise<{
-    response: Response;
-    data?: T | undefined;
-    error?: unknown;
-  }>,
+  fetchFn: ApiFetch<T>,
   enabled = true,
 ) {
   const qc = useQueryClient();
@@ -457,20 +509,7 @@ export function useReportQuery<T>(
     retry: false,
     staleTime: 0,
     refetchOnWindowFocus: false,
-    queryFn: async ({ signal }) => {
-      const r = await fetchFn(signal);
-      if (r.response.status === 200 && r.data) return r.data;
-      if (r.response.status === 401) {
-        onSessionExpired();
-        throw new Error("unauthorized");
-      }
-      if (
-        r.response.status === 422 &&
-        (r.error as S["Problem"] | undefined)?.code === "monetary_overflow"
-      )
-        throw new Error("monetary_overflow");
-      throw new Error("unavailable");
-    },
+    queryFn: ({ signal }) => fetchReportData(fetchFn, signal, onSessionExpired),
   });
   const { refetch } = q;
   useEffect(() => {
@@ -526,9 +565,35 @@ export default function DashboardPage(p: {
   );
 
   const data = dash.data;
+  const active = !dash.isError && data?.history_state === "active";
+  const shownToday = data?.today ?? today;
+  const recent = useQuery({
+    queryKey: ["transactions", "dashboard-recent", shownToday],
+    enabled: active,
+    retry: false,
+    queryFn: async ({ signal }) =>
+      (
+        await fetchReportData(
+          (s) =>
+            api.GET("/transactions", {
+              params: {
+                query: {
+                  date_to: shownToday,
+                  page: 1,
+                  page_size: 8,
+                  sort_by: "transaction_date",
+                  sort_dir: "desc",
+                },
+              },
+              signal: s,
+            }),
+          signal,
+          p.onSessionExpired,
+        )
+      ).transactions,
+  });
   const overflow =
     dash.error instanceof Error && dash.error.message === "monetary_overflow";
-  const shownToday = data?.today ?? today;
   const fmtToday = formatCalendarDate(shownToday);
 
   return (
@@ -578,6 +643,85 @@ export default function DashboardPage(p: {
             endDate={data.year_to_date.end_date}
             isPhone={p.isPhone}
           />
+          {!recent.isError && recent.data && recent.data.length > 0 && (
+            <section className="dash-card" aria-labelledby="dash-recent">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <h2 id="dash-recent">Recent activity</h2>
+                <Button
+                  component={Link}
+                  to="/transactions"
+                  variant="default"
+                  size="xs"
+                >
+                  View all
+                </Button>
+              </div>
+              {p.isPhone ? (
+                <ul className="tx-list space-y-2">
+                  {recent.data.map((tx) => (
+                    <li
+                      key={tx.id}
+                      className="rounded-lg border border-border p-3"
+                    >
+                      <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
+                        <span className="min-w-0 font-medium">
+                          {tx.counterparty_name}
+                        </span>
+                        <TxAmount tx={tx} />
+                      </div>
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                        <span className="tabular-nums">
+                          {formatCalendarDate(tx.transaction_date)}
+                        </span>
+                        <TxCategoryBadge tx={tx} />
+                        <TxTypeBadge type={tx.type} />
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <Box
+                  className="dash-table-wrap"
+                  role="region"
+                  aria-label="Recent activity table"
+                  tabIndex={0}
+                >
+                  <table className="tx-table">
+                    <thead>
+                      <tr>
+                        <th scope="col">Date</th>
+                        <th scope="col">Counterparty</th>
+                        <th scope="col">Category</th>
+                        <th scope="col">Type</th>
+                        <th scope="col">Amount</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {recent.data.map((tx) => (
+                        <tr key={tx.id}>
+                          <td className="tx-nowrap text-muted-foreground tabular-nums">
+                            {formatCalendarDate(tx.transaction_date)}
+                          </td>
+                          <td className="font-medium">
+                            {tx.counterparty_name}
+                          </td>
+                          <td>
+                            <TxCategoryBadge tx={tx} />
+                          </td>
+                          <td>
+                            <TxTypeBadge type={tx.type} />
+                          </td>
+                          <td className="tx-nowrap">
+                            <TxAmount tx={tx} />
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </Box>
+              )}
+            </section>
+          )}
         </>
       )}
     </Stack>

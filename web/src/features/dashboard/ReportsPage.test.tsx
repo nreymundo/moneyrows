@@ -135,7 +135,7 @@ it("reports: periods, bookmark, invalid input, overflow, midnight, expiry and pr
   await h.expectAlert(/precision limit/i);
   expect(calls.at(-1)).toBe("?today=2026-07-11&period=year_to_date");
   const n = calls.length;
-  await user.click(screen.getByRole("link", { name: "Entry" }));
+  await user.click(screen.getByRole("link", { name: /entry/i }));
   await screen.findByLabelText("Amount (EUR)");
   expect(calls).toHaveLength(n);
   reply = () => new Response(null, { status: 401 });

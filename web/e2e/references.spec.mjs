@@ -12,6 +12,7 @@ test("journey 6: manage references", async ({ page }, { project }) => {
   await h.field(page, "Merchant").fill(cp);
   await h.pickCategory(page, orig);
   await h.submitTx(page);
+  await h.openSecondaryNav(page, project);
   await nav("References");
   await expect(row(orig)).toContainText(/Active.*In use/);
   await expect(btn(row(orig), "Delete")).toBeDisabled();

@@ -16,6 +16,7 @@ import {
   roleBtn,
   sampleTx1,
   set,
+  typeBtn,
   unloadPrevented,
 } from "../../test/harness.tsx";
 
@@ -155,9 +156,9 @@ it("transactions: edit, archived, 412, removal, uncertain and late response", as
   const { qc, router } = renderApp(["/", "/transactions"]);
   await openEdit();
   expect(q("Category").textContent).toMatch(/Old Groceries.*Archived/);
-  await user.selectOptions(q("Transaction type"), "income");
+  await user.click(typeBtn("Income", dlg));
   expect(q("Category").textContent).toBe("Select a category");
-  await user.selectOptions(q("Transaction type"), "refund");
+  await user.click(typeBtn("Refund", dlg));
   await pickCategory(user, "Old Groceries Archived");
   qc.setQueryData(["dashboard", "2026-01-15"], { ok: 1 });
   const { list: bList, sug: bSug } = counts;
@@ -390,7 +391,7 @@ it("trash: uncertain gate, cooldown across routes, truthful refresh, page clamp 
 
   await user.click(roleBtn("Move to trash"));
   await waitFor(() => expect(finishTrash).toBeDefined());
-  await user.click(screen.getByRole("link", { name: "Entry" }));
+  await user.click(screen.getByRole("link", { name: /entry/i }));
   await screen.findByRole("heading", { name: "New transaction" });
   await waitFor(() => expect(finishStaleSug).toBeDefined());
 

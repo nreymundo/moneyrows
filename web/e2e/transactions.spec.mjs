@@ -267,6 +267,7 @@ test("journey 4: create, edit with conflict, trash, restore, trash and permanent
 
   await page.getByRole("link", { name: "Active", exact: true }).click();
   await expect(page.getByText(cp)).toHaveCount(0);
+  await h.openSecondaryNav(page, project);
   await page.getByRole("link", { name: "References" }).click();
   await expect(page.locator("li", { hasText: cat })).toContainText("Unused");
   await expect(page.locator("li", { hasText: cp })).toContainText("Unused");

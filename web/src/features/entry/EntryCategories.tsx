@@ -414,7 +414,11 @@ export default function EntryCategories(p: Props) {
         onNextDraft={p.edit ? undefined : p.onNextDraft}
         edit={p.edit?.adapter}
       />
-      <section hidden={Boolean(p.edit)} aria-labelledby={catHeadingId}>
+      <section
+        hidden={Boolean(p.edit)}
+        aria-labelledby={catHeadingId}
+        className="dash-card"
+      >
         <h2 id={catHeadingId}>Create category</h2>
         <form noValidate onSubmit={onSubmit}>
           <Stack gap="sm">
@@ -434,6 +438,9 @@ export default function EntryCategories(p: Props) {
               ref={nameRef}
               label="Category name"
               {...form.getInputProps("name")}
+              onBlur={() => {
+                if (!archived) form.validateField("name");
+              }}
               onChange={(e) => {
                 setArchived(null);
                 form.setFieldValue("name", e.currentTarget.value);
@@ -457,6 +464,7 @@ export default function EntryCategories(p: Props) {
             />
             <Button
               type="submit"
+              variant="default"
               disabled={!canCreate}
               loading={create.isPending}
             >

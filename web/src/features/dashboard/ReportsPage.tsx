@@ -405,7 +405,7 @@ export default function ReportsPage(p: {
                 </tbody>
               </table>
             </M.Box>
-            <dl className="dash-metrics">
+            <dl className="mt-4 mb-0 grid grid-cols-1 gap-3 sm:grid-cols-2">
               {(
                 [
                   ["Savings rate", "savings"],
@@ -415,12 +415,21 @@ export default function ReportsPage(p: {
                 const bps = t[`${k}_rate_bps`];
                 const r = t[`${k}_rate_unavailable_reason`];
                 return (
-                  <div key={k} className="dash-row">
-                    <dt>{l}</dt>
-                    <dd>
-                      <span className="dash-val">{f.formatRateBps(bps)}</span>
+                  <div
+                    key={k}
+                    className="dash-kpi-card rounded-lg border border-border p-3.5"
+                  >
+                    <dt className="text-xs font-medium text-muted-foreground">
+                      {l}
+                    </dt>
+                    <dd className="m-0 mt-1">
+                      <span className="text-xl font-semibold tabular-nums">
+                        {f.formatRateBps(bps)}
+                      </span>
                       {bps === null && r && (
-                        <span className="dash-note">{D.RATE_REASON[r]}</span>
+                        <span className="dash-note mt-1">
+                          {D.RATE_REASON[r]}
+                        </span>
                       )}
                     </dd>
                   </div>
