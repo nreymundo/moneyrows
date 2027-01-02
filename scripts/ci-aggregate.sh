@@ -2,7 +2,7 @@
 
 set -euo pipefail
 
-docs_only="${CI_DOCS_ONLY:-}"
+skip_checks="${CI_SKIP_CHECKS:-}"
 required="${CI_REQUIRED_JOBS:?CI_REQUIRED_JOBS must list the required jobs}"
 failures=0
 
@@ -17,10 +17,10 @@ for job in $required; do
   case "$result" in
     success) printf 'PASS: %s succeeded\n' "$job" ;;
     skipped)
-      if [[ "$docs_only" == "true" ]]; then
-        printf 'PASS: %s skipped for an explicit docs-only change\n' "$job"
+      if [[ "$skip_checks" == "true" ]]; then
+        printf 'PASS: %s skipped for an explicit docs-only or release-metadata-only change\n' "$job"
       else
-        fail "$job was skipped outside an explicit docs-only change"
+        fail "$job was skipped outside an explicit docs-only or release-metadata-only change"
       fi
       ;;
     '') fail "$job reported no result (expected $var)" ;;
@@ -32,4 +32,4 @@ if [[ "$failures" -ne 0 ]]; then
   printf '%s required job(s) did not succeed\n' "$failures" >&2
   exit 1
 fi
-printf 'All required jobs succeeded or were explicitly skipped as docs-only.\n'
+printf 'All required jobs succeeded or were explicitly skipped.\n'

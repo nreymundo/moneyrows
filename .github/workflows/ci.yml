@@ -21,7 +21,7 @@ jobs:
     name: changes
     runs-on: ubuntu-latest
     outputs:
-      docs_only: ${{ steps.scope.outputs.docs_only }}
+      skip_checks: ${{ steps.scope.outputs.skip_checks }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -29,20 +29,18 @@ jobs:
       - id: scope
         env:
           EVENT_NAME: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
-          if [[ "$EVENT_NAME" != "pull_request" ]]; then
-            echo "docs_only=false" >> "$GITHUB_OUTPUT"
-            exit 0
+          skip_checks="$(bash scripts/ci-docs-only.sh "$BASE_SHA" HEAD "$EVENT_NAME")"
+          echo "skip_checks=$skip_checks" >> "$GITHUB_OUTPUT"
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            bash scripts/check-size.sh "$BASE_SHA"
           fi
-          docs_only="$(bash scripts/ci-docs-only.sh "$BASE_SHA" HEAD)"
-          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
-          bash scripts/check-size.sh "$BASE_SHA"
 
   dev-image:
     name: dev-image
     needs: changes
-    if: always() && needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true'
+    if: always() && needs.changes.result == 'success' && needs.changes.outputs.skip_checks != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -68,7 +66,7 @@ jobs:
   quality:
     name: quality
     needs: [changes, dev-image]
-    if: always() && needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' && needs.dev-image.result == 'success'
+    if: always() && needs.changes.result == 'success' && needs.changes.outputs.skip_checks != 'true' && needs.dev-image.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -79,7 +77,7 @@ jobs:
   backend:
     name: backend
     needs: [changes, dev-image]
-    if: always() && needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' && needs.dev-image.result == 'success'
+    if: always() && needs.changes.result == 'success' && needs.changes.outputs.skip_checks != 'true' && needs.dev-image.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -90,7 +88,7 @@ jobs:
   frontend:
     name: frontend
     needs: [changes, dev-image]
-    if: always() && needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' && needs.dev-image.result == 'success'
+    if: always() && needs.changes.result == 'success' && needs.changes.outputs.skip_checks != 'true' && needs.dev-image.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -101,7 +99,7 @@ jobs:
   generated:
     name: generated
     needs: [changes, dev-image]
-    if: always() && needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' && needs.dev-image.result == 'success'
+    if: always() && needs.changes.result == 'success' && needs.changes.outputs.skip_checks != 'true' && needs.dev-image.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -112,7 +110,7 @@ jobs:
   build:
     name: build
     needs: [changes, dev-image]
-    if: always() && needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' && needs.dev-image.result == 'success'
+    if: always() && needs.changes.result == 'success' && needs.changes.outputs.skip_checks != 'true' && needs.dev-image.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -122,14 +120,14 @@ jobs:
 
   images:
     needs: changes
-    if: needs.changes.outputs.docs_only != 'true'
+    if: needs.changes.outputs.skip_checks != 'true'
     uses: ./.github/workflows/verify-images.yml
     with:
       revision: ${{ github.sha }}
 
   e2e:
     needs: [changes, dev-image]
-    if: always() && needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' && needs.dev-image.result == 'success'
+    if: always() && needs.changes.result == 'success' && needs.changes.outputs.skip_checks != 'true' && needs.dev-image.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -143,7 +141,7 @@ jobs:
   lifecycle:
     name: lifecycle
     needs: changes
-    if: always() && needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true'
+    if: always() && needs.changes.result == 'success' && needs.changes.outputs.skip_checks != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -172,7 +170,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Aggregate required job results (fail closed)
         env:
-          CI_DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
+          CI_SKIP_CHECKS: ${{ needs.changes.outputs.skip_checks }}
           CI_REQUIRED_JOBS: changes dev-image quality backend frontend generated build images e2e lifecycle
           CI_RESULT_CHANGES: ${{ needs.changes.result }}
           CI_RESULT_DEV_IMAGE: ${{ needs.dev-image.result }}
