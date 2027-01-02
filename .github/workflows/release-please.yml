@@ -54,8 +54,8 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           BOT_LOGIN: ${{ vars.RELEASE_PLEASE_LOGIN }}
-          PR_NUMBER: ${{ fromJSON(steps.release.outputs.pr).number }}
-          PR_TITLE: ${{ fromJSON(steps.release.outputs.pr).title }}
+          PR_NUMBER: ${{ fromJSON(steps.release.outputs.pr || '{}').number }}
+          PR_TITLE: ${{ fromJSON(steps.release.outputs.pr || '{}').title }}
         run: |
           [[ "$PR_NUMBER" =~ ^[0-9]+$ ]]
           if [[ "$PR_NUMBER" == "0" ]]; then

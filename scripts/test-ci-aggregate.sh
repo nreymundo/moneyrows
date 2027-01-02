@@ -9,7 +9,7 @@ check_aggregate() {
   local req="$1" docs="$2" want="$3" label="$4"
   shift 4
   local env_args=(PATH="$PATH" CI_REQUIRED_JOBS="$req")
-  [[ "$docs" == - ]] || env_args+=(CI_DOCS_ONLY="$docs")
+  [[ "$docs" == - ]] || env_args+=(CI_SKIP_CHECKS="$docs")
   if env -i "${env_args[@]}" "$@" bash "$aggregate" >"$test_output" 2>&1 </dev/null; then
     test_status=0
   else
@@ -40,7 +40,7 @@ EOF
 
 expect_docs() {
   local got=""
-  got="$(bash "$docs_only_script" "$1" "$2" 2>/dev/null)" || true
+  got="$(bash "$docs_only_script" "$1" "$2" ${5:+"$5"} 2>/dev/null)" || true
   if [[ "$got" == "$3" ]]; then
     pass "$4"
   else
@@ -68,6 +68,7 @@ printf '# Guide v2\n' > docs/guide.md
 printf '# Title v2\n' > README.md
 git add -A && git commit -qm docs
 expect_docs HEAD^ HEAD true 'docs-only detection accepts docs and top-level markdown changes'
+expect_docs HEAD^ HEAD false 'push scope does not skip CI for docs-only changes' push
 
 mkdir -p docs/a/b
 printf '# Deep\n' > docs/a/b/deep.md
@@ -89,6 +90,17 @@ expect_docs HEAD^ HEAD false 'docs-only detection rejects a rename from code int
 printf 'package main\n\nfunc main() {}\n' > src/main.go
 git add -A && git commit -qm code
 expect_docs HEAD^ HEAD false 'docs-only detection rejects source changes'
+
+printf '0.1.0\n' > version.txt
+printf '{".":"0.1.0"}\n' > .release-please-manifest.json
+git add -A && git commit -qm 'partial release'
+expect_docs HEAD^ HEAD false 'partial release metadata runs full CI' push
+printf '## 0.1.0\n' > CHANGELOG.md
+git add -A && git commit -qm 'release changelog'
+expect_docs HEAD~2 HEAD true 'release metadata diff skips CI on pull_request' pull_request
+expect_docs HEAD~2 HEAD true 'release metadata diff skips CI on push' push
+expect_docs HEAD HEAD~2 false 'deleting release metadata runs full CI' push
+expect_docs HEAD~3 HEAD false 'mixed release metadata and code runs full CI' push
 
 printf 'name: ci v2\n' > .github/ci.yml
 git add -A && git commit -qm workflow

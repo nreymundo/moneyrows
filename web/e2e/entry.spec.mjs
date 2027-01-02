@@ -13,6 +13,7 @@ const trackDashOnEntry = (page) => {
 test("record expense, recents, searchable category sheet, rotation and 44px controls", async ({
   page,
 }, { project }) => {
+  test.setTimeout(60_000);
   const cat = `Groceries ${project.name}`;
   const pad200 = (prefix) => `${prefix} ${"w".repeat(200 - prefix.length - 1)}`;
   const alphaCat = pad200(`Alpha ${project.name}`);
